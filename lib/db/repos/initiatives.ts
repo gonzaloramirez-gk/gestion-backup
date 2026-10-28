@@ -15,6 +15,7 @@ import type { InStatement } from "@libsql/client"
 import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
 import { toArgDate } from "@/lib/domain/date"
 import {
+  buildGapCoverageByUserDay,
   foldDeliveryDaily,
   foldDeliveryExcessBuckets,
   foldDeliveryGapStats,
@@ -882,9 +883,74 @@ export async function recomputeDeliveryDaily(
   bumpWriteVersion()
 }
 
+/**
+ * Recomputa `initiative_daily_gap_stats` de un conjunto de días ART **con
+ * cobertura cross-iniciativa** (2026-10-28).
+ *
+ * Por qué existe: el agregado se calculaba por iniciativa y sin saber que la
+ * persona estaba trabajando en otra. Daniel Camargo mostraba 3 h 4 m de bache
+ * el 2026-10-21 en 1P Legacy cuando el bache real (descontando su rotación por
+ * M6/Captcha) era 28 min — y ese número lo consume la API de RRHH
+ * (`/api/analytics/daily`).
+ *
+ * Cómo: UNA query por rango trae las entregas de TODAS las iniciativas de esos
+ * días; `buildGapCoverageByUserDay` arma, por (día, usuario), los intervalos de
+ * cada schema; y `foldDeliveryGapStats(rows, coverage)` calcula el bache de
+ * cada (día, schema, usuario) descontando el trabajo de los OTROS schemas.
+ *
+ * Costo acotado a propósito: se procesa y escribe por día (nunca todo el
+ * histórico de una), y el llamador decide cuándo correrlo (el worker lo hace
+ * con throttle; el sync manual, al vuelo).
+ *
+ * Devuelve los schemas tocados para que el caller refresque
+ * `initiative_user_metrics` (que se deriva de estos stats).
+ */
+export async function recomputeInitiativeGapStatsForDates(
+  artDates: Array<string | null | undefined>,
+): Promise<{ dates: number; rows: number; schemas: string[] }> {
+  const dates = [...new Set(artDates.filter((date): date is string => typeof date === "string" && date.length > 0))]
+  if (dates.length === 0) return { dates: 0, rows: 0, schemas: [] }
+
+  const placeholders = dates.map(() => "?").join(", ")
+  const rows = await query<DeliveryDailyRawRow>(
+    `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
+            submitted_at, duration_seconds, attempt_number
+     FROM initiative_deliveries
+     WHERE art_date IN (${placeholders})`,
+    dates,
+  )
+  const coverage = buildGapCoverageByUserDay(rows)
+  const statSchemaIds = [...new Set(rows.map((row) => row.schema_id))]
+  const computedAt = new Date().toISOString()
+  const client = await getDb()
+  let written = 0
+
+  for (const date of dates) {
+    const dayRows = rows.filter((row) => row.art_date === date)
+    const stats = foldDeliveryGapStats(dayRows, coverage)
+    // DELETE + INSERT por día en un solo batch: una lectura nunca ve la
+    // partición a medio escribir.
+    await client.batch(
+      [
+        { sql: "DELETE FROM initiative_daily_gap_stats WHERE art_date = ?", args: [date] },
+        ...stats.map((row) => ({
+          sql: `INSERT INTO initiative_daily_gap_stats
+                  (art_date, schema_id, rpc_username, bache_seconds, bache_count, computed_at)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [row.art_date, row.schema_id, row.rpc_username, row.bache_seconds, row.bache_count, computedAt],
+        })),
+      ],
+      "write",
+    )
+    written += stats.length
+  }
+
+  bumpWriteVersion()
+  return { dates: dates.length, rows: written, schemas: statSchemaIds }
+}
+
 /** Retry an interrupted raw-write → aggregate/projection refresh on the next sync. */
-export async function repairDirtyDeliveryProjection(schemaId: string): Promise<void> {
-  const dirty = await query<{ art_date: string }>(
+export async function repairDirtyDeliveryProjection(schemaId: string): Promise<void> {  const dirty = await query<{ art_date: string }>(
     "SELECT art_date FROM initiative_delivery_projection_dirty WHERE schema_id = ? AND dirty = 1 ORDER BY art_date",
     [schemaId],
   )

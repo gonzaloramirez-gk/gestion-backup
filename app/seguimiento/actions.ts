@@ -37,6 +37,7 @@ import { isISODate } from "@/lib/domain/date"
 import { getMemberDayDeliveries, getMemberDayExternalWork, getMemberDayTimeline } from "@/lib/services/seguimiento"
 import {
   isValidSchemaId,
+  refreshGapStatsCoverage,
   syncInitiativeDeliveries,
 } from "@/lib/services/supabase-sync"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -71,7 +72,11 @@ export async function refreshSeguimientoAction(schemaId: string): Promise<Refres
     return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
   }
   try {
-    const result = await syncInitiativeDeliveries(normalized, { forceFull: true })
+    const touched = new Set<string>()
+    const result = await syncInitiativeDeliveries(normalized, { forceFull: true, touchedDates: touched })
+    // Bache con rotación descontada al vuelo: el supervisor espera el número
+    // correcto, no el del próximo tick.
+    await refreshGapStatsCoverage(touched, { force: true })
     revalidatePath("/seguimiento")
     return { ok: true, synced: result.fetched, upserted: result.upserted, errors: [] }
   } catch (error) {
@@ -113,7 +118,9 @@ export async function registerInitiativeAction(schemaId: string): Promise<Initia
     throw error
   }
   try {
-    const result = await syncInitiativeDeliveries(normalized, { forceFull: true })
+    const touched = new Set<string>()
+    const result = await syncInitiativeDeliveries(normalized, { forceFull: true, touchedDates: touched })
+    await refreshGapStatsCoverage(touched, { force: true })
     revalidatePath("/seguimiento")
     return { ok: true, data: { name: result.name, fetched: result.fetched, upserted: result.upserted } }
   } catch (error) {

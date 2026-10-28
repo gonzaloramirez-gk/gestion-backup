@@ -61,6 +61,7 @@ import { query } from "@/lib/db/query"
 import {
   getInitiative,
   listActiveInitiatives,
+  recomputeInitiativeGapStatsForDates,
   repairDirtyDeliveryProjection,
   upsertDeliveriesBatch,
   upsertInitiative,
@@ -412,6 +413,12 @@ export type SyncDeps = {
    * (fecha de cambio de fuente) sea más cercano.
    */
   historyCutoff?: string
+  /**
+   * Días ART tocados por este sync (opcional). El caller los usa para el pase
+   * de bache con cobertura cross-iniciativa: `syncAllInitiatives` lo hace una
+   * sola vez por tick, no por iniciativa.
+   */
+  touchedDates?: Set<string>
   /**
    * Salta el intento por ventana y trae el historial completo (repaso
    * diario manual, backfill, debug). Los callers de UI lo usan para
@@ -799,6 +806,12 @@ export async function syncInitiativeDeliveries(
   // vuelve a leer el histórico y los mismos event_id siguen deduplicados.
   for (const row of fresh) seen.add(row.event_id)
 
+  // Días ART que este sync tocó: el caller los usa para recalcular el bache
+  // diario CON cobertura cross-iniciativa (ver `refreshGapStatsCoverage`).
+  if (deps.touchedDates) {
+    for (const row of fresh) deps.touchedDates.add(toArgDate(row.submitted_at))
+  }
+
   // Métricas por iniciativa (rework-baches T6.2 / M1.1): 1 batch de upsert por
   // sync, recomputado entero desde los agregados diarios (O3). Best-effort: un
   // fallo de métricas NUNCA rompe el sync de entregas (la tabla es
@@ -831,6 +844,45 @@ export type InitiativeSyncOutcome =
   | { schemaId: string; ok: false; name: string | null; error: string }
 
 /**
+ * Recalcula `initiative_daily_gap_stats` de esos días con la rotación
+ * descontada, y refresca `initiative_user_metrics` de las iniciativas tocadas
+ * (se deriva de esos stats).
+ *
+ * Best-effort y con throttle: el worker llama ticks cada 5 min y recalcular el
+ * día entero en cada uno sería caro (18k filas + ~3.6k writes por pasada). 10
+ * min de desfasaje en un agregado que se consulta por reportes es aceptable.
+ * El sync manual SÍ lo corre al vuelo (el usuario espera el número correcto).
+ */
+const COVERAGE_PASS_MIN_INTERVAL_MS = 10 * 60 * 1000
+let lastCoveragePassAt = 0
+
+export function __resetCoveragePassThrottleForTests(): void {
+  lastCoveragePassAt = 0
+}
+
+export async function refreshGapStatsCoverage(
+  dates: Iterable<string>,
+  opts: { force?: boolean } = {},
+): Promise<void> {
+  const unique = [...new Set(dates)].filter((date) => typeof date === "string" && date.length > 0)
+  if (unique.length === 0) return
+  const now = Date.now()
+  if (!opts.force && now - lastCoveragePassAt < COVERAGE_PASS_MIN_INTERVAL_MS) return
+  lastCoveragePassAt = now
+  try {
+    const { schemas } = await recomputeInitiativeGapStatsForDates(unique)
+    for (const schemaId of schemas) {
+      await refreshInitiativeMetrics(schemaId).catch(() => {})
+    }
+  } catch (error) {
+    console.warn(
+      `[supabase-sync] bache con cobertura no recalculado:`,
+      error instanceof Error ? error.message : error,
+    )
+  }
+}
+
+/**
  * Sincroniza TODAS las ACTIVAS, una por una (secuencial, no paralelo).
  * Las archivadas (085) se saltean — conservan el historial pero no se
  * sincronizan (espejo de las planillas archivadas). Si una falla, sigue con
@@ -839,9 +891,10 @@ export type InitiativeSyncOutcome =
 export async function syncAllInitiatives(deps: SyncDeps = {}): Promise<InitiativeSyncOutcome[]> {
   const registered = await listActiveInitiatives()
   const outcomes: InitiativeSyncOutcome[] = []
+  const touched = deps.touchedDates ?? new Set<string>()
   for (const initiative of registered) {
     try {
-      const result = await syncInitiativeDeliveries(initiative.schema_id, deps)
+      const result = await syncInitiativeDeliveries(initiative.schema_id, { ...deps, touchedDates: touched })
       outcomes.push({
         schemaId: result.schemaId,
         ok: true,
@@ -859,5 +912,6 @@ export async function syncAllInitiatives(deps: SyncDeps = {}): Promise<Initiativ
       })
     }
   }
+  await refreshGapStatsCoverage(touched)
   return outcomes
 }

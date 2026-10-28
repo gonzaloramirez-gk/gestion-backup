@@ -26,6 +26,7 @@ import {
   msToArtDaySeconds,
   normalizeDeliveryUsername,
   toInterval,
+  type ExternalWorkInterval,
   type NetGap,
   type TaskInterval,
 } from "./seguimiento"
@@ -183,6 +184,63 @@ export type DeliveryGapStatsKey = {
 }
 
 /**
+ * Intervalos por schema de un (día, usuario) — insumo de la cobertura
+ * cross-iniciativa al calcular el bache diario.
+ */
+export type DeliveryDaySchemaIntervals = ReadonlyMap<string, readonly TaskInterval[]>
+
+/** Cobertura por (día, usuario): qué hizo la persona en cada OTRA iniciativa. */
+export type DeliveryGapCoverage = ReadonlyMap<string, DeliveryDaySchemaIntervals>
+
+/** Clave del mapa de cobertura: día ART + username normalizado. */
+export function gapCoverageKey(artDate: string, normalizedUsername: string): string {
+  return `${artDate}\u0000${normalizedUsername}`
+}
+
+/**
+ * Construye la cobertura cross-iniciativa a partir de las filas de TODAS las
+ * iniciativas de un día (o de un rango): agrupa por (día, usuario) y, dentro de
+ * cada uno, por schema, con los intervalos ya deduplicados.
+ *
+ * Existe porque `initiative_daily_gap_stats` se calculaba POR INICIATIVA y sin
+ * saber que la persona estaba trabajando en otra: Daniel Camargo mostraba
+ * 3 h 4 m de bache el 2026-10-21 en 1P Legacy cuando el bache real (con su
+ * rotación por M6/Captcha) era de 28 min. La API de RRHH lee ese agregado, así
+ * que tenía que nacer correcto.
+ *
+ * El filtro de idle-spans NO se hace acá: `buildNetGaps` ya descarta las
+ * ventanas externas que son inactividad (`activeExternalWork`).
+ */
+export function buildGapCoverageByUserDay(
+  rows: readonly DeliveryDailyRawRow[],
+): DeliveryGapCoverage {
+  type Bucket = Map<string, DeliveryDailyRawRow[]>
+  const byUserDay = new Map<string, Bucket>()
+  for (const row of rows) {
+    const key = gapCoverageKey(row.art_date, normalizeDeliveryUsername(row.rpc_username))
+    const bucket = byUserDay.get(key) ?? new Map<string, DeliveryDailyRawRow[]>()
+    const list = bucket.get(row.schema_id) ?? []
+    list.push(row)
+    bucket.set(row.schema_id, list)
+    byUserDay.set(key, bucket)
+  }
+  const out = new Map<string, DeliveryDaySchemaIntervals>()
+  for (const [key, bucket] of byUserDay) {
+    const perSchema = new Map<string, TaskInterval[]>()
+    for (const [schemaId, list] of bucket) {
+      const intervals: TaskInterval[] = []
+      for (const winner of dedupeDeliveries(list)) {
+        const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+        if (interval) intervals.push(interval)
+      }
+      if (intervals.length > 0) perSchema.set(schemaId, intervals)
+    }
+    if (perSchema.size > 0) out.set(key, perSchema)
+  }
+  return out
+}
+
+/**
  * Folds the raw rows into the DAILY gap aggregate `initiative_daily_gap_stats`
  * (migration 084, rework-baches T6.3). Shared by the boot backfill and the
  * write-path maintenance (`recomputeDeliveryDaily`) so BOTH derive the daily
@@ -190,11 +248,17 @@ export type DeliveryGapStatsKey = {
  * (`aggregateMemberDeliveries`) uses: dedupe per `(schema_id, task_id)` and
  * `buildNetGaps` counted (threshold `BACHE_MIN_SECONDS`).
  *
- * No meetings/busy input: the maintenance rides the raw-row load (no extra
- * meetings query per render). Dates never re-synced keep whatever the writer
- * persisted (forward-only, R8.1).
+ * `coverage` (opcional, 2026-10-28): intervalos de la MISMA persona en OTRAS
+ * iniciativas ese día. Sin esto el agregado cuenta como bache el tiempo que la
+ * persona trabajó en otra iniciativa — y ese número lo consume la API de RRHH.
+ * Si no viene, el resultado es el histórico (por iniciativa, sin cobertura).
+ *
+ * No meetings/busy input: la mantención monta la carga de raw existente.
  */
-export function foldDeliveryGapStats(rows: DeliveryDailyRawRow[]): DeliveryGapStatsKey[] {
+export function foldDeliveryGapStats(
+  rows: DeliveryDailyRawRow[],
+  coverage?: DeliveryGapCoverage,
+): DeliveryGapStatsKey[] {
   type Group = { art_date: string; schema_id: string; rpc_username: string; rows: DeliveryDailyRawRow[] }
   const groups = new Map<string, Group>()
   for (const row of rows) {
@@ -213,7 +277,20 @@ export function foldDeliveryGapStats(rows: DeliveryDailyRawRow[]): DeliveryGapSt
       const interval = toInterval(winner.submitted_at, winner.duration_seconds)
       if (interval) intervals.push(interval)
     }
-    const gaps = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
+    const perSchema = coverage?.get(gapCoverageKey(group.art_date, group.rpc_username))
+    const external: ExternalWorkInterval[] = []
+    if (perSchema) {
+      for (const [schemaId, list] of perSchema) {
+        if (schemaId === group.schema_id) continue
+        for (const interval of list) {
+          external.push({ ...interval, initiativeName: null, schemaId })
+        }
+      }
+    }
+    const gaps = buildNetGaps(intervals, {
+      thresholdSeconds: BACHE_MIN_SECONDS,
+      ...(external.length > 0 ? { coverage: external } : null),
+    })
     out.push({
       art_date: group.art_date,
       schema_id: group.schema_id,

@@ -5,6 +5,27 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Analytics: el bache diario ahora descuenta la rotación (2026-10-28)
+
+**Qué**: `initiative_daily_gap_stats` —el agregado que leen `/analytics` y `GET /api/analytics/daily` (API de RRHH)— se calculaba **por iniciativa y sin cobertura**, así que contaba como bache el tiempo que la persona había trabajado en OTRA iniciativa. Caso real: Daniel Camargo, 2026-10-21, 1P Legacy → **3 h 4 m** en analytics contra **28 min** en el modal de la iniciativa (ese día hizo 97 tareas en M6 y 63 en Tag KMI).
+
+**Cómo**:
+- `foldDeliveryGapStats(rows, coverage)` acepta la cobertura. `buildGapCoverageByUserDay(rows)` la arma agrupando por (día, usuario) y schema. `buildNetGaps` ya descarta los spans idle de la cobertura.
+- `recomputeInitiativeGapStatsForDates(dates)`: UNA query por rango trae las entregas de todas las iniciativas, calcula por día y reescribe la partición en un batch (DELETE + INSERT).
+- `syncAllInitiatives` corre el pase una vez por tick (throttle 10 min) con los días que tocó; el sync manual lo corre al vuelo (`force: true`). Después refresca `initiative_user_metrics`.
+- `scripts/recompute-gap-stats.ts`: backfill por rango (`--from/--to` o `--days`), dry-run por default, `--apply` para escribir.
+
+**Reglas**:
+- La cobertura es **la misma regla que el modal**: la persona trabajó en otra iniciativa → no es bache. Ahora los dos números coinciden.
+- Sólo se descuentan OTRAS iniciativas: una iniciativa nunca se auto-cubre.
+- `initiative_user_metrics` se refresca después del pase (se deriva de estos stats).
+
+**Costo**: el pase lee el día entero (todas las iniciativas) una vez y escribe ~3.600 filas. Con throttle de 10 min son ~32 pasadas/día; el número es de reporte, no de dashboard en vivo.
+
+**Pendiente**: los días históricos no se recalculan solos — hay que correr el script una vez. Y `sum_duration`/`sum_valid_duration` siguen inflados por las filas que quedaron abiertas (deuda anotada en la entrada de envolventes).
+
+---
+
 ## Baches: las filas "envolventes" ya no emiten bache (2026-10-28)
 
 **Qué**: una fila de plataforma que quedó abierta mientras el agente hacía otras tareas ya no genera un bache que tapa trabajo real. Caso que lo disparó: `carla.boari` en 1P-1IF el 28/10 mostraba **1 h 7 min "En tarea" (11:48→14:01)** cuando en ese rango hizo **30 tareas**.

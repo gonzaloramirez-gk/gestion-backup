@@ -1264,6 +1264,55 @@ export function gapCrossSourceLabel(gap: GapTransitionLike & {
  * destino ya apareció en el día + crossSource si cruza planilla↔Supabase):
  * SOLO informativa, no toca counted/totales.
  */
+/**
+ * Recorta las "envolventes" (2026-10-28).
+ *
+ * Una fila de plataforma que el agente dejó abierta mientras hacía otras —o a
+ * la que le actualizaron el cierre más tarde— llega con un span que CONTIENE a
+ * otras tareas del mismo usuario/día. Ese span no es un bloque de trabajo
+ * continuo: es un contenedor. Si se deja entero, `buildNetGaps` le emite un
+ * self-bache sobre todo su rango y tapa trabajo real (caso carla.boari
+ * 2026-10-28: 11:48→14:01 con 30 tareas adentro → "1 h 7 min En tarea" falso).
+ *
+ * Regla: a cada intervalo que contiene ESTRICTAMENTE a otro se le restan los
+ * tramos cubiertos por los contenidos; lo que sobra son los pedazos realmente
+ * no cubiertos, con la MISMA metadata del original (key/nombre/source) para no
+ * romper switches ni cobertura.
+ *
+ * La UNIÓN se preserva exacta: sólo se re-particiona. Un hueco que ya existía
+ * entre tareas no aparece ni desaparece; lo que cambia es la atribución por
+ * tarea (y por lo tanto los self-baches). Los duplicados exactos no se recortan
+ * entre sí. Idempotente.
+ */
+export function trimEnvelopeIntervals<T extends { startMs: number; endMs: number }>(
+  items: readonly T[],
+): T[] {
+  if (items.length < 2) return [...items]
+  const sorted = [...items].sort((a, b) => a.startMs - b.startMs || b.endMs - a.endMs)
+  const out: T[] = []
+  for (let i = 0; i < sorted.length; i += 1) {
+    const outer = sorted[i]
+    const inner: T[] = []
+    for (let k = i + 1; k < sorted.length && sorted[k].startMs < outer.endMs; k += 1) {
+      const candidate = sorted[k]
+      if (candidate.endMs > outer.endMs) continue
+      if (candidate.startMs === outer.startMs && candidate.endMs === outer.endMs) continue
+      inner.push(candidate)
+    }
+    if (inner.length === 0) {
+      out.push(outer)
+      continue
+    }
+    let cursor = outer.startMs
+    for (const child of inner) {
+      if (child.startMs > cursor) out.push({ ...outer, startMs: cursor, endMs: child.startMs })
+      if (child.endMs > cursor) cursor = child.endMs
+    }
+    if (cursor < outer.endMs) out.push({ ...outer, startMs: cursor, endMs: outer.endMs })
+  }
+  return out.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
+}
+
 export function buildNetGaps(
   sortedInput: ReadonlyArray<NetGapInput>,
   opts?: BuildNetGapsOptions,
@@ -1287,7 +1336,9 @@ export function buildNetGaps(
     coverageHits: [],
   }
   if (sortedInput.length === 0) return empty
-  const sorted = [...sortedInput].sort((a, b) => a.startMs - b.startMs)
+  // Envolventes primero: una fila abierta mientras el agente hacía otras tareas
+  // no es un bloque continuo (ver `trimEnvelopeIntervals`). La unión no cambia.
+  const sorted = trimEnvelopeIntervals(sortedInput).sort((a, b) => a.startMs - b.startMs)
   const idle = new Set<number>()
   for (let i = 0; i < sorted.length; i++) {
     // Planilla: las ventanas son bloques de trabajo programado — el heurístico

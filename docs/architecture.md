@@ -5,6 +5,23 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Baches: las filas "envolventes" ya no emiten bache (2026-10-28)
+
+**Qué**: una fila de plataforma que quedó abierta mientras el agente hacía otras tareas ya no genera un bache que tapa trabajo real. Caso que lo disparó: `carla.boari` en 1P-1IF el 28/10 mostraba **1 h 7 min "En tarea" (11:48→14:01)** cuando en ese rango hizo **30 tareas**.
+
+**Cómo**: `trimEnvelopeIntervals()` en `lib/domain/seguimiento.ts`, aplicado al inicio de `buildNetGaps`. A todo intervalo que contiene **estrictamente** a otro se le restan los tramos cubiertos por los contenidos; lo que sobra son los pedazos no cubiertos, con la misma metadata (key/nombre/source). La **unión se preserva exacta**: ningún hueco real aparece ni desaparece, sólo cambia la atribución por tarea (y por lo tanto los self-baches).
+
+**Por qué pasaba**: con la RPC nueva, `duration = completed_at − captured_at`, y `captured_at` es **cuándo la plataforma le entrega la fila**, no cuándo empieza a trabajarla. La plataforma le entregó **dos filas en el mismo instante** (11:48:29); trabajó una y la otra quedó abierta hasta el cierre en bloque de las 14:01. Esa fila de 2 h 13 min contiene a las 30 reales; `isSelfIdx` le emitía un self-bache por neto ≥10 min.
+
+**Reglas**:
+- Sólo se recortan contenedores estrictos. Duplicados exactos y solapamientos parciales no se tocan.
+- El pedazo no cubierto de un contenedor **sí** cuenta como bache (ahí no hay trabajo registrado).
+- Es idempotente y vale para planilla y plataforma (el motor es compartido; las ventanas de planilla no emiten self-baches, así que su comportamiento no cambia).
+
+**Alcance**: corrige baches y `initiative_daily_gap_stats` en el próximo recompute de cada partición. **No** corrige `sum_duration` / `sum_valid_duration`: la fila de 2 h 13 min sigue sumando como "bruto trabajado" en analytics. Eso es otra decisión (recortar la duración al trabajo real), pendiente.
+
+---
+
 ## Wordle: ranking partido en usuarios y supervisores (2026-10-28)
 
 **Qué**: el ranking dejó de ser una sola tabla. Ahora hay **dos**: usuarios (empleados) y supervisores (cuentas internas: `role` supervisor **y PM**). Una persona ve sólo la de usuarios; una cuenta interna ve la suya y, con una **flechita** debajo, despliega la de usuarios.

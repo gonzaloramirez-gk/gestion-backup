@@ -136,6 +136,9 @@ function PmNavItem({
   return (
     <MotionLink
       href={item.href}
+      // Sin prefetch (auditoría Vercel 2026-10-28): las páginas son
+      // force-dynamic y cada prefetch es una invocación de función.
+      prefetch={false}
       aria-label={item.label}
       aria-current={active ? "page" : undefined}
       title={item.label}
@@ -541,6 +544,8 @@ export function AppNav({
               <Link
                 key={item.href}
                 href={item.href}
+                // Sin prefetch: ver nota en PmNavItem (coste de invocaciones).
+                prefetch={false}
                 aria-label={item.label}
                 aria-current={active ? "page" : undefined}
                 title={item.label}
@@ -568,6 +573,7 @@ export function AppNav({
           <span className="mx-0.5 hidden h-4 w-px bg-foreground/10 sm:block" aria-hidden />
           <Link
             href={GUARDIAS_ITEM.href}
+            prefetch={false}
             aria-label={GUARDIAS_ITEM.label}
             aria-current={guardiasActive ? "page" : undefined}
             title={GUARDIAS_ITEM.label}
@@ -582,6 +588,7 @@ export function AppNav({
           </Link>
           <Link
             href={CAPTCHA_ITEM.href}
+            prefetch={false}
             aria-label={CAPTCHA_ITEM.label}
             aria-current={captchasActive ? "page" : undefined}
             title={CAPTCHA_ITEM.label}
@@ -597,6 +604,7 @@ export function AppNav({
           {isStaffRole(role) ? (
             <Link
               href={WORDLE_ITEM.href}
+              prefetch={false}
               aria-label={WORDLE_ITEM.label}
               aria-current={wordleActive ? "page" : undefined}
               title={WORDLE_ITEM.label}

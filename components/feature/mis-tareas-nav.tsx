@@ -67,6 +67,11 @@ export function MisTareasNav({
           <Link
             key={item.label}
             href={item.href}
+            // Sin prefetch: cada link visible dispara una invocación de la
+            // función (las páginas son force-dynamic) y las 5 rutas del sidebar
+            // se prefetcheaban entre sí en cada visita (auditoría Vercel
+            // 2026-10-28: ~25K de 32K invocaciones diarias).
+            prefetch={false}
             aria-disabled={item.soon}
             className={cn(
               "flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors",

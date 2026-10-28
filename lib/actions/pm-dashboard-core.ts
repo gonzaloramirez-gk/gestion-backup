@@ -31,7 +31,6 @@ import {
   type GapJustification,
 } from "@/lib/db/repos/gap-justifications"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
-import { isSupervisorOwnerOfMember, isSupervisorOwnerOfPerson } from "./gap-justifications-core"
 import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, buildIntraExcessRanges, gapBetweenRows, intraBacheWindowsByMemberDate, isCoveredByWindows, loadSheetCoverageForMembers, resolveIntraToleranceSeconds, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
 
@@ -649,12 +648,10 @@ async function getSupabaseBacheWindows(
       },
     ).get(cleanPersonId) ?? new Map<string, ExcessBucket[]>()
   const hasExcess = excessByDate.size > 0
-  // Permiso del viewer resuelto UNA vez: ventanas y exceso comparten el gate
-  // del supervisor dueño de la persona.
-  const ownsCell =
-    viewer?.role === "supervisor" && (windows.length > 0 || hasExcess)
-      ? await isSupervisorOwnerOfPerson(viewer.userId, cleanPersonId)
-      : false
+  // Cualquier supervisor justifica cualquier célula (2026-10-28): el alcance
+  // depende sólo del rol, no de compartir célula con la persona. Sin query
+  // extra — el gate de célula anterior hacía 2-3 round-trips por diálogo.
+  const isSupervisorViewer = viewer?.role === "supervisor"
 
   // Activas + anuladas del (task, person) en el rango: se leen SIEMPRE, haya o
   // no ventanas vigentes — una justificación puede quedar huérfana (su ventana
@@ -816,7 +813,7 @@ async function getSupabaseBacheWindows(
       (parentKey ? voidedByKey.get(parentKey) : undefined) ??
       []
     // Parcial sigue accionable mientras quede neto pendiente.
-    window.canJustify = ownsCell && window.pendingMinutes > 0
+    window.canJustify = isSupervisorViewer && window.pendingMinutes > 0
     window.canVoid =
       viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
   }
@@ -865,7 +862,7 @@ async function getSupabaseBacheWindows(
     (date, period) => gapExcessJustificationKey(taskId, "", date, period, cleanPersonId),
     excessJustifications,
     viewer,
-    ownsCell,
+    isSupervisorViewer,
   )
 
   return {
@@ -900,7 +897,7 @@ function buildExcessWindows(
   keyOf: (date: string, period: ExcessPeriod) => string,
   activeJustifications: ReadonlyArray<GapJustification & { authorName: string | null }>,
   viewer: BacheViewer,
-  ownsCell: boolean,
+  isSupervisorViewer: boolean,
 ): BacheExcessWindow[] {
   const rowsByKey = new Map<string, BacheExcessJustification[]>()
   const stackedByKey = new Map<string, number>()
@@ -945,7 +942,7 @@ function buildExcessWindows(
             seconds: bucket.excessSeconds,
             justifiedMinutes,
             pendingMinutes,
-            canJustify: ownsCell && pendingMinutes > 0,
+            canJustify: isSupervisorViewer && pendingMinutes > 0,
             canVoid: viewer?.role === "supervisor" && rows.some((row) => row.authorUserId === viewer.userId),
             justifications: rows,
           }
@@ -1177,12 +1174,9 @@ export async function getBacheWindowsCore(
   }
 
   const hasExcess = excessByDate.size > 0
-  // Permiso del viewer resuelto UNA vez: ventanas y exceso comparten el gate
-  // del supervisor dueño (isSupervisorOwnerOfMember).
-  const ownsCell =
-    viewer?.role === "supervisor" && (windows.length > 0 || hasExcess)
-      ? await isSupervisorOwnerOfMember(viewer.userId, memberId)
-      : false
+  // Misma regla que el path Supabase: el permiso es por ROL (cualquier
+  // supervisor, cualquier célula), sin resolver la célula del member.
+  const isSupervisorViewer = viewer?.role === "supervisor"
 
   // Justificaciones activas del (task, member) en el rango — UNA query, match
   // en memoria por la tupla (fecha, desde, hasta). Las ancladas se pintan
@@ -1359,7 +1353,7 @@ export async function getBacheWindowsCore(
         gapJustificationKey(taskId, memberId, window.date, normalizeGapHM(window.from), normalizeGapHM(window.to)),
       ) ?? []
     // Parcial sigue accionable mientras quede neto pendiente.
-    window.canJustify = ownsCell && window.pendingMinutes > 0
+    window.canJustify = isSupervisorViewer && window.pendingMinutes > 0
     window.canVoid =
       viewer?.role === "supervisor" && ordered.some((j) => j.authorUserId === viewer.userId)
   }
@@ -1414,7 +1408,7 @@ export async function getBacheWindowsCore(
     (date, period) => gapExcessJustificationKey(taskId, memberId, date, period),
     excessJustifications,
     viewer,
-    ownsCell,
+    isSupervisorViewer,
   )
 
   return {

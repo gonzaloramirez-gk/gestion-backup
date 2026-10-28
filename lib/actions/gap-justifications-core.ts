@@ -3,17 +3,18 @@
  *
  * Extraído del wrapper `"use server"` para poder testearlo sin contexto de
  * Next (cookies()/revalidatePath) — mismo patrón que task-groups-core. La
- * REGLA DE PERMISO AUTORITATIVA vive acá: crear/anular SOLO el supervisor
- * dueño de la célula del member (sheets, resuelto por members/global roster
- * vía `listSupervisorsByCelula`) o con ≥1 member row linkeado a la persona
- * en su célula (Supabase, misma resolución por person_id); la PM es
- * read-only (rechazada sin efecto en BD). El void además exige
- * `author_user_id === currentUserId`.
+ * REGLA DE PERMISO AUTORITATIVA vive acá.
+ *
+ * REGLA (2026-10-28): **cualquier supervisor justifica baches de cualquier
+ * célula** — planilla y plataforma, ventana y exceso. Antes el guard exigía
+ * pertenecer a la célula del member (`listSupervisorsByCelula`) o compartir
+ * una célula con la persona; eso se eliminó: alcanza con `role ===
+ * "supervisor"`. La PM sigue read-only (rechazada sin efecto en BD) y el void
+ * sigue exigiendo `author_user_id === currentUserId`.
  */
-import { query, queryOne } from "@/lib/db/query"
+import { queryOne } from "@/lib/db/query"
 import {
   createJustification,
-  getJustificationById,
   isSupabaseTaskId,
   listActiveForTaskMember,
   listActiveForTaskPerson,
@@ -30,7 +31,7 @@ import {
   type ExcessPeriod,
 } from "@/lib/domain/baches"
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives"
-import { getUserById, listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users"
 import { isISODate } from "@/lib/domain/date"
 import { loadSheetExcessBucketsForMemberDate, loadSupabaseExcessBucketsForPersonDate } from "@/lib/services/gap-excess"
 import { resolveBacheWindowNetMinutes } from "@/lib/services/gap-window-net"
@@ -44,62 +45,14 @@ import { runActionResult, type ActionResult } from "./result"
  */
 export type CreateGapJustificationInput = Omit<RepoCreateInput, "authorUserId" | "windowNetMinutes">
 
-type MemberOwner = { userId: string; celula: string | null }
-
-async function resolveMemberOwner(memberId: string): Promise<MemberOwner | undefined> {
-  return queryOne<MemberOwner>(
-    `SELECT m.user_id AS userId, u.celula AS celula
-     FROM members m
-     LEFT JOIN users u ON u.id = m.user_id
-     WHERE m.id = ?`,
-    [memberId],
-  )
-}
-
 /**
- * ¿El usuario es supervisor dueño de la célula del member? Sin célula
- * resoluble, el dueño es el owner del member row (fallback del routing de
- * notificaciones por célula).
+ * Gate único de escritura (documentado, no reutilizado): ser supervisor. El
+ * alcance ya NO depende de la célula — cualquier supervisor justifica
+ * cualquier bache de cualquier célula (decisión 2026-10-28). El rol se valida
+ * con UNA query en `createGapJustificationCore`/`voidGapJustificationCore`
+ * (antes el guard de célula hacía 2-3: user + member rows +
+ * `listSupervisorsByCelula`).
  */
-export async function isSupervisorOwnerOfMember(userId: string, memberId: string): Promise<boolean> {
-  const user = await getUserById(userId)
-  if (!user || user.role !== "supervisor") return false
-  const member = await resolveMemberOwner(memberId)
-  if (!member) return false
-  if (member.celula) {
-    const owners = await listSupervisorsByCelula(member.celula)
-    return owners.some((owner) => owner.id === userId)
-  }
-  return member.userId === userId
-}
-
-/**
- * ¿El usuario es supervisor con ≥1 member row linkeado a la persona en su
- * célula? (permiso Supabase: la persona puede estar rosterada en varias
- * células; basta con compartir una con el supervisor). Sin célula resoluble
- * en ningún vínculo, el dueño es el owner de ese member row.
- */
-export async function isSupervisorOwnerOfPerson(userId: string, personId: string): Promise<boolean> {
-  const user = await getUserById(userId)
-  if (!user || user.role !== "supervisor" || !personId.trim()) return false
-  const links = await query<MemberOwner>(
-    `SELECT m.user_id AS userId, u.celula AS celula
-     FROM members m
-     LEFT JOIN users u ON u.id = m.user_id
-     WHERE m.person_id = ?`,
-    [personId.trim()],
-  )
-  if (links.length === 0) return false
-  for (const link of links) {
-    if (link.celula) {
-      const owners = await listSupervisorsByCelula(link.celula)
-      if (owners.some((owner) => owner.id === userId)) return true
-    } else if (link.userId === userId) {
-      return true
-    }
-  }
-  return false
-}
 
 export async function createGapJustificationCore(
   currentUserId: string,
@@ -118,10 +71,6 @@ export async function createGapJustificationCore(
   if (isSupabaseTaskId(input.taskId)) {
     const personId = (input.personId ?? "").trim()
     if (!personId) return { ok: false, error: "Faltan datos de la justificación." }
-    const owns = await isSupervisorOwnerOfPerson(currentUserId, personId)
-    if (!owns) {
-      return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
-    }
     const cap = await checkStackCap(
       input.taskId,
       "",
@@ -141,10 +90,6 @@ export async function createGapJustificationCore(
         windowNetMinutes: cap.windowNetMinutes,
       }),
     )
-  }
-  const owns = await isSupervisorOwnerOfMember(currentUserId, input.memberId)
-  if (!owns) {
-    return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
   }
   const cap = await checkStackCap(
     input.taskId,
@@ -190,10 +135,6 @@ async function createExcessJustificationCore(
   if (isSupabaseTaskId(input.taskId)) {
     const personId = (input.personId ?? "").trim()
     if (!personId) return { ok: false, error: "Faltan datos de la justificación." }
-    const owns = await isSupervisorOwnerOfPerson(currentUserId, personId)
-    if (!owns) {
-      return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
-    }
     const schemaId = input.taskId.slice("supabase:".length)
     const buckets = await loadSupabaseExcessBucketsForPersonDate(
       schemaId,
@@ -209,10 +150,6 @@ async function createExcessJustificationCore(
   }
   const memberId = (input.memberId ?? "").trim()
   if (!memberId) return { ok: false, error: "Faltan datos de la justificación." }
-  const owns = await isSupervisorOwnerOfMember(currentUserId, memberId)
-  if (!owns) {
-    return { ok: false, error: "Solo el supervisor de la célula puede justificar estos baches." }
-  }
   const task = await queryOne<{ tolerance: number }>(
     "SELECT max_gap_tolerance_seconds AS tolerance FROM tasks WHERE id = ?",
     [input.taskId],
@@ -383,15 +320,9 @@ export async function voidGapJustificationCore(
     return { ok: false, error: "Solo los supervisores pueden anular justificaciones." }
   }
   if (!justificationId) return { ok: false, error: "Justificación inválida." }
-  // Supabase: anular exige además compartir célula con la persona (misma
-  // regla que crear); sheets mantiene autor + status como único gate extra.
-  const existing = await getJustificationById(justificationId)
-  if (existing?.personId) {
-    const owns = await isSupervisorOwnerOfPerson(currentUserId, existing.personId)
-    if (!owns) {
-      return { ok: false, error: "Solo el supervisor de la célula puede anular esta justificación." }
-    }
-  }
+  // Único gate extra: el AUTOR (`voidJustificationById`). Justificar quedó
+  // abierto a cualquier supervisor (cualquier célula), pero anular sigue
+  // siendo del que la escribió — la inmutabilidad no se toca.
   return runActionResult(() => voidJustificationById(justificationId, currentUserId))
 }
 

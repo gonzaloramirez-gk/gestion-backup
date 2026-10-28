@@ -182,26 +182,23 @@ describe("gap-justifications permiso", () => {
     assert.equal((await getActiveForRange("2026-09-01", "2026-09-30")).length, 1)
   })
 
-  it("supervisor de otra célula se rechaza; el dueño crea y solo el autor anula", async () => {
+  it("cualquier supervisor justifica cualquier célula; solo el autor anula", async () => {
     await seedUser("user-sup", "sup", "supervisor", "M6")
     await seedUser("user-m9", "otro", "supervisor", "M9")
+    await seedUser("user-m6b", "colega", "supervisor", "M6")
     await seedMember("member-juan", "user-sup", null, "Juan Perez")
 
+    // M9 (otra célula) justifica un bache de un member de M6: ya no hay gate.
     const foreign = await createGapJustificationCore("user-m9", JUST)
-    assert.equal(foreign.ok, false)
+    assert.equal(foreign.ok, true)
+    if (!foreign.ok) return
 
-    const own = await createGapJustificationCore("user-sup", JUST)
-    assert.equal(own.ok, true)
+    // Anular sigue siendo solo del AUTOR, aunque sea de la misma célula.
+    const voidOther = await voidGapJustificationCore("user-m6b", foreign.data.id)
+    assert.equal(voidOther.ok, false)
 
-    if (own.ok) {
-      // Mismo dueño de célula pero NO autor → rechazado.
-      await seedUser("user-m6b", "colega", "supervisor", "M6")
-      const voidForeign = await voidGapJustificationCore("user-m6b", own.data.id)
-      assert.equal(voidForeign.ok, false)
-
-      const voidOwn = await voidGapJustificationCore("user-sup", own.data.id)
-      assert.equal(voidOwn.ok, true)
-    }
+    const voidOwn = await voidGapJustificationCore("user-m9", foreign.data.id)
+    assert.equal(voidOwn.ok, true)
   })
 })
 

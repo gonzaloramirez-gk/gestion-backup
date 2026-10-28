@@ -152,32 +152,32 @@ describe("gap-justifications supabase repo", () => {
 // ---------------------------------------------------------------------------
 
 describe("gap-justifications supabase permiso", () => {
-  it("dueño de célula crea y anula; otra célula y PM rechazados sin efecto", async () => {
+  it("cualquier supervisor crea (cualquier célula); PM rechazada; solo el autor anula", async () => {
     await seedUser("user-sup", "sup", "supervisor", "M6")
     await seedUser("user-m9", "otro", "supervisor", "M9")
     await seedUser("user-pm", "pm", "pm", null)
     await seedPerson(PERSON, "Juan Perez")
     await seedMember("member-juan", "user-sup", PERSON, "Juan Perez")
 
+    // M9 (otra célula) crea una justificación de una persona de M6.
     const foreign = await createGapJustificationCore("user-m9", { ...SUPA_JUST })
-    assert.equal(foreign.ok, false)
+    assert.equal(foreign.ok, true)
 
     const pm = await createGapJustificationCore("user-pm", { ...SUPA_JUST })
     assert.equal(pm.ok, false)
-    assert.equal((await getActiveForRange("2026-09-01", "2026-09-30")).length, 0)
 
-    const own = await createGapJustificationCore("user-sup", { ...SUPA_JUST })
-    assert.equal(own.ok, true)
-    if (!own.ok) return
+    if (!foreign.ok) return
+    assert.equal((await getActiveForRange("2026-09-01", "2026-09-30")).length, 1)
 
-    const voidForeign = await voidGapJustificationCore("user-m9", own.data.id)
+    // Anular: el autor sí, otro supervisor no (ni la PM).
+    const voidForeign = await voidGapJustificationCore("user-sup", foreign.data.id)
     assert.equal(voidForeign.ok, false)
 
-    const voidPm = await voidGapJustificationCore("user-pm", own.data.id)
+    const voidPm = await voidGapJustificationCore("user-pm", foreign.data.id)
     assert.equal(voidPm.ok, false)
     assert.equal((await getActiveForRange("2026-09-01", "2026-09-30")).length, 1)
 
-    const voidOwn = await voidGapJustificationCore("user-sup", own.data.id)
+    const voidOwn = await voidGapJustificationCore("user-m9", foreign.data.id)
     assert.equal(voidOwn.ok, true)
     assert.equal((await getActiveForRange("2026-09-01", "2026-09-30")).length, 0)
   })

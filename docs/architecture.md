@@ -5,6 +5,24 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Justificaciones de baches sin frontera de célula (2026-10-28)
+
+**Qué**: cualquier supervisor puede justificar —y ve habilitado el botón para— baches de **cualquier célula**, en planilla y plataforma, ventana y exceso. Antes el server exigía pertenecer a la célula del member (`listSupervisorsByCelula`) o compartir al menos una célula con la persona.
+
+**Cómo**:
+- `lib/actions/gap-justifications-core.ts`: se eliminaron `isSupervisorOwnerOfMember` / `isSupervisorOwnerOfPerson` y sus 5 puntos de uso. El gate quedó en `role === "supervisor"`, que ya estaba al principio de `createGapJustificationCore` / `voidGapJustificationCore`.
+- `lib/actions/pm-dashboard-core.ts`: `ownsCell` (2 sitios) pasó a `isSupervisorViewer = viewer?.role === "supervisor"`; `buildExcessWindows` recibe ese flag.
+- La UI no cambió: los diálogos ya leían `canJustify` / `canVoid` del server, así que el cambio de gate se propaga solo.
+
+**Reglas que quedan**:
+- **PM**: read-only, sigue rechazada sin efecto en BD.
+- **Anular**: solo el AUTOR (`voidJustificationById`), sin importar rol ni célula. Se abrió justificar; la inmutabilidad no se tocó.
+- **Visibilidad**: el overview sigue scopeado por célula. Lo liberado es la ESCRITURA cuando ya estás en el bache (auditoría por `/seguimiento`, que sí permite abrir otras células).
+
+**Performance (regla 2026-10-27)**: el gate de célula hacía 2-3 queries por acción y por apertura de diálogo (user + member rows + `listSupervisorsByCelula`). Ahora es 1 query en create/void y **cero** en el diálogo (`viewer.role` ya viene en la sesión). El mismo resultado con menos round-trips.
+
+---
+
 ## Regla permanente: medir antes de escribir (2026-10-27)
 
 **Regla**: ninguna implementación arranca sin haber mirado primero el costo. No es "optimizamos después": es decidir con números antes de escribir la primera línea. Si no sabés cuántas filas va a leer, todavía no estás listo para escribirla.
@@ -2065,7 +2083,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - **Solo `active` descuenta**; `voided` sigue como bache normal (nunca llega al índice).
 - **Descontar ≠ borrar**: lo justificado resta tiempo y conteo pendientes pero la fila/motivo quedan visibles en todas las vistas y roles.
-- **Permisos intactos**: solo el supervisor crea/anula (dueño de célula + autor); la PM es read-only.
+- **Permisos intactos**: solo el supervisor crea/anula (dueño de célula + autor); la PM es read-only. **(SUPERADO 2026-10-28: el gate de célula se eliminó; anular sigue siendo solo del autor — ver entrada superior.)**
 - **Crudos intactos para display**: `totalSeconds`/`bacheCount`/`minutes` no cambian; el neto (`netSeconds`/`netCount`/`unjustifiedMinutes`) es lo que ordena y totaliza.
 
 ### Pendientes conocidos
@@ -2203,7 +2221,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 2. **Repo `lib/db/repos/gap-justifications.ts`**: anclaje dual — sheets por (task, member) con person_id NULL, Supabase por (task, person) con member_id "" (`isSupabaseTaskId`, `gapJustificationKey(..., personId?)`, `listActiveForTaskPerson`). `getActiveForRange` trae ambas variantes; `listHistoryGrouped` hace JOIN a `initiatives` para el título Supabase y agrupa super → persona (personName/personId + primera célula del roster).
 3. **Service `lib/services/pm-dashboard.ts`**: `TopBacheRow` y `GapMemberLeader` ganan `personId?: string`; las filas Supabase lo propagan (general top-10 y top-personas) y el split `justifiedMinutes`/`unjustifiedMinutes` resta activas por persona con el mismo tope al total crudo que sheets (`bacheTone()` sin cambios).
 4. **Core + actions**: `getBacheWindowsCore(taskId, memberId, desde, hasta, viewer, personId?)` — si `taskId` empieza con `supabase:`, computa ventanas desde `listDeliveriesByRangeAndSchema` + `preloadRpcMatches` + `buildDayTimeline` con el mismo filtro `>= BACHE_MIN_SECONDS` del servicio (threshold 10 min) y adjunta justificaciones por persona con `canJustify`/`canVoid`. Wrapper `getBacheWindowsAction(..., personId?)` y `BachePersonDialog({personId})` lo propagan; `clickable()` exige memberId O personId.
-5. **Permiso (`lib/actions/gap-justifications-core.ts`)**: `isSupervisorOwnerOfPerson` (≥1 member row con ese person_id en una célula del supervisor, vía `listSupervisorsByCelula`; fallback al owner sin célula). Crear/anular Supabase solo ese supervisor; PM siempre read-only; void además solo autor + status active; motivo/link inmutables.
+5. **Permiso (`lib/actions/gap-justifications-core.ts`)**: `isSupervisorOwnerOfPerson` (≥1 member row con ese person_id en una célula del supervisor, vía `listSupervisorsByCelula`; fallback al owner sin célula). Crear/anular Supabase solo ese supervisor; PM siempre read-only; void además solo autor + status active; motivo/link inmutables. **(SUPERADO 2026-10-28: cualquier supervisor justifica cualquier célula — ver entrada superior.)**
 6. **UI**: claves de lista con personId (sin colisiones por member ""), historial con key por persona.
 7. **Tests `tests/gap-justifications-supabase.test.ts`**: repo por persona, permiso (otra célula y PM rechazados), core con ventana 07:00→07:18 justificada y split del dashboard.
 
@@ -2228,7 +2246,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 **Qué se implementó**:
 1. **Migración `065_gap_justifications.sql`**: tabla `gap_justifications` (id, task_id, member_id, gap_date, window_from/window_to "HH:MM", minutes, motive NOT NULL, link NULL, author_user_id, status 'active'|'voided', created_at, voided_at NULL) + índice (task_id, member_id, gap_date). Row type en `lib/db/schema.ts`.
 2. **Repo `lib/db/repos/gap-justifications.ts`** (patrón login-logs): `createJustification` (valida motivo no vacío, link solo http(s)), `voidJustificationById` (idempotente; solo el autor), `getActiveForRange` (join del dashboard, UNA query), `listActiveForTaskMember` (diálogo, con nombre del autor) y `listHistoryGrouped` (super → usuario con tasks/members/users en UNA query, incluye anuladas). Clave de anclaje `task|member|fecha|desde|hasta`.
-3. **Core + actions** (`lib/actions/gap-justifications-core.ts` testeable + wrappers `gap-justifications.ts`): `createGapJustificationCore` / `voidGapJustificationCore` con permiso autoritativo (supervisor dueño de la célula vía `listSupervisorsByCelula`; PM rechazada sin efecto en BD). `getBacheWindowsCore` ahora acepta viewer y cada ventana trae `justification` + `canJustify`/`canVoid` (el wrapper `pm-dashboard.ts` resuelve la sesión).
+3. **Core + actions** (`lib/actions/gap-justifications-core.ts` testeable + wrappers `gap-justifications.ts`): `createGapJustificationCore` / `voidGapJustificationCore` con permiso autoritativo (supervisor dueño de la célula vía `listSupervisorsByCelula`; PM rechazada sin efecto en BD). **(SUPERADO 2026-10-28: el gate de célula se eliminó — ver entrada superior.)** `getBacheWindowsCore` ahora acepta viewer y cada ventana trae `justification` + `canJustify`/`canVoid` (el wrapper `pm-dashboard.ts` resuelve la sesión).
 4. **Service `lib/services/pm-dashboard.ts`**: `TopBacheRow` y `GapMemberLeader` con split `justifiedMinutes`/`unjustifiedMinutes` (UNA query extra de activas, match en memoria por (task, member[, fecha]) con tope en el total crudo). Tono en `bacheTone()` (`lib/domain/baches.ts`, compartido con la UI).
 5. **UI**: ranking general y top-personas muestran ambos números inline (rojo sin justificar + azul justificado, chip "Justificado" si todo); `BachePersonDialog` ancla justificadas arriba (motivo + "Ver link justificado" en pestaña nueva + autor/fecha + Anular del autor) y formulario motivo/link en las sin justificar (PM: solo lectura). Nueva sección "Justificaciones" en `/pm/actividad` (mismos filtros desde/hasta). Botón "Justificar" por bache en `task-sheet-detail` (solo supervisor, solo su célula; PM readOnly sin botón).
 6. **Azul**: `PM_SEMANTIC.justified` (`#3b82f6`) + clases `text-blue-600 dark:text-blue-400` / `bg-blue-500/10` (mismo patrón que amber/destructive; dark mode OK).
@@ -2552,7 +2570,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - **Misma clave en lectura y escritura**: Supabase ancla por persona (`supabase:<schema>|personId|fecha|desde|hasta` HH:MM exacto); sheets por member. Solo `active` descuenta; `voided` nunca.
 - **Se descuenta el aporte, no la ventana**: card/día, overview, PM y diálogo usan `min(wall, net)` por ventana con tope al total; el crudo y el badge/contéo no cambian.
-- **Permisos intactos**: solo el supervisor dueño de la célula justifica/anula (PM read-only); el diálogo resuelve `canJustify`/`canVoid` en el server.
+- **Permisos intactos**: solo el supervisor dueño de la célula justifica/anula (PM read-only); el diálogo resuelve `canJustify`/`canVoid` en el server. **(SUPERADO 2026-10-28: cualquier supervisor, cualquier célula — ver entrada superior.)**
 
 ### Pendientes conocidos
 
@@ -2574,7 +2592,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - **Misma clave y mismo diálogo**: Supabase ancla por persona (`supabase:<schema>|personId|fecha|desde|hasta` HH:MM); sheets por member — el diálogo y el clamp/validación no se duplican.
 - **Se descuenta el aporte, no la ventana**: listado minutes-aware (`min(seconds, justified)`, tope al total); el crudo y el conteo no cambian; con cruce el gap suma contenidas.
-- **Permisos intactos**: solo supervisor dueño justifica/anula (server `canJustify`/`canVoid`); PM read-only ve badges sin botones.
+- **Permisos intactos**: solo supervisor dueño justifica/anula (server `canJustify`/`canVoid`); PM read-only ve badges sin botones. **(SUPERADO 2026-10-28: cualquier supervisor, cualquier célula — ver entrada superior.)**
 
 ### Pendientes conocidos
 

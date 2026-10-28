@@ -5,6 +5,42 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Regla permanente: medir antes de escribir (2026-10-27)
+
+**Regla**: ninguna implementación arranca sin haber mirado primero el costo. No es "optimizamos después": es decidir con números antes de escribir la primera línea. Si no sabés cuántas filas va a leer, todavía no estás listo para escribirla.
+
+Checklist mínimo antes de dar algo por terminado:
+
+1. **¿Cuántas filas lee?** Una query que puede tocar más de ~10K filas por request necesita índice o una tabla agregada. Las fuentes son `EXPLAIN QUERY PLAN` y el panel Top Queries de Turso (ordenado por rows read), no la intuición.
+2. **¿El índice cubre lo que la query PIDE, no sólo lo que filtra?** `(rpc_username, art_date)` no resuelve `MAX(rpc_full_name)`: SQLite escanea la tabla igual.
+3. **¿Hay N+1?** Un loop que consulta por elemento se convierte en un `IN` batcheado o en un preload único por render.
+4. **¿Se puede leer el agregado en vez del crudo?** `initiative_delivery_daily` (3,6K filas/mes) existe justamente para no escanear `initiative_deliveries` (620K).
+5. **¿La latencia son filas o round-trips?** 700 filas en 184 ms no es un problema de índice: es transferencia o un `SELECT` de más por render. La solución ahí es batchear, no indexar.
+6. **¿El WHERE es sargable?** Una función sobre la columna (`occurred_at AT TIME ZONE …`) anula el índice. El filtro va sobre la columna pelada, nunca sobre la expresión.
+7. **¿El dato ya está calculado en algún lado?** Antes de agregar una query, buscar si el agregado, la proyección o el caché ya tienen el número.
+
+**Por qué**: la auditoría del 2026-10-27 encontró tres queries que juntas leían ~730K filas por día de más, y el fix fueron dos `CREATE INDEX` (ver entrada siguiente). Ninguna era un error de lógica: eran decisiones tomadas sin medir.
+
+## Índices faltantes en el read path: −730K filas/día (2026-10-27)
+
+**Qué**: migración `115_read_path_indexes.sql` con tres índices. No se tocó una sola query: el planner los toma solo.
+
+| Query | Antes | Después | Índice |
+|---|---|---|---|
+| `preloadRpcMatches` (nombre real del usuario) | 368K filas · 3,56 s | ~5K · ms | `initiative_deliveries(rpc_username, rpc_full_name)` |
+| `employee_login_days WHERE login_log_id = ?` | 1,17K filas × 306/día | 1 fila × 306 | `employee_login_days(login_log_id)` |
+| `captcha_tasks` por `art_date` + `ORDER BY completed_at` | 745 queries ordenando el rango | sin sort | `captcha_tasks(art_date, completed_at)` |
+
+**Regla que deja**: los índices son parte del diseño de la query, no un afterthought. `(rpc_username, art_date)` parecía suficiente porque el WHERE estaba cubierto; el SELECT no.
+
+**Lo que se decidió NO optimizar** (y por qué), para que no se re-litigue:
+
+- `SELECT event_id FROM initiative_deliveries WHERE schema_id = ?` (117K filas × 2/día): ya es index-only por el PK `(schema_id, event_id)`. Esas 117K son las filas que devuelve, no un scan. El 1,7 s es transferencia.
+- `listDeliveryActorUsernames` (76,9K × 22): ya usa `idx_initiative_deliveries_range_cover` (covering). Lee el rango entero, no puede leer menos. Apuntarla a `initiative_delivery_daily` lo bajaría ~20×, pero esa función está documentada como "el raw es la fuente de verdad, no depende de particiones dirty": cambiarla por 9 s/día mete un acoplamiento que hoy no existe.
+- La proyección (552 queries × 184 ms): 705 filas por query. La latencia es transferencia de `events_json`. Se mejora batcheando, no indexando.
+
+---
+
 ## Fix: timestamp de la carga manual en la zona de la hoja (2026-10-22)
 
 **Qué**: la columna A de la hoja `Events` se escribía en ART (UTC-3) mientras la planilla está configurada en **GMT-05:00 Bogotá**; las filas nuestras quedaban 2 h adelantadas respecto del insumo original (`17:20:23` vs `15:29:34`). El instante real era el mismo: `17:20:23 ART` = `15:20:23 Bogotá`, a ~9 min del insumo.

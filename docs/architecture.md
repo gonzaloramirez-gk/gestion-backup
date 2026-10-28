@@ -5,6 +5,26 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Wordle: ranking partido en usuarios y supervisores (2026-10-28)
+
+**Qué**: el ranking dejó de ser una sola tabla. Ahora hay **dos**: usuarios (empleados) y supervisores (cuentas internas: `role` supervisor **y PM**). Una persona ve sólo la de usuarios; una cuenta interna ve la suya y, con una **flechita** debajo, despliega la de usuarios.
+
+**Cómo**:
+- `lib/wordle/ranking.ts`: `staffLeagueEmails()` resuelve los emails de liga de las cuentas internas contra la base principal (el wordle vive en `wordle.db`, no hay JOIN posible) y `splitRankingByStaff()` parte las filas. Compara normalizado y conserva el orden.
+- `app/api/wordle/ranking/route.ts`: el corte se hace en el **server**. A un empleado le viaja `supervisors: null` — no puede verla ni inspeccionando el JSON. `total` queda como la tabla por defecto del viewer para que el podio y el share sigan leyendo un solo campo.
+- `components/wordle-real/Ranking.tsx`: título "Supervisores" + disclosure con `ChevronRight` ("Ranking de usuarios (N)") sólo cuando `supervisors` viene como array.
+
+**Reglas**:
+- El corte es por **pertenencia a `users`** (supervisor o pm), no por el rol del viewer: un empleado con cuenta interna cuenta como interno, igual que `getWordleViewer`.
+- **El podio de fin de día y el texto de compartir heredan el corte** sin cambios de código: los dos leen `total`, que ya viene filtrado por categoría.
+- Los jugadores de test (`WORDLE_RANKING_HIDDEN_EMAILS`) se filtran antes del split: no aparecen en ninguna de las dos.
+
+**Ojo al liberar**: `WORDLE_SUPERVISORS_ONLY` sin setear = cerrado (sólo cuentas internas). Mientras siga así, el ranking de usuarios está vacío por diseño, no por bug.
+
+**Performance (regla 2026-10-27)**: una query extra por render del ranking (`SELECT role, slack_email, username FROM users`), sobre una tabla de decenas de filas y en paralelo con `getTotals`. Sin índice ni caché: no lo necesita.
+
+---
+
 ## Justificaciones de baches sin frontera de célula (2026-10-28)
 
 **Qué**: cualquier supervisor puede justificar —y ve habilitado el botón para— baches de **cualquier célula**, en planilla y plataforma, ventana y exceso. Antes el server exigía pertenecer a la célula del member (`listSupervisorsByCelula`) o compartir al menos una célula con la persona.

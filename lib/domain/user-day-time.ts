@@ -112,6 +112,44 @@ function toSecondInterval(interval: { startMs: number; endMs: number }): SecondI
   }
 }
 
+type MsInterval = { startMs: number; endMs: number }
+
+/**
+ * Fusiona tramos en MILISEGUNDOS. Es el paso previo del tiempo efectivo: si se
+ * redondea cada entrega por separado, dos entregas que terminan y arrancan con
+ * menos de un segundo de diferencia quedan a 1 s de distancia (`…54000` y
+ * `54001`) y la fusión no las une. Acá se une el tramo real y recién después se
+ * redondean los extremos de la corrida.
+ */
+function mergeMsIntervals(intervals: ReadonlyArray<MsInterval>, gapMs = 0): MsInterval[] {
+  const ordered = intervals.filter((item) => item.endMs > item.startMs).sort((a, b) => a.startMs - b.startMs)
+  if (ordered.length === 0) return []
+  const merged: MsInterval[] = [{ startMs: ordered[0].startMs, endMs: ordered[0].endMs }]
+  for (let i = 1; i < ordered.length; i += 1) {
+    const last = merged[merged.length - 1]
+    const item = ordered[i]
+    if (item.startMs > last.endMs + gapMs) merged.push({ startMs: item.startMs, endMs: item.endMs })
+    else if (item.endMs > last.endMs) last.endMs = item.endMs
+  }
+  return merged
+}
+
+/**
+ * El payload se persiste en SEGUNDOS: un hueco menor a 1 s queda por debajo de
+ * la resolución y se absorbe. Un hueco de 1 s o más es real y se conserva.
+ */
+const SUB_SECOND_GAP_MS = 999
+
+function toRowFromMs(
+  source: "sheet" | "supabase",
+  scopeId: string,
+  userKey: string,
+  artDate: string,
+  msIntervals: ReadonlyArray<MsInterval>,
+): UserDayTimeRow | null {
+  return toRow(source, scopeId, userKey, artDate, mergeMsIntervals(msIntervals, SUB_SECOND_GAP_MS).map(toSecondInterval))
+}
+
 function sumSeconds(intervals: ReadonlyArray<SecondInterval>): number {
   return intervals.reduce((sum, item) => sum + Math.max(0, item.end - item.start), 0)
 }
@@ -204,9 +242,94 @@ export function foldSheetUserDayUnion(rows: ReadonlyArray<SheetUnionInputRow>): 
   return out
 }
 
+/**
+ * Plataforma: tiempo EFECTIVO por (día, iniciativa, usuario).
+ *
+ * Una persona no trabaja dos tareas en paralelo: el inicio de cada entrega se
+ * recorta al fin de la última entrega de esa persona en el día (cualquier
+ * iniciativa, incluida la propia) que terminó antes. Eso elimina el doble
+ * conteo cuando una tarea queda abierta mientras se entrega en otra iniciativa
+ * — el caso 20/10 `ext_gusalced`: una entrega de Search 1P con 3 h 50 de
+ * duración arrancaba a las 10:57 mientras la persona entregaba en M6.
+ *
+ * El resultado usa el mismo shape que la unión cruda, pero con los tramos ya
+ * recortados. Los tramos se fusionan en ms (ver `mergeMsIntervals`).
+ */
+export function foldEffectiveUserDayUnion(
+  rows: ReadonlyArray<DeliveryDailyRawRow>,
+): UserDayTimeRow[] {
+  type Delivery = MsInterval & { artDate: string; schemaId: string; userKey: string }
+  const deliveries: Delivery[] = []
+  for (const row of dedupeDeliveries([...rows])) {
+    const interval = toInterval(row.submitted_at, Number(row.duration_seconds))
+    if (interval === null) continue
+    deliveries.push({
+      artDate: row.art_date,
+      schemaId: row.schema_id,
+      userKey: normalizeDeliveryUsername(row.rpc_username),
+      startMs: interval.startMs,
+      endMs: interval.endMs,
+    })
+  }
+
+  // Barrido por (persona, día) ordenado por FIN: `lastEndMs` es el fin de la
+  // última entrega que terminó antes. A igual fin gana el tramo más largo
+  // (inicio más temprano), así el tiempo no se pierde por el orden de llegada.
+  const byUserDay = new Map<string, Delivery[]>()
+  for (const delivery of deliveries) {
+    const key = `${delivery.artDate}\u0000${delivery.userKey}`
+    const group = byUserDay.get(key)
+    if (group) group.push(delivery)
+    else byUserDay.set(key, [delivery])
+  }
+  const effective: Delivery[] = []
+  for (const group of byUserDay.values()) {
+    group.sort((a, b) => a.endMs - b.endMs || a.startMs - b.startMs)
+    let lastEndMs = Number.NEGATIVE_INFINITY
+    for (const delivery of group) {
+      const startMs = Math.max(delivery.startMs, lastEndMs)
+      if (delivery.endMs > startMs) effective.push({ ...delivery, startMs })
+      if (delivery.endMs > lastEndMs) lastEndMs = delivery.endMs
+    }
+  }
+
+  // Agrupa por (día, iniciativa, usuario) y fusiona en ms antes de redondear.
+  // El grupo se crea SIEMPRE, aunque el recorte lo deje vacío: la fila existe
+  // igual en el crudo y su efectivo es 0, no "sin dato".
+  type Group = { artDate: string; schemaId: string; userKey: string; intervals: MsInterval[] }
+  const groups = new Map<string, Group>()
+  for (const delivery of deliveries) {
+    const key = `${delivery.artDate}\u0000${delivery.schemaId}\u0000${delivery.userKey}`
+    if (!groups.has(key)) {
+      groups.set(key, { artDate: delivery.artDate, schemaId: delivery.schemaId, userKey: delivery.userKey, intervals: [] })
+    }
+  }
+  for (const delivery of effective) {
+    const key = `${delivery.artDate}\u0000${delivery.schemaId}\u0000${delivery.userKey}`
+    groups.get(key)?.intervals.push({ startMs: delivery.startMs, endMs: delivery.endMs })
+  }
+
+  const out: UserDayTimeRow[] = []
+  for (const group of groups.values()) {
+    const row = toRowFromMs("supabase", group.schemaId, group.userKey, group.artDate, group.intervals)
+    out.push(
+      row ?? {
+        artDate: group.artDate,
+        source: "supabase",
+        scopeId: group.schemaId,
+        userKey: group.userKey,
+        unionSeconds: 0,
+        intervalsJson: "[]",
+        netSeconds: 0,
+        netIntervalsJson: "[]",
+      },
+    )
+  }
+  return out
+}
+
 /** Tramos del payload (segundos ART) → intervalos en ms para unión/solapado. */
-export function parseDayIntervals(json: string): Array<{ startMs: number; endMs: number }> {
-  return parseDaySecondIntervals(json).map((pair) => ({ startMs: pair.start * 1000, endMs: pair.end * 1000 }))
+export function parseDayIntervals(json: string): Array<{ startMs: number; endMs: number }> {  return parseDaySecondIntervals(json).map((pair) => ({ startMs: pair.start * 1000, endMs: pair.end * 1000 }))
 }
 
 /** Tramos del payload en SEGUNDOS del día ([[start,end],…]). */
@@ -247,4 +370,30 @@ export function rowNetIntervalsJson(row: { net_intervals_json: string | null; in
   if (row.net_intervals_json) return row.net_intervals_json
   const net = subtractWindows(parseDaySecondIntervals(row.intervals_json), PAUSE_WINDOWS_SEC)
   return JSON.stringify(net.map((item) => [item.start, item.end]))
+}
+
+/**
+ * Neto EFECTIVO (migración 116): sin doble conteo entre iniciativas. Si la fila
+ * todavía no tiene el cálculo (NULL) cae al neto crudo — el fix no depende del
+ * backfill para leerse.
+ */
+export function rowEffectiveSeconds(row: {
+  net_effective_seconds?: number | null
+  net_seconds: number | null
+  intervals_json: string
+}): number {
+  if (row.net_effective_seconds !== null && row.net_effective_seconds !== undefined) {
+    return Math.max(0, Number(row.net_effective_seconds))
+  }
+  return rowNetSeconds(row)
+}
+
+/** Tramos netos efectivos, con el mismo fallback que {@link rowEffectiveSeconds}. */
+export function rowEffectiveIntervalsJson(row: {
+  net_effective_intervals_json?: string | null
+  net_intervals_json: string | null
+  intervals_json: string
+}): string {
+  if (row.net_effective_intervals_json) return row.net_effective_intervals_json
+  return rowNetIntervalsJson(row)
 }

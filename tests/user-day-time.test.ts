@@ -8,6 +8,7 @@ import { describe, it } from "node:test"
 
 import {
   foldDeliveryUserDayUnion,
+  foldEffectiveUserDayUnion,
   foldSheetUserDayUnion,
   parseDayIntervals,
   rowNetIntervalsJson,
@@ -107,5 +108,64 @@ describe("user-day-time — unión por día/iniciativa/usuario (106)", () => {
     assert.equal(rowNetSeconds({ net_seconds: null, intervals_json: "[[46680,50760]]" }), 60)
     assert.equal(rowNetSeconds({ net_seconds: 120, intervals_json: "[[46680,50760]]" }), 120)
     assert.equal(rowNetIntervalsJson({ net_intervals_json: null, intervals_json: "[[46680,50760]]" }), "[[50700,50760]]")
+  })
+})
+
+describe("user-day-time — tiempo efectivo entre iniciativas", () => {
+  const raw = (schema: string, task: string, submitted: string, duration: number) => ({
+    art_date: "2026-10-20",
+    schema_id: schema,
+    rpc_username: "ana",
+    task_id: task,
+    rpc_full_name: null,
+    submitted_at: submitted,
+    duration_seconds: duration,
+    attempt_number: 1,
+  })
+
+  it("recorta el inicio al fin de la última entrega de la persona, en cualquier iniciativa", () => {
+    // ART: B1 14:50–15:00, B2 15:25–15:30, A 14:50–15:50 (tarea abierta).
+    const rows = foldEffectiveUserDayUnion([
+      raw("a", "ta", "2026-10-20T18:50:00.000Z", 3600),
+      raw("b", "tb1", "2026-10-20T18:00:00.000Z", 600),
+      raw("b", "tb2", "2026-10-20T18:30:00.000Z", 300),
+    ])
+    const a = rows.find((row) => row.scopeId === "a")
+    const b = rows.find((row) => row.scopeId === "b")
+    assert.equal(a?.intervalsJson, "[[55800,57000]]", "A arranca a las 15:30, no a las 14:50")
+    assert.equal(a?.netSeconds, 1200)
+    assert.equal(b?.unionSeconds, 900, "B conserva sus dos tramos")
+    const crudo = foldDeliveryUserDayUnion([
+      raw("a", "ta", "2026-10-20T18:50:00.000Z", 3600),
+      raw("b", "tb1", "2026-10-20T18:00:00.000Z", 600),
+      raw("b", "tb2", "2026-10-20T18:30:00.000Z", 300),
+    ])
+    assert.equal(crudo.find((row) => row.scopeId === "a")?.unionSeconds, 3600, "el crudo no cambia")
+  })
+
+  it("fusiona en milisegundos: no deja huecos de 1 s entre entregas contiguas", () => {
+    const rows = foldEffectiveUserDayUnion([
+      raw("a", "t1", "2026-10-20T18:00:00.400Z", 600),
+      raw("a", "t2", "2026-10-20T18:10:00.600Z", 600),
+    ])
+    assert.equal(rows[0].intervalsJson, "[[53400,54601]]", "un solo tramo 14:50:00–15:10:01")
+    assert.equal(rows[0].unionSeconds, 1201)
+  })
+
+  it("invariante: la suma entre iniciativas no supera la unión real del día", () => {
+    const input = [
+      raw("a", "ta", "2026-10-20T19:00:00.000Z", 3600), // A 15:00–16:00
+      raw("b", "tb", "2026-10-20T18:30:00.000Z", 600), // B 15:20–15:30
+    ]
+    const effective = foldEffectiveUserDayUnion(input)
+    const crudo = foldDeliveryUserDayUnion(input)
+    const effTotal = effective.reduce((sum, row) => sum + row.netSeconds, 0)
+    const rawTotal = crudo.reduce((sum, row) => sum + row.unionSeconds, 0)
+    assert.equal(effTotal, 2400, "15:20–15:30 + 15:30–16:00")
+    assert.ok(effTotal < rawTotal, "el solape se descuenta")
+    assert.ok(
+      effective.every((row) => row.unionSeconds <= 3600),
+      "ninguna iniciativa efectiva puede superar el tramo crudo más largo",
+    )
   })
 })

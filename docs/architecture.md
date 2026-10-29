@@ -2680,7 +2680,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - Una persona no trabaja dos tareas a la vez: los segundos que ya reclamó una entrega anterior no se atribuyen a una tarea abierta. Si la tarea abierta contiene a otra, conserva las partes que nadie cubrió.
 - El alcance es plataforma (`source = 'supabase'`): la planilla registra `timestamp_start` real y sus claves son `memberId`.
-- Los escalares efectivos se calculan en milisegundos (una cadena densa de entregas perdería minutos si se sumaran los tramos redondeados); el payload queda en segundos y puede diferir del escalar en segundos.
+- Los escalares efectivos se calculan en milisegundos (una cadena densa de entregas perdería minutos si se sumaran los tramos redondeados); el payload queda en segundos y puede diferir del escalar en decenas de segundos. Los totales se leen del escalar, nunca sumando el payload.
 - La suma entre iniciativas de un día es la unión real: ningún minuto se cuenta dos veces.
 
 ---

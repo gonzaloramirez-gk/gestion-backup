@@ -40,11 +40,14 @@ Rama: `feat/tiempo-efectivo-cruce-iniciativas`. Runner: `npm test` (`node --test
   (`getInitiativeTimes`) usa efectivo con fallback a crudo cuando
   `net_effective_seconds IS NULL`.
 - **S8 — Invariantes verificables.** Por (persona, día), Σ neto efectivo entre
-  iniciativas = unión de los tramos efectivos (sin solape) y ≤ unión real de
-  las entregas. Los escalares se calculan en ms; el payload en segundos puede
-  diferir en segundos. Caso auditado 20/10 `ext_gusalced`, medido sobre el
-  snapshot local: M6 11.185 + Search 1P 8.684 = 19.869 s contra 26.842 crudos
-  (−6.973 s ≈ 1 h 56).
+  iniciativas = unión de los tramos efectivos (sin solape) y nunca supera la
+  unión de las entregas ya deduplicadas. La unión efectiva puede quedar por
+  encima de las **columnas crudas** por los huecos ≤1 s que absorbe la
+  resolución del payload (hasta ~7 min en cadenas densas), y los escalares en ms
+  pueden diferir del union del payload redondeado en decenas de segundos: los
+  totales se leen del escalar, nunca sumando el payload. Caso auditado 20/10
+  `ext_gusalced`, medido sobre el snapshot local: M6 11.185 + Search 1P 8.684 =
+  19.869 s contra 26.842 crudos (−6.973 s ≈ 1 h 56).
 
 ## Tasks
 
@@ -93,6 +96,13 @@ Rama: `feat/tiempo-efectivo-cruce-iniciativas`. Runner: `npm test` (`node --test
   Además: `deleteInitiative` y `repairDirtyDeliveryProjection` recalculan el
   efectivo; si el recompute del batch falla, las columnas se limpian a NULL para
   que el backfill las repare.
+- L7 (2026-10-29, recheck): sin blockers. A1–A5 corregidos y confirmados sobre
+  una copia fresca del snapshot (columnas crudas con hash idéntico, 2.193
+  persona-días con Σ efectivo = unión de sus tramos, peor −0,014 s). Residuos
+  aceptados y documentados: la absorción de huecos ≤1 s puede dejar el efectivo
+  por encima de las columnas crudas (+432 s en el peor caso denso) y el escalar
+  en ms puede diferir del union del payload redondeado (máx. 56 s, sin lector
+  actual).
 - L5 (2026-10-29, pendiente operativo): correr
   `npm run backfill:user-day-effective` en prod; el IRM cambia su lectura de
   `net_seconds` a `net_effective_seconds`. La planilla queda en fallback crudo

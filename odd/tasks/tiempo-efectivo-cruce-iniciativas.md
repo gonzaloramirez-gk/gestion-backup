@@ -1,0 +1,85 @@
+# Tiempo efectivo entre iniciativas (clamp por actividad de la persona)
+
+Objetivo: que `initiative_user_time_days` exponga un tiempo **efectivo** por
+iniciativa que no cuente dos veces el mismo minuto cuando una tarea queda
+abierta mientras la persona entrega en otra iniciativa.
+Rama: `feat/tiempo-efectivo-cruce-iniciativas`. Runner: `npm test` (`node --test`).
+
+## Specs
+
+- **S1 — Clamp por última actividad.** El inicio de cada entrega de plataforma
+  se recorta al fin de la última entrega de la MISMA persona en el día
+  (cualquier iniciativa, incluida la propia) que terminó antes. Quote:
+  "Clamp al último fin de actividad de la persona en el día (no "última entrega
+  de otra iniciativa": usar todas, incluida la propia, es más simple y cubre
+  también los huecos internos)." Si el recorte deja el tramo vacío, la entrega
+  no aporta segundos.
+- **S2 — Fusión en ms antes de redondear.** Los tramos efectivos se fusionan en
+  milisegundos y recién después se convierten a segundos ART, para no dejar
+  huecos de 1 s entre entregas contiguas. Quote: "Fusionar intervalos en ms
+  antes de redondear, que arregla los huecos de 1 s."
+- **S3 — Columnas nuevas, sin pisar las crudas.** `initiative_user_time_days`
+  suma `effective_union_seconds`, `effective_intervals_json`,
+  `net_effective_seconds`, `net_effective_intervals_json`. `union_seconds`,
+  `intervals_json`, `net_seconds` y `net_intervals_json` conservan su semántica.
+  Quote: "Columnas nuevas (`net_effective_seconds`,
+  `net_effective_intervals_json`), no pisar `net_seconds`."
+- **S4 — Invalidación cruzada.** Recalcular una iniciativa/día recalcula las
+  filas efectivas de TODAS las iniciativas de esa persona/día. Quote: "Si llega
+  una entrega en A, hay que recomputar las filas de B del mismo (persona, día).
+  Sin eso el número depende del orden de sync."
+- **S5 — Alcance plataforma (supuesto).** El clamp aplica solo a
+  `source = 'supabase'`: la planilla ya registra `timestamp_start` real y sus
+  claves de identidad son `memberId`, no username. Las filas de planilla dejan
+  las columnas efectivas en NULL y los lectores caen a las crudas.
+- **S6 — Población.** Backfill idempotente y reanudable desde 2026-09-01
+  (`scripts/backfill-user-day-effective.ts`) más una pasada best-effort al
+  final de `syncAllInitiatives` sobre las fechas tocadas.
+- **S7 — Lector.** La vista por iniciativa de `/analytics`
+  (`getInitiativeTimes`) usa efectivo con fallback a crudo cuando
+  `net_effective_seconds IS NULL`.
+- **S8 — Invariantes verificables.** El recorte solo mueve el inicio hacia
+  adelante: el efectivo puede diferir del crudo en segundos por la resolución
+  del payload (los huecos < 1 s se absorben), pero la suma entre iniciativas de
+  un día nunca supera la unión real. Caso auditado 20/10 `ext_gusalced`,
+  medido sobre el snapshot local: M6 11.185 + Search 1P 8.683 = 19.868 s contra
+  26.842 crudos (−6.974 s ≈ 1 h 56).
+
+## Tasks
+
+- T1 [S1,S2,S8] Puros `foldEffectiveUserDayUnion` + fusión en ms, con tests
+  RED→GREEN en `tests/user-day-time.test.ts` — inline — ✅ `72d7e89`
+- T2 [S3,S4,S5,S6] Migración 116 + rollback + repo (`recomputeEffectiveUserDays`)
+  + hooks de escritura + backfill — inline — ✅ `0d5aa73`
+- T3 [S4] Test de integración: entrega en A recalcula efectivo de B — inline — ✅ `0d5aa73`
+- T4 [S7] `getInitiativeTimes` lee efectivo con fallback + test — inline — ✅ `e49aadd`
+- T5 [docs] `docs/architecture.md` + comentarios de migración/script — inline — ✅ (este commit)
+
+## Log
+
+- L1 (2026-10-29, pedido del usuario): "hacer 2 entonces" — ejecutar el punto 2
+  del plan: un solo cambio de writer con clamp al último fin de actividad,
+  fusión en ms, columnas nuevas, invalidación cruzada y backfill.
+- L2 (2026-10-29, verificación previa): el reporte del IRM se confirmó contra
+  `data/tracker.db`: el intervalo se deriva como `submitted_at − duration_seconds`
+  (`lib/domain/seguimiento.ts:201`), la unión se agrupa solo por
+  (día, iniciativa, usuario) (`lib/domain/user-day-time.ts:143`) y no hay clamp
+  cruzado. Ejemplo 20/10 reproducible al segundo; la magnitud de octubre no se
+  reprodujo (153 vs 334 días-persona) y queda pendiente del lado del IRM.
+- L3 (2026-10-29, ejecución): T1–T5 cerradas. Evidencia: `tests/user-day-time`
+  14/14, `tests/user-day-effective` 3/3, `tests/initiative-times-service` 10/10,
+  `tsc --noEmit` limpio y eslint sin errores. Suite completa: 2.524/2.531; los 5
+  rojos son preexistentes o flaky (en HEAD fallan captcha-public-vps, ingest-jobs
+  y task-sheets-repair-convergence; captcha-public-route y slack-notifications
+  pasan aislados con este cambio).
+- L4 (2026-10-29, verificación end-to-end): backfill corrido sobre una copia del
+  snapshot local (`data/tracker.db` → temporal) con la migración 116 aplicada.
+  Caso 20/10 `ext_gusalced`: M6 11.170 → 11.185 y Search 1P 15.672 → 8.683;
+  total 26.842 → 19.868 s (−6.974 s ≈ 1 h 56), consistente con el solape medido
+  (6.995 s). Persona-días con suma neta > 8 h entre el 01/09 y el 28/10: 39
+  antes, 0 después. La fila efectiva puede quedar unos segundos por encima del
+  crudo (resolución de 1 s al absorber huecos sub-segundo).
+- L5 (2026-10-29, pendiente operativo): correr
+  `npm run backfill:user-day-effective` en prod; el IRM cambia su lectura de
+  `net_seconds` a `net_effective_seconds`. La planilla queda en fallback crudo
+  (S5).

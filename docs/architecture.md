@@ -2665,6 +2665,25 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 ---
 
+## Fix: tiempo-efectivo-cruce-iniciativas (2026-10-29)
+
+**Qué resuelve**: una entrega deriva su inicio como `submitted_at − duration_seconds`; si la tarea quedó abierta mientras la persona entregaba en otra iniciativa, el mismo minuto se contaba dos veces (`initiative_user_time_days.net_seconds` por iniciativa). Caso auditado 20/10 `ext_gusalced`: 26.842 s netos contra 19.837 s reales.
+
+**Qué se implementó**:
+1. Migración **116**: columnas `effective_union_seconds`, `effective_intervals_json`, `net_effective_seconds`, `net_effective_intervals_json` en `initiative_user_time_days`. Las crudas (`union_seconds`, `net_seconds`, `intervals_json`, `net_intervals_json`) NO cambian de semántica.
+2. Puro `foldEffectiveUserDayUnion` (`lib/domain/user-day-time.ts`): barrido por (persona, día) ordenado por fin; el inicio de cada entrega se recorta al fin de la última entrega de esa persona (cualquier iniciativa). Los tramos se fusionan en ms y los huecos menores a 1 s se absorben (el payload se persiste en segundos).
+3. Writer `recomputeEffectiveUserDays` (`lib/db/repos/initiatives.ts`): UNA lectura por rango con TODAS las iniciativas y `replaceEffectiveUserDayTime`; invalida las filas de las otras iniciativas del mismo (persona, día). Se dispara en `upsertDelivery`/`upsertDeliveriesBatch` (best-effort en el batch) y en `backfillDeliveryDaily`.
+4. `/analytics` por iniciativa (`getInitiativeTimes`) usa el efectivo con fallback a la cruda cuando la columna es NULL (`rowEffectiveSeconds`).
+5. Backfill `scripts/backfill-user-day-effective.ts` (`npm run backfill:user-day-effective`), idempotente y reanudable desde 2026-09-01.
+
+### Reglas de negocio
+
+- Una persona no trabaja dos tareas a la vez: el tiempo ya cubierto por una entrega anterior no se atribuye a una tarea abierta.
+- El alcance es plataforma (`source = 'supabase'`): la planilla registra `timestamp_start` real y sus claves son `memberId`.
+- El recorte solo mueve el inicio hacia adelante: el efectivo puede diferir del crudo en segundos por la resolución del payload (los huecos < 1 s se absorben), pero la suma entre iniciativas de un día nunca supera la unión real.
+
+---
+
 ## Plantilla para futuras features
 
 ```markdown

@@ -13,7 +13,8 @@ Rama: `feat/tiempo-efectivo-cruce-iniciativas`. Runner: `npm test` (`node --test
   "Clamp al último fin de actividad de la persona en el día (no "última entrega
   de otra iniciativa": usar todas, incluida la propia, es más simple y cubre
   también los huecos internos)." Si el recorte deja el tramo vacío, la entrega
-  no aporta segundos.
+  no aporta segundos. Cada entrega reclama solo los segundos que ninguna
+  anterior reclamó: una tarea anidada conserva su prefijo libre.
 - **S2 — Fusión en ms antes de redondear.** Los tramos efectivos se fusionan en
   milisegundos y recién después se convierten a segundos ART, para no dejar
   huecos de 1 s entre entregas contiguas. Quote: "Fusionar intervalos en ms
@@ -38,12 +39,12 @@ Rama: `feat/tiempo-efectivo-cruce-iniciativas`. Runner: `npm test` (`node --test
 - **S7 — Lector.** La vista por iniciativa de `/analytics`
   (`getInitiativeTimes`) usa efectivo con fallback a crudo cuando
   `net_effective_seconds IS NULL`.
-- **S8 — Invariantes verificables.** El recorte solo mueve el inicio hacia
-  adelante: el efectivo puede diferir del crudo en segundos por la resolución
-  del payload (los huecos < 1 s se absorben), pero la suma entre iniciativas de
-  un día nunca supera la unión real. Caso auditado 20/10 `ext_gusalced`,
-  medido sobre el snapshot local: M6 11.185 + Search 1P 8.683 = 19.868 s contra
-  26.842 crudos (−6.974 s ≈ 1 h 56).
+- **S8 — Invariantes verificables.** Por (persona, día), Σ neto efectivo entre
+  iniciativas = unión de los tramos efectivos (sin solape) y ≤ unión real de
+  las entregas. Los escalares se calculan en ms; el payload en segundos puede
+  diferir en segundos. Caso auditado 20/10 `ext_gusalced`, medido sobre el
+  snapshot local: M6 11.185 + Search 1P 8.684 = 19.869 s contra 26.842 crudos
+  (−6.973 s ≈ 1 h 56).
 
 ## Tasks
 
@@ -74,11 +75,24 @@ Rama: `feat/tiempo-efectivo-cruce-iniciativas`. Runner: `npm test` (`node --test
   pasan aislados con este cambio).
 - L4 (2026-10-29, verificación end-to-end): backfill corrido sobre una copia del
   snapshot local (`data/tracker.db` → temporal) con la migración 116 aplicada.
-  Caso 20/10 `ext_gusalced`: M6 11.170 → 11.185 y Search 1P 15.672 → 8.683;
-  total 26.842 → 19.868 s (−6.974 s ≈ 1 h 56), consistente con el solape medido
-  (6.995 s). Persona-días con suma neta > 8 h entre el 01/09 y el 28/10: 39
-  antes, 0 después. La fila efectiva puede quedar unos segundos por encima del
-  crudo (resolución de 1 s al absorber huecos sub-segundo).
+  Caso 20/10 `ext_gusalced`: M6 11.170 → 11.185 y Search 1P 15.672 → 8.684;
+  total 26.842 → 19.869 s (−6.973 s ≈ 1 h 56), consistente con el solape medido
+  (6.995 s).
+- L6 (2026-10-29, correcciones post-verificación): la verificación independiente
+  encontró cuatro defectos que se corrigieron antes de cerrar:
+  (a) el recorte "inicio = último fin" perdía el prefijo libre de una tarea que
+  contiene a otra (138 persona-días, peor −1 h 50) → se pasó a reclamar solo los
+  segundos no reclamados por entregas anteriores;
+  (b) el dedupe se aplicaba a todo el lote del backfill (20 días) y colapsaba la
+  misma tarea repetida en otro día → ahora es por (día, iniciativa, usuario);
+  (c) los escalares sumaban tramos redondeados y perdían minutos en cadenas
+  densas → se calculan en ms;
+  (d) las ventanas de pausa se restaban en epoch ms contra segundos-del-día y no
+  descontaban nada → se anclan al inicio del día ART. Test nuevo: 13.834 s de
+  11:57:56 a 15:48:30 → neto 9.634.
+  Además: `deleteInitiative` y `repairDirtyDeliveryProjection` recalculan el
+  efectivo; si el recompute del batch falla, las columnas se limpian a NULL para
+  que el backfill las repare.
 - L5 (2026-10-29, pendiente operativo): correr
   `npm run backfill:user-day-effective` en prod; el IRM cambia su lectura de
   `net_seconds` a `net_effective_seconds`. La planilla queda en fallback crudo

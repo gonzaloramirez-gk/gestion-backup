@@ -135,10 +135,38 @@ function mergeMsIntervals(intervals: ReadonlyArray<MsInterval>, gapMs = 0): MsIn
 }
 
 /**
- * El payload se persiste en SEGUNDOS: un hueco menor a 1 s queda por debajo de
- * la resolución y se absorbe. Un hueco de 1 s o más es real y se conserva.
+ * El payload se persiste en SEGUNDOS: un hueco menor o igual a 1 s queda en la
+ * resolución del payload y se absorbe. El crudo ya trae huecos de 1 s entre
+ * entregas contiguas (cada extremo se redondea por separado), así que sin esta
+ * tolerancia el recorte fragmentaría el día en cientos de tramos de 1 s.
  */
-const SUB_SECOND_GAP_MS = 999
+const PAYLOAD_RESOLUTION_MS = 1000
+
+/** Mismas pausas que `PAUSE_WINDOWS_SEC`, ancladas al día ART del tramo (epoch ms). */
+function pauseWindowsMsOf(dayStartMs: number): MsInterval[] {
+  return PAUSE_WINDOWS_SEC.map((window) => ({
+    startMs: dayStartMs + window.startSec * 1000,
+    endMs: dayStartMs + window.endSec * 1000,
+  })).sort((a, b) => a.startMs - b.startMs)
+}
+
+/**
+ * Resta a un tramo los tramos YA reclamados (semiabierto). `claimed` debe venir
+ * ordenado y fusionado. Devuelve las partes libres, que pueden ser varias.
+ */
+function subtractMsIntervals(interval: MsInterval, claimed: ReadonlyArray<MsInterval>): MsInterval[] {
+  const out: MsInterval[] = []
+  let cursor = interval.startMs
+  for (const item of claimed) {
+    if (item.endMs <= cursor) continue
+    if (item.startMs >= interval.endMs) break
+    if (item.startMs > cursor) out.push({ startMs: cursor, endMs: Math.min(item.startMs, interval.endMs) })
+    cursor = Math.max(cursor, item.endMs)
+    if (cursor >= interval.endMs) break
+  }
+  if (cursor < interval.endMs) out.push({ startMs: cursor, endMs: interval.endMs })
+  return out
+}
 
 function toRowFromMs(
   source: "sheet" | "supabase",
@@ -147,7 +175,26 @@ function toRowFromMs(
   artDate: string,
   msIntervals: ReadonlyArray<MsInterval>,
 ): UserDayTimeRow | null {
-  return toRow(source, scopeId, userKey, artDate, mergeMsIntervals(msIntervals, SUB_SECOND_GAP_MS).map(toSecondInterval))
+  const merged = mergeMsIntervals(msIntervals, PAYLOAD_RESOLUTION_MS)
+  if (merged.length === 0) return null
+  // Los escalares se calculan sobre los tramos en MS (no sumando los redondeados):
+  // con una cadena densa, redondear cada frontera perdía minutos de jornada.
+  // Las ventanas de pausa van ancladas al día ART (los tramos vienen en epoch ms).
+  const dayStartMs = merged[0].startMs - msToArtDaySeconds(merged[0].startMs) * 1000
+  const pauseWindows = pauseWindowsMsOf(dayStartMs)
+  const netParts: MsInterval[] = []
+  for (const interval of merged) netParts.push(...subtractMsIntervals(interval, pauseWindows))
+  const net = mergeMsIntervals(netParts, PAYLOAD_RESOLUTION_MS)
+  return {
+    artDate,
+    source,
+    scopeId,
+    userKey,
+    unionSeconds: Math.round(merged.reduce((sum, item) => sum + (item.endMs - item.startMs), 0) / 1000),
+    intervalsJson: JSON.stringify(merged.map(toSecondInterval).map((item) => [item.start, item.end])),
+    netSeconds: Math.round(net.reduce((sum, item) => sum + (item.endMs - item.startMs), 0) / 1000),
+    netIntervalsJson: JSON.stringify(net.map(toSecondInterval).map((item) => [item.start, item.end])),
+  }
 }
 
 function sumSeconds(intervals: ReadonlyArray<SecondInterval>): number {
@@ -260,21 +307,37 @@ export function foldEffectiveUserDayUnion(
 ): UserDayTimeRow[] {
   type Delivery = MsInterval & { artDate: string; schemaId: string; userKey: string }
   const deliveries: Delivery[] = []
-  for (const row of dedupeDeliveries([...rows])) {
-    const interval = toInterval(row.submitted_at, Number(row.duration_seconds))
-    if (interval === null) continue
-    deliveries.push({
-      artDate: row.art_date,
-      schemaId: row.schema_id,
-      userKey: normalizeDeliveryUsername(row.rpc_username),
-      startMs: interval.startMs,
-      endMs: interval.endMs,
-    })
+  // Dedupe con el MISMO alcance que el fold crudo: por (día, iniciativa,
+  // usuario). Global por (schema, task) borraría una entrega repetida en OTRO
+  // día cuando se procesan varios días juntos (el backfill).
+  const rowsByDayScope = new Map<string, DeliveryDailyRawRow[]>()
+  for (const row of rows) {
+    const userKey = normalizeDeliveryUsername(row.rpc_username)
+    const key = `${row.art_date}\u0000${row.schema_id}\u0000${userKey}`
+    const group = rowsByDayScope.get(key)
+    if (group) group.push(row)
+    else rowsByDayScope.set(key, [row])
+  }
+  for (const groupRows of rowsByDayScope.values()) {
+    for (const row of dedupeDeliveries(groupRows)) {
+      const interval = toInterval(row.submitted_at, Number(row.duration_seconds))
+      if (interval === null) continue
+      deliveries.push({
+        artDate: row.art_date,
+        schemaId: row.schema_id,
+        userKey: normalizeDeliveryUsername(row.rpc_username),
+        startMs: interval.startMs,
+        endMs: interval.endMs,
+      })
+    }
   }
 
-  // Barrido por (persona, día) ordenado por FIN: `lastEndMs` es el fin de la
-  // última entrega que terminó antes. A igual fin gana el tramo más largo
-  // (inicio más temprano), así el tiempo no se pierde por el orden de llegada.
+  // Barrido por (persona, día) ordenado por FIN: cada entrega reclama los
+  // segundos que ninguna entrega anterior (que terminó antes) ya reclamó. Una
+  // tarea larga que contiene a otra conserva sus partes libres — el prefijo no
+  // cubierto no se pierde — y la franja disputada queda para la entrega que la
+  // cerró primero (la que tiene la entrega adentro). A igual fin gana el tramo
+  // más largo, así el tiempo no se pierde por el orden de llegada.
   const byUserDay = new Map<string, Delivery[]>()
   for (const delivery of deliveries) {
     const key = `${delivery.artDate}\u0000${delivery.userKey}`
@@ -285,11 +348,15 @@ export function foldEffectiveUserDayUnion(
   const effective: Delivery[] = []
   for (const group of byUserDay.values()) {
     group.sort((a, b) => a.endMs - b.endMs || a.startMs - b.startMs)
-    let lastEndMs = Number.NEGATIVE_INFINITY
+    let claimed: MsInterval[] = []
     for (const delivery of group) {
-      const startMs = Math.max(delivery.startMs, lastEndMs)
-      if (delivery.endMs > startMs) effective.push({ ...delivery, startMs })
-      if (delivery.endMs > lastEndMs) lastEndMs = delivery.endMs
+      for (const piece of subtractMsIntervals(delivery, claimed)) {
+        effective.push({ ...delivery, startMs: piece.startMs, endMs: piece.endMs })
+      }
+      claimed = mergeMsIntervals(
+        [...claimed, { startMs: delivery.startMs, endMs: delivery.endMs }],
+        PAYLOAD_RESOLUTION_MS,
+      )
     }
   }
 

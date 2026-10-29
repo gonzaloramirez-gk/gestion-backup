@@ -73,8 +73,8 @@ describe("tiempo efectivo cross-iniciativa (116)", () => {
     const b = rows.find((row) => row.scope_id === B)
     assert.equal(a?.union_seconds, 3600, "el crudo no se toca")
     assert.equal(a?.net_seconds, 3600)
-    assert.equal(a?.net_effective_seconds, 1200, "A arranca a las 15:30, no a las 14:50")
-    assert.equal(a?.effective_intervals_json, "[[55800,57000]]")
+    assert.equal(a?.net_effective_seconds, 2700, "A conserva 15:00–15:25 y 15:30–15:50")
+    assert.equal(a?.effective_intervals_json, "[[54000,55500],[55800,57000]]")
     assert.equal(b?.net_effective_seconds, 900, "B conserva sus dos tramos")
   })
 
@@ -88,7 +88,7 @@ describe("tiempo efectivo cross-iniciativa (116)", () => {
       delivery(B, "tb2", `${DAY}T18:30:00.000Z`, 300),
     ])
     a = (await readRows()).find((row) => row.scope_id === A)
-    assert.equal(a?.net_effective_seconds, 1200, "la fila de A se recalculó al llegar B")
+    assert.equal(a?.net_effective_seconds, 2700, "la fila de A se recalculó al llegar B")
   })
 
   it("una entrega totalmente cubierta por otra iniciativa queda en 0, no en NULL", async () => {

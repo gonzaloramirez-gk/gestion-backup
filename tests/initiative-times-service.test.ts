@@ -191,9 +191,9 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     })
     assert.ok(result)
     const ana = result.users.find((row) => row.userKey === "ana")
-    assert.equal(ana?.brutoSeconds, 1200, "15:30–15:50, no la hora completa desde 14:50")
-    assert.equal(ana?.netBaseSeconds, 1200)
-    assert.equal(result.series[0].brutoSeconds, 1200)
+    assert.equal(ana?.brutoSeconds, 2700, "15:00–15:25 + 15:30–15:50, no la hora completa desde 14:50")
+    assert.equal(ana?.netBaseSeconds, 2700)
+    assert.equal(result.series[0].brutoSeconds, 2700)
   })
 
   it("sin cálculo efectivo (fila previa a la 116) cae al crudo", async () => {

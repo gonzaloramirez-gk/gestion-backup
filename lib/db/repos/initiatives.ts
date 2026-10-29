@@ -123,9 +123,13 @@ export async function upsertDeliveriesBatch(inputs: DeliveryInput[]): Promise<vo
   // Tiempo efectivo (116): UNA pasada por fechas con TODAS las iniciativas, así
   // la fila de B se recalcula cuando llega una entrega de A. Best-effort: el
   // crudo ya está escrito y el próximo sync lo vuelve a intentar.
+  const effectiveDates = [...touched.values()].flatMap((dates) => [...dates])
   try {
-    await recomputeEffectiveUserDays([...touched.values()].flatMap((dates) => [...dates]))
+    await recomputeEffectiveUserDays(effectiveDates)
   } catch (error) {
+    // Nunca dejar un valor viejo con apariencia de válido: se limpia para que
+    // la cola de pendientes (índice parcial) lo repare en el próximo backfill.
+    await replaceEffectiveUserDayTime(effectiveDates, []).catch(() => {})
     console.warn(
       "[initiatives] tiempo efectivo no recalculado:",
       error instanceof Error ? error.message : error,
@@ -734,6 +738,9 @@ export async function deleteInitiative(schemaId: string): Promise<void> {
   bumpWriteVersion()
   await mutate("DELETE FROM initiatives WHERE schema_id = ?", [schemaId])
   await recomputeDeliveryDaily(schemaId, partitions.map((row) => row.art_date))
+  // Tiempo efectivo: las OTRAS iniciativas del mismo (persona, día) cambian al
+  // desaparecer esta — sin este pass quedan con el recorte viejo.
+  await recomputeEffectiveUserDays(partitions.map((row) => row.art_date))
 }
 
 /**
@@ -1000,11 +1007,17 @@ export async function recomputeInitiativeGapStatsForDates(
 }
 
 /** Retry an interrupted raw-write → aggregate/projection refresh on the next sync. */
-export async function repairDirtyDeliveryProjection(schemaId: string): Promise<void> {  const dirty = await query<{ art_date: string }>(
+export async function repairDirtyDeliveryProjection(schemaId: string): Promise<void> {
+  const dirty = await query<{ art_date: string }>(
     "SELECT art_date FROM initiative_delivery_projection_dirty WHERE schema_id = ? AND dirty = 1 ORDER BY art_date",
     [schemaId],
   )
-  if (dirty.length > 0) await recomputeDeliveryDaily(schemaId, dirty.map((row) => row.art_date))
+  if (dirty.length === 0) return
+  const dates = dirty.map((row) => row.art_date)
+  await recomputeDeliveryDaily(schemaId, dates)
+  // El rebuild de las uniones deja las columnas efectivas en NULL: se
+  // recalculan acá para que la fila no dependa del backfill manual.
+  await recomputeEffectiveUserDays(dates)
 }
 
 /**

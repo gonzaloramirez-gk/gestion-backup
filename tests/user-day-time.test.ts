@@ -132,8 +132,12 @@ describe("user-day-time — tiempo efectivo entre iniciativas", () => {
     ])
     const a = rows.find((row) => row.scopeId === "a")
     const b = rows.find((row) => row.scopeId === "b")
-    assert.equal(a?.intervalsJson, "[[55800,57000]]", "A arranca a las 15:30, no a las 14:50")
-    assert.equal(a?.netSeconds, 1200)
+    assert.equal(
+      a?.intervalsJson,
+      "[[54000,55500],[55800,57000]]",
+      "A conserva 15:00–15:25 y 15:30–15:50: el tiempo que ninguna otra entrega cubrió",
+    )
+    assert.equal(a?.netSeconds, 2700)
     assert.equal(b?.unionSeconds, 900, "B conserva sus dos tramos")
     const crudo = foldDeliveryUserDayUnion([
       raw("a", "ta", "2026-10-20T18:50:00.000Z", 3600),
@@ -143,17 +147,54 @@ describe("user-day-time — tiempo efectivo entre iniciativas", () => {
     assert.equal(crudo.find((row) => row.scopeId === "a")?.unionSeconds, 3600, "el crudo no cambia")
   })
 
+  it("una tarea anidada no borra el prefijo libre de la tarea que la contiene", () => {
+    // B 14:30–14:50 cae dentro de A 14:00–15:00. A conserva 14:00–14:30 y 14:50–15:00.
+    const rows = foldEffectiveUserDayUnion([
+      raw("a", "ta", "2026-10-20T18:00:00.000Z", 3600),
+      raw("b", "tb", "2026-10-20T17:50:00.000Z", 1200),
+    ])
+    const a = rows.find((row) => row.scopeId === "a")
+    const b = rows.find((row) => row.scopeId === "b")
+    assert.equal(a?.intervalsJson, "[[50400,52200],[53400,54000]]", "14:00–14:30 + 14:50–15:00")
+    assert.equal(b?.unionSeconds, 1200)
+    assert.equal(
+      rows.reduce((sum, row) => sum + row.unionSeconds, 0),
+      3600,
+      "la suma es la unión real del día, no se pierde trabajo",
+    )
+  })
+
   it("fusiona en milisegundos: no deja huecos de 1 s entre entregas contiguas", () => {
     const rows = foldEffectiveUserDayUnion([
       raw("a", "t1", "2026-10-20T18:00:00.400Z", 600),
       raw("a", "t2", "2026-10-20T18:10:00.600Z", 600),
     ])
     assert.equal(rows[0].intervalsJson, "[[53400,54601]]", "un solo tramo 14:50:00–15:10:01")
-    assert.equal(rows[0].unionSeconds, 1201)
+    assert.equal(rows[0].unionSeconds, 1200, "el escalar sale de los ms: 1200,2 s")
   })
 
-  it("invariante: la suma entre iniciativas no supera la unión real del día", () => {
-    const input = [
+  it("neto efectivo: descuenta almuerzo y breaks igual que el crudo", () => {
+    const rows = foldEffectiveUserDayUnion([raw("a", "t1", "2026-10-20T18:48:30.000Z", 13834)])
+    assert.equal(rows[0].unionSeconds, 13834)
+    assert.equal(rows[0].netSeconds, 9634, "13834 − 4200 de almuerzo")
+    assert.equal(rows[0].netIntervalsJson, "[[43076,46500],[50700,56910]]")
+  })
+
+  it("no colapsa la misma tarea repetida en otro día (dedupe por día, no global)", () => {
+    const acrossDays = foldEffectiveUserDayUnion([
+      { art_date: "2026-10-20", schema_id: "a", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-10-20T18:00:00.000Z", duration_seconds: 600, attempt_number: 2 },
+      { art_date: "2026-10-21", schema_id: "a", rpc_username: "ana", task_id: "t1", rpc_full_name: null, submitted_at: "2026-10-21T18:00:00.000Z", duration_seconds: 600, attempt_number: 1 },
+    ])
+    assert.deepEqual(
+      acrossDays.map((row) => row.artDate).sort(),
+      ["2026-10-20", "2026-10-21"],
+      "ambos días conservan su entrega",
+    )
+    assert.equal(acrossDays[0].unionSeconds, 600)
+    assert.equal(acrossDays[1].unionSeconds, 600)
+  })
+
+  it("invariante: la suma entre iniciativas no supera la unión real del día", () => {    const input = [
       raw("a", "ta", "2026-10-20T19:00:00.000Z", 3600), // A 15:00–16:00
       raw("b", "tb", "2026-10-20T18:30:00.000Z", 600), // B 15:20–15:30
     ]
@@ -161,7 +202,7 @@ describe("user-day-time — tiempo efectivo entre iniciativas", () => {
     const crudo = foldDeliveryUserDayUnion(input)
     const effTotal = effective.reduce((sum, row) => sum + row.netSeconds, 0)
     const rawTotal = crudo.reduce((sum, row) => sum + row.unionSeconds, 0)
-    assert.equal(effTotal, 2400, "15:20–15:30 + 15:30–16:00")
+    assert.equal(effTotal, 3600, "15:00–15:20 + 15:20–15:30 + 15:30–16:00")
     assert.ok(effTotal < rawTotal, "el solape se descuenta")
     assert.ok(
       effective.every((row) => row.unionSeconds <= 3600),

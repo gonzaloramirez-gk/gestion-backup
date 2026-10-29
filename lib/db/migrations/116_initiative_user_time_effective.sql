@@ -6,7 +6,7 @@
 -- persona entregaba en otra iniciativa, ese tramo se superpone con el de la
 -- otra y el mismo minuto se cuenta dos veces. Caso auditado 20/10
 -- (`ext_gusalced`): Search 1P arrancaba 10:57 con 3 h 50 de duración mientras
--- entregaba en M6 → 26.842 s netos contra 19.837 s reales.
+-- entregaba en M6 → 26.842 s netos contra 19.869 s reales.
 --
 -- Las columnas crudas (`union_seconds`, `intervals_json`, `net_seconds`,
 -- `net_intervals_json`) NO cambian de semántica: son el registro tal cual llega.

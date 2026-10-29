@@ -48,7 +48,7 @@ import {
   type SecondsInterval,
 } from "@/lib/domain/initiative-times"
 import { sheetInitiativeKey } from "@/lib/domain/seguimiento"
-import { parseDayIntervals, rowNetSeconds } from "@/lib/domain/user-day-time"
+import { parseDayIntervals, rowEffectiveSeconds, rowNetSeconds } from "@/lib/domain/user-day-time"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { getAllTasks } from "@/lib/services/tasks"
 
@@ -534,9 +534,10 @@ export async function getInitiativeTimes(input: {
     for (const row of unionRows) {
       const day = acc.get(row.user_key)?.byDate.get(row.art_date)
       if (!day) continue
-      day.brutoSeconds = Number(row.union_seconds)
-      // Neto persistido (114) o derivado de intervals_json si la fila es vieja.
-      day.netBaseSeconds = rowNetSeconds(row)
+      day.brutoSeconds = Number(row.effective_union_seconds ?? row.union_seconds)
+      // Neto efectivo (116) sin doble conteo entre iniciativas; fila vieja o
+      // planilla caen al neto crudo.
+      day.netBaseSeconds = rowEffectiveSeconds(row)
     }
 
     const scoped = new Map(

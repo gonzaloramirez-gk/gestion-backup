@@ -18,6 +18,7 @@ import { beforeEach, describe, it } from "node:test"
 import type { Client } from "@libsql/client"
 
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
+import { query } from "@/lib/db/query"
 import { getInitiativeTimes, getUserTimes, getAnalyticsActivityScope } from "@/lib/services/initiative-times"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -73,6 +74,7 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
 
     assert.deepEqual(result.totals, {
       brutoSeconds: 7200,
+      pausasSeconds: 0,
       bacheSeconds: 10800,
       justSeconds: 0,
       excesoSeconds: 0,
@@ -110,6 +112,7 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
 
     assert.deepEqual(result.totals, {
       brutoSeconds: 9000,
+      pausasSeconds: 0,
       bacheSeconds: 12600,
       justSeconds: 0,
       excesoSeconds: 0,
@@ -170,8 +173,50 @@ describe("initiative-times service — rango de fechas (plataforma)", () => {
     assert.equal(result.totals.brutoSeconds, 5400)
   })
 
-  it("getUserTimes devuelve null si el member no existe", async () => {
-    const result = await getUserTimes({
+  it("usa el tiempo EFECTIVO cross-iniciativa (116) en bruto y base neta", async () => {
+    const OTHER = "initiative-other"
+    await upsertInitiative({ schemaId: SCHEMA, name: "Init" })
+    await upsertInitiative({ schemaId: OTHER, name: "Other" })
+    // Otra iniciativa: 14:50–15:00 y 15:25–15:30 ART.
+    await upsertDelivery({ eventId: 11, schemaId: OTHER, taskId: "o1", rpcUsername: "ana", submittedAt: "2026-08-10T18:00:00.000Z", durationSeconds: 600 })
+    await upsertDelivery({ eventId: 12, schemaId: OTHER, taskId: "o2", rpcUsername: "ana", submittedAt: "2026-08-10T18:30:00.000Z", durationSeconds: 300 })
+    // Esta iniciativa: tarea abierta 14:50–15:50; el efectivo arranca 15:30.
+    await upsertDelivery({ eventId: 13, schemaId: SCHEMA, taskId: "t1", rpcUsername: "ana", submittedAt: "2026-08-10T18:50:00.000Z", durationSeconds: 3600 })
+
+    const result = await getInitiativeTimes({
+      source: "supabase",
+      schemaId: SCHEMA,
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      roster: [],
+    })
+    assert.ok(result)
+    const ana = result.users.find((row) => row.userKey === "ana")
+    assert.equal(ana?.brutoSeconds, 1200, "15:30–15:50, no la hora completa desde 14:50")
+    assert.equal(ana?.netBaseSeconds, 1200)
+    assert.equal(result.series[0].brutoSeconds, 1200)
+  })
+
+  it("sin cálculo efectivo (fila previa a la 116) cae al crudo", async () => {
+    await seedFixture()
+    await query(
+      `UPDATE initiative_user_time_days
+       SET effective_union_seconds = NULL, net_effective_seconds = NULL
+       WHERE scope_id = ?`,
+      [SCHEMA],
+    )
+    const result = await getInitiativeTimes({
+      source: "supabase",
+      schemaId: SCHEMA,
+      range: { desde: "2026-08-10", hasta: "2026-08-10" },
+      roster: [],
+    })
+    assert.ok(result)
+    const ana = result.users.find((row) => row.userKey === "ana")
+    assert.equal(ana?.brutoSeconds, 7200, "fallback al bruto crudo")
+    assert.equal(ana?.netBaseSeconds, 7200)
+  })
+
+  it("getUserTimes devuelve null si el member no existe", async () => {    const result = await getUserTimes({
       memberId: "miembro-inexistente",
       range: { desde: "2026-08-10", hasta: "2026-08-10" },
       roster: [],

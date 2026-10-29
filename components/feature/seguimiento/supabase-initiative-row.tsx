@@ -142,7 +142,11 @@ export function SupabaseInitiativeRow({
       }
       const result = await updateSupabaseInitiativeAction(schemaId, value)
       if (result.ok) {
-        toast.success(`"${parsed.name}": tolerancia ${result.data.maxGapToleranceSeconds}s`)
+        toast.success(
+          parsed.name !== name
+            ? `Renombrada a "${parsed.name}" (tolerancia ${result.data.maxGapToleranceSeconds}s)`
+            : `"${parsed.name}": tolerancia ${result.data.maxGapToleranceSeconds}s`,
+        )
         setEditing(false)
       } else {
         toast.error(result.error)

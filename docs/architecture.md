@@ -2685,6 +2685,22 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 ---
 
+## Feature: renombrar-iniciativas (2026-10-29)
+
+**Qué resuelve**: las iniciativas de plataforma se mostraban con el `table_name` crudo (`iniciativas_1p_3if_1793276612181`) y no había forma de editarlo. El sync solo usa ese nombre al CREAR una iniciativa desconocida; después conserva `initiatives.name` (`supabase-sync.ts`, `resolvedName`), así que el rename persiste.
+
+**Qué se implementó**:
+1. `renameSupabaseInitiativeAction` (solo supervisor) con validación pura `normalizeInitiativeName` (`lib/domain/initiative-name.ts`): trim, espacios colapsados, 1–80 caracteres.
+2. `updateInitiativeConfig` acepta `name` (misma vía que tolerancia/archivado; no pisa las otras columnas).
+3. La fila de configuración de `/seguimiento` suma el campo **Nombre visible** al formulario que ya editaba el máximo tolerable.
+
+### Reglas de negocio
+
+- El nombre es solo de presentación: `schema_id` sigue siendo la identidad (APIs y joins).
+- El rename aplica a `/seguimiento`, `/analytics` y `/pm/seguimiento` (se revalidan las tres).
+
+---
+
 ## Plantilla para futuras features
 
 ```markdown

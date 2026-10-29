@@ -34,6 +34,7 @@ import {
 } from "@/lib/db/repos/initiatives";
 import { listDeliveriesByRange } from "@/lib/db/repos/initiatives";
 import { assertMaxGapToleranceSeconds } from "@/lib/services/tasks";
+import { INITIATIVE_NAME_MAX_LENGTH, normalizeInitiativeName } from "@/lib/domain/initiative-name";
 import {
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   accumulateCortitoBucketsForGaps,
@@ -164,6 +165,37 @@ describe("supabase-initiative-config — archivado reversible sin borrar datos",
       [SCHEMA],
     );
     assert.deepEqual(await listArchivedInitiatives(), []);
+  });
+});
+
+describe("supabase-initiative-config — nombre editable (2026-10-29)", () => {
+  it("persiste el nombre y lo devuelve el catálogo", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "iniciativas_1p_3if_1793276612181" });
+    const updated = await updateInitiativeConfig(SCHEMA, { name: "Search 1P 3IF" });
+    assert.equal(updated?.name, "Search 1P 3IF");
+    assert.equal((await getInitiative(SCHEMA))?.name, "Search 1P 3IF");
+    assert.deepEqual(
+      (await listInitiatives()).map((row) => row.name),
+      ["Search 1P 3IF"],
+    );
+  });
+
+  it("el rename no toca tolerancia ni archivado", async () => {
+    await upsertInitiative({ schemaId: SCHEMA, name: "Init" });
+    await updateInitiativeConfig(SCHEMA, { maxGapToleranceSeconds: 200 });
+    await updateInitiativeConfig(SCHEMA, { archivedAt: "2026-10-01T00:00:00.000Z" });
+    const updated = await updateInitiativeConfig(SCHEMA, { name: "Init renombrada" });
+    assert.equal(updated?.name, "Init renombrada");
+    assert.equal(updated?.max_gap_tolerance_seconds, 200);
+    assert.equal(updated?.archived_at, "2026-10-01T00:00:00.000Z");
+  });
+
+  it("normaliza el nombre: trim, espacios colapsados y rechazos", () => {
+    assert.deepEqual(normalizeInitiativeName("  Search   1P \n 3IF  "), { ok: true, name: "Search 1P 3IF" });
+    assert.deepEqual(normalizeInitiativeName("M6 Plataforma"), { ok: true, name: "M6 Plataforma" });
+    assert.equal(normalizeInitiativeName("   ").ok, false);
+    assert.equal(normalizeInitiativeName("x".repeat(INITIATIVE_NAME_MAX_LENGTH + 1)).ok, false);
+    assert.equal(normalizeInitiativeName("x".repeat(INITIATIVE_NAME_MAX_LENGTH)).ok, true);
   });
 });
 

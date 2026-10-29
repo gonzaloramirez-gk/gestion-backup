@@ -699,9 +699,12 @@ export async function listInitiativeToleranceSeconds(): Promise<Map<string, numb
  */
 export async function updateInitiativeConfig(
   schemaId: string,
-  patch: { maxGapToleranceSeconds?: number; archivedAt?: string | null },
+  patch: { name?: string; maxGapToleranceSeconds?: number; archivedAt?: string | null },
 ): Promise<InitiativeRow | undefined> {
   const entries: Array<{ column: string; value: string | number | null }> = []
+  if (patch.name !== undefined) {
+    entries.push({ column: "name", value: patch.name })
+  }
   if (patch.maxGapToleranceSeconds !== undefined) {
     entries.push({ column: "max_gap_tolerance_seconds", value: patch.maxGapToleranceSeconds })
   }

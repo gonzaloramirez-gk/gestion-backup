@@ -34,6 +34,7 @@ import { deleteRpcPersonLink, normalizeRpcUsername, upsertRpcPersonLink } from "
 import { getUserById } from "@/lib/db/repos/users"
 import { assertMaxGapToleranceSeconds } from "@/lib/services/tasks"
 import { isISODate } from "@/lib/domain/date"
+import { normalizeInitiativeName } from "@/lib/domain/initiative-name"
 import { getMemberDayDeliveries, getMemberDayExternalWork, getMemberDayTimeline } from "@/lib/services/seguimiento"
 import {
   isValidSchemaId,
@@ -209,8 +210,49 @@ export async function updateSupabaseInitiativeAction(
   }
 }
 
-export type ArchiveSupabaseInitiativeResult = { ok: true } | { ok: false; error: string }
+export type RenameSupabaseInitiativeResult =
+  | { ok: true; data: { name: string } }
+  | { ok: false; error: string }
 
+/**
+ * Renombra UNA iniciativa de plataforma (solo supervisor). `initiatives.name`
+ * es el nombre visible del catálogo; el sync lo conserva una vez creada la
+ * iniciativa (`resolvedName` usa `catalog.name`), así que el cambio persiste.
+ */
+export async function renameSupabaseInitiativeAction(
+  schemaId: string,
+  name: string,
+): Promise<RenameSupabaseInitiativeResult> {
+  const normalized = schemaId.trim()
+  if (!isValidSchemaId(normalized)) {
+    return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
+  }
+  try {
+    await requireSupervisor()
+  } catch (error) {
+    if (error instanceof Error && error.message === "No autorizado") {
+      return { ok: false, error: "No autorizado" }
+    }
+    throw error
+  }
+  const parsed = normalizeInitiativeName(name)
+  if (!parsed.ok) return parsed
+  try {
+    const updated = await updateInitiativeConfig(normalized, { name: parsed.name })
+    if (!updated) return { ok: false, error: "La iniciativa no existe." }
+    revalidatePath("/seguimiento")
+    revalidatePath("/analytics")
+    revalidatePath("/pm/seguimiento")
+    return { ok: true, data: { name: updated.name } }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "No se pudo renombrar la iniciativa",
+    }
+  }
+}
+
+export type ArchiveSupabaseInitiativeResult = { ok: true } | { ok: false; error: string }
 /**
  * Archiva UNA iniciativa de plataforma (085, solo supervisor): flag
  * `archived_at` reversible — el sync la saltea pero el historial

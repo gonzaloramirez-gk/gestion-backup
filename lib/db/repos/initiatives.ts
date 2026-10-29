@@ -21,7 +21,8 @@ import {
   foldDeliveryGapStats,
   type DeliveryDailyRawRow,
 } from "@/lib/domain/delivery-daily"
-import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
+import { foldDeliveryUserDayUnion, foldEffectiveUserDayUnion } from "@/lib/domain/user-day-time"
+import { replaceEffectiveUserDayTime } from "./user-day-time"
 import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
 import { gapExcessBucketStatements } from "./gap-excess-buckets"
 import { preloadRpcMatches } from "./rpc-links"
@@ -86,6 +87,7 @@ export async function upsertDelivery(input: DeliveryInput): Promise<void> {
   ], "write")
   bumpWriteVersion()
   await recomputeDeliveryDaily(input.schemaId, dates)
+  await recomputeEffectiveUserDays(dates)
 }
 
 /**
@@ -118,6 +120,17 @@ export async function upsertDeliveriesBatch(inputs: DeliveryInput[]): Promise<vo
   }
   bumpWriteVersion()
   for (const [schemaId, artDates] of touched) await recomputeDeliveryDaily(schemaId, [...artDates])
+  // Tiempo efectivo (116): UNA pasada por fechas con TODAS las iniciativas, así
+  // la fila de B se recalcula cuando llega una entrega de A. Best-effort: el
+  // crudo ya está escrito y el próximo sync lo vuelve a intentar.
+  try {
+    await recomputeEffectiveUserDays([...touched.values()].flatMap((dates) => [...dates]))
+  } catch (error) {
+    console.warn(
+      "[initiatives] tiempo efectivo no recalculado:",
+      error instanceof Error ? error.message : error,
+    )
+  }
 }
 
 function dirtyProjectionStatement(schemaId: string, artDate: string): InStatement {
@@ -881,6 +894,43 @@ export async function recomputeDeliveryDaily(
   const client = await getDb()
   await client.batch(statements, "write")
   bumpWriteVersion()
+}
+
+/**
+ * Recomputa el tiempo EFECTIVO (migración 116) de un conjunto de días ART, con
+ * clamp cross-iniciativa: una persona no trabaja dos tareas a la vez, así que
+ * el inicio de cada entrega se recorta al fin de la última entrega de esa
+ * persona en el día (cualquier iniciativa).
+ *
+ * Una query por rango trae las entregas de TODAS las iniciativas de esos días,
+ * así que el resultado no depende del orden de sync: cuando llega una entrega
+ * en A, la fila de B del mismo (persona, día) se recalcula con el mismo fold.
+ *
+ * Costo: se procesa por día y se escribe por fila (chunks de 500). El llamador
+ * decide cuándo correrlo (sync al vuelo / backfill del histórico).
+ */
+export async function recomputeEffectiveUserDays(
+  artDates: Array<string | null | undefined>,
+): Promise<{ dates: number; rows: number }> {
+  const dates = [...new Set(artDates.filter((date): date is string => typeof date === "string" && date.length > 0))]
+  if (dates.length === 0) return { dates: 0, rows: 0 }
+
+  let written = 0
+  for (let i = 0; i < dates.length; i += 20) {
+    const chunk = dates.slice(i, i + 20)
+    const placeholders = chunk.map(() => "?").join(", ")
+    const rows = await query<DeliveryDailyRawRow>(
+      `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
+              submitted_at, duration_seconds, attempt_number
+       FROM initiative_deliveries
+       WHERE art_date IN (${placeholders})`,
+      chunk,
+    )
+    const effective = foldEffectiveUserDayUnion(rows)
+    await replaceEffectiveUserDayTime(chunk, effective)
+    written += effective.length
+  }
+  return { dates: dates.length, rows: written }
 }
 
 /**

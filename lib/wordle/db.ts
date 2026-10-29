@@ -13,10 +13,13 @@
  * `ensureWordleSchema` de acá es la red de seguridad idempotente.
  */
 import { getDb } from "@/lib/db/connection"
-import { ensureWordleSchema, seedDailyWords } from "./store"
+import { getPlayDate } from "./league"
+import { ensureWordleSchema, pruneStalePlays, seedDailyWords } from "./store"
 
 const globalForWordle = globalThis as typeof globalThis & {
   __wordleSchemaInit?: Promise<void>
+  /** Jornada cuyo progreso en curso ya se limpió en este proceso. */
+  __wordlePrunedPlayDate?: string
 }
 
 /** Cliente compartido (el del tracker) con schema + seed del wordle ya aplicado. */
@@ -38,10 +41,27 @@ export async function getWordleDb(): Promise<Awaited<ReturnType<typeof getDb>>> 
     })()
   }
   await globalForWordle.__wordleSchemaInit
+
+  // Limpieza diaria: al cambiar la jornada se borra el progreso en curso de las
+  // fechas anteriores (los resultados viven en `attempts` y no se tocan). Sin
+  // esto, una partida abandonada de ayer —por ejemplo de 6 letras— reaparecía
+  // hoy, con palabra de 5, y rompía el tablero. Una vez por jornada y proceso.
+  const playDate = getPlayDate()
+  if (globalForWordle.__wordlePrunedPlayDate !== playDate) {
+    try {
+      await pruneStalePlays(client, playDate)
+      globalForWordle.__wordlePrunedPlayDate = playDate
+    } catch {
+      // No bloquea el juego: `guessesForLength` del service sigue filtrando
+      // lo que no corresponde a la palabra del día.
+    }
+  }
+
   return client
 }
 
 /** Compat (tests): no-op; el init está guardado en el singleton del tracker. */
 export async function resetWordleDb(): Promise<void> {
   globalForWordle.__wordleSchemaInit = undefined
+  globalForWordle.__wordlePrunedPlayDate = undefined
 }

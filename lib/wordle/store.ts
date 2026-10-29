@@ -334,6 +334,22 @@ export async function savePlay(
   void keyStatus // reservado para futura persistencia de estado de teclado
 }
 
+/**
+ * Limpieza diaria del progreso en curso: `plays` sólo tiene sentido para la
+ * jornada vigente (los resultados viven en `attempts`, que NO se tocan).
+ *
+ * Al entrar cada día se borra todo lo que no sea de `playDate`, así una partida
+ * abandonada —por ejemplo la de 6 letras de ayer— no reaparece en la palabra de
+ * hoy y no rompe el tablero. Devuelve cuántas filas borró (0 si ya estaba limpio).
+ */
+export async function pruneStalePlays(client: Client, playDate: string): Promise<number> {
+  const rs = await client.execute({
+    sql: "DELETE FROM plays WHERE play_date <> ?",
+    args: [playDate],
+  })
+  return rs.rowsAffected
+}
+
 // --- Resultado final (attempts) ---
 
 export interface AttemptRow {

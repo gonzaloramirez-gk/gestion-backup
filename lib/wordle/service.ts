@@ -76,13 +76,23 @@ async function effectiveRules(
   return { wordLength: settings.wordLength, guessesAllowed: settings.guesses }
 }
 
+/**
+ * Progreso guardado que la jornada puede mostrar: sólo palabras de la longitud
+ * del día. Un cambio de largo (carga del admin) o un residuo de otra jornada no
+ * debe pintar filas de 6 en un tablero de 5 — eso rompía el layout.
+ */
+function guessesForLength(guesses: readonly string[], wordLength: number): string[] {
+  const pattern = wordPattern(wordLength)
+  return guesses.map((g) => String(g).trim().toUpperCase()).filter((g) => pattern.test(g))
+}
+
 /** Estado del día para el jugador (sin exponer la solución si sigue en juego). */
 export async function getDayState(client: Client, email: string, now: Date = new Date()): Promise<DayState> {
   const playDate = getPlayDate(now)
   const entry = await getDailyWordByDate(client, playDate)
   const rules = await effectiveRules(client, entry)
   const { word: solution, status } = resolveWordForPlayDate(playDate, entry, rules.wordLength)
-  const guesses = await getPlay(client, email, playDate)
+  const guesses = guessesForLength(await getPlay(client, email, playDate), rules.wordLength)
   const attempt = await getAttempt(client, email, playDate)
   const hintUsed = await hasHint(client, email, playDate)
 
@@ -136,7 +146,7 @@ export async function submitGuess(
     return { ok: false, reason: "invalid_word" }
   }
 
-  const prev = await getPlay(client, email, playDate)
+  const prev = guessesForLength(await getPlay(client, email, playDate), rules.wordLength)
   const guesses = [...prev, guess]
   const tiles = evaluateTiles(guess, solution)
   await savePlay(client, email, playDate, guesses, {})

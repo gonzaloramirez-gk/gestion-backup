@@ -88,6 +88,8 @@ function titleOf(notification: Notification): string {
       return "VPN o proxy detectado"
     case "gap":
       return "Bache largo detectado"
+    case "bache-accumulated":
+      return "Bache acumulado del día"
     case "sync-error":
       return "Error de sincronización"
     case "meeting-new":
@@ -129,6 +131,15 @@ function descriptionOf(notification: Notification): string {
     case "gap": {
       const minutes = Math.round(Number(meta.seconds ?? 0) / 60)
       return `${String(meta.memberName ?? "")} — ${minutes} min sin actividad (${String(meta.taskTitle ?? "")})`
+    }
+    case "bache-accumulated": {
+      const minutes = Math.round(Number(meta.seconds ?? 0) / 60)
+      const breakdown = Array.isArray(meta.byInitiative)
+        ? (meta.byInitiative as Array<{ initiative?: unknown; seconds?: unknown }>)
+            .map((bucket) => `${String(bucket.initiative ?? "")} ${Math.round(Number(bucket.seconds ?? 0) / 60)} min`)
+            .join(" · ")
+        : ""
+      return `${String(meta.memberName ?? "")} — ${minutes} min acumulados hoy${breakdown ? ` (${breakdown})` : ""}`
     }
     case "sync-error":
       return `${String(meta.taskTitle ?? "")}: ${String(meta.error ?? "")}`

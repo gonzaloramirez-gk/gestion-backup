@@ -266,6 +266,17 @@ async function handleHealth(_req: IncomingMessage, res: ServerResponse): Promise
     jobsColgados: hanging.length,
     dirtyDates,
     planillas,
+    // Diagnóstico de notificaciones (2026-10-30): permite distinguir "el
+    // worker no corre / no tiene Supabase / no tiene Slack" de "no había
+    // baches" sin entrar a la VPS. Solo booleanos: nunca se expone el valor.
+    notifications: {
+      enabled: process.env.NOTIFICATIONS_ENABLED !== "false",
+      slack: Boolean(process.env.SLACK_BOT_TOKEN?.trim()),
+      supabase: Boolean(
+        process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY,
+      ),
+      inWorkWindow: isWorkTime(now),
+    },
   })
 }
 

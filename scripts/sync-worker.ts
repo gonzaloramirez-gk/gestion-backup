@@ -67,6 +67,7 @@
  */
 import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "../lib/services/task-sheets"
 import { syncAllInitiatives } from "../lib/services/supabase-sync"
+import { detectAccumulatedBache } from "../lib/services/bache-accumulated"
 import { detectSupabaseLongGaps } from "../lib/services/seguimiento"
 import { notificationsEnabled } from "../lib/services/notifications"
 import { detectMeetingsNow, isMeetingRefreshDue, meetingRefreshIntervalMs, meetingRefreshMinutes, refreshAllMeetings } from "../lib/services/google-meetings"
@@ -203,6 +204,25 @@ async function runSupabaseGapCheckIfDue(now: Date): Promise<void> {
   const started = Date.now()
   const notified = await detectSupabaseLongGaps()
   if (notified > 0) log(`supa-gaps: ${notified} baches largos notificados (${Date.now() - started}ms)`)
+}
+
+/** Throttle del acumulado del día: 1x cada 15 min (idempotente por persona/día). */
+let lastAccumulatedCheckMs = 0
+const ACCUMULATED_CHECK_INTERVAL_MS = 15 * 60 * 1000
+
+/**
+ * Bache ACUMULADO del día (40 min): misma timeline unificada que la app, corre
+ * después del chequeo de gaps, SOLO en ventana laboral y con el kill-switch.
+ * Best-effort: nunca rompe el tick.
+ */
+async function runAccumulatedBacheIfDue(now: Date): Promise<void> {
+  if (!isWorkTime(now) || !notificationsEnabled()) return
+  if (now.getTime() - lastAccumulatedCheckMs < ACCUMULATED_CHECK_INTERVAL_MS) return
+  lastAccumulatedCheckMs = now.getTime()
+
+  const started = Date.now()
+  const notified = await detectAccumulatedBache()
+  if (notified > 0) log(`bache-acc: ${notified} acumulados notificados (${Date.now() - started}ms)`)
 }
 
 async function runRolloverIfDue(now: Date): Promise<void> {
@@ -651,6 +671,11 @@ async function runTick(): Promise<void> {
     await runSupabaseGapCheckIfDue(new Date())
   } catch (error) {
     log("supa-gaps ERROR:", error instanceof Error ? error.message : error)
+  }
+  try {
+    await runAccumulatedBacheIfDue(new Date())
+  } catch (error) {
+    log("bache-acc ERROR:", error instanceof Error ? error.message : error)
   }
   try {
     await runRolloverIfDue(new Date())

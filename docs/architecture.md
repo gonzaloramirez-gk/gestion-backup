@@ -5,6 +5,24 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Notificaciones de bache: Slack 15 min + acumulado de 40 min (2026-10-30)
+
+**Qué**: el DM de Slack al supervisor por un bache cerrado arranca a los **15 min** (antes 20) y se suma una alerta de **bache acumulado del día**: cuando la inactividad de una persona llega a **40 min** —el mismo número de `/members/baches?periodo=personalizado&desde=hoy&hasta=hoy`, todas las iniciativas— se avisa in-app (`bache-accumulated`) al supervisor de su célula + la PM, y por Slack DM al supervisor con el desglose por iniciativa.
+
+**Cómo**:
+- `SLACK_BACHE_MIN_SECONDS` 20 → 15 min (`lib/domain/baches.ts`), compartido por los dos detectores (planilla y plataforma) e inter/intra.
+- `detectAccumulatedBache` (`lib/services/bache-accumulated.ts`, nuevo): corre `loadBachesOverview(hoy, hoy, null)` — el MISMO motor del overview/timeline/diálogo/dashboard PM — y dispara con `person.netSeconds` (la columna "Min. inactivos" de la vista). El desglose sale de `person.tasks`. Vive fuera de `seguimiento.ts` para no crear el ciclo `seguimiento ↔ baches-overview`.
+- Routing: `cellSupervisorTargets(personId)` (fallback supervisores de la célula) + rol PM; Slack solo a supervisores con email. `uniqueKey` `bache-acc:<person>:<date>` → una alerta por persona/día.
+- Worker: corre cada 15 min dentro de la ventana laboral (throttle propio) y loguea `[bache-acc] … candidatos/notificados`; `detectSheetGaps` dejó de ser mudo (`[sheet-gaps] … notificados`).
+
+**Reglas**:
+- El umbral in-app sigue en 10 min; entre 10 y 15 solo campanita.
+- El acumulado no recalcula nada: usa el overview canónico (bache + exceso, justificados y switches ya descontados).
+- "Acumulado en una iniciativa" queda cubierto por el total del día: si una sola alcanza 40, el total también, y el desglose lo muestra primero.
+- Diagnóstico 2026-10-30 (snapshot `data/tracker.db`): el pipeline persistió 4.488 avisos `gap` (3.722 planilla + 766 plataforma) con routing correcto y `slack_email` cargado; el silencio de Slack era el gate de 20 min (baches de 737 s / 1053 s / 1519 s quedaban solo in-app).
+
+---
+
 ## Apercibimientos: registro disciplinario propio, no `time_off` (2026-10-30)
 
 **Qué**: un **apercibimiento** es un escalón por debajo de la sanción y se guarda como **registro propio** (`reprimands`, migration 117): una sola fecha, motivo y autor. **No** es una ausencia: no descuenta vacaciones, no bloquea la asignación de tareas y no pinta badges de sanción en guardias ni daily-tasks.

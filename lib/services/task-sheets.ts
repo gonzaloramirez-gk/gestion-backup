@@ -1304,6 +1304,7 @@ export async function detectSheetGaps(
     const members = await listMembersGlobalWithPerson()
     const byId = new Map(members.map((m) => [m.id, m]))
 
+    let notified = 0
     for (const signal of signals) {
       // Solo gaps de HOY (ART). detectSheetGaps relee rows acumuladas desde
       // SYNC_FROM_DATE (incluye días pasados); el watermark evita re-notificar
@@ -1343,7 +1344,8 @@ export async function detectSheetGaps(
         },
         targets,
       })
-      // Slack: bache CERRADO ≥ 20 min (cualquier tipo: inter o intra) al
+      if (created > 0) notified += 1
+      // Slack: bache CERRADO ≥ 15 min (cualquier tipo: inter o intra) al
       // supervisor de la célula, SOLO cuando la señal es nueva (created > 0 =
       // el dedupe in-app lo acaba de materializar; un re-sync no re-manda).
       // Un bache entre 10 y 20 min queda solo en la campanita in-app. Llegó al
@@ -1365,6 +1367,11 @@ export async function detectSheetGaps(
         }
       }
     }
+    // Observabilidad (2026-10-30): el detector era mudo y no se podía
+    // distinguir "no había baches" de "se rompió".
+    console.log(
+      `[sheet-gaps] task=${task.id} senales=${signals.length} notificados=${notified}`,
+    )
   } catch {
     // Fire-and-forget: la detección nunca rompe el sync.
   }

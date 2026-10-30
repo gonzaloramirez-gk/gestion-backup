@@ -815,7 +815,7 @@ describe("notification contract: alert window == canonical bache window (today)"
     // the intra bache to alert with the SAME thresholds as the inter one.
     // Arithmetic: net = 09:00→09:22 = 1320 s; M = 120 (tasks DDL default, raw
     // INSERT above) → remainder 1320 − 120 = 1200 s ≥ 600 → in-app alert; and
-    // 1200 ≥ SLACK_BACHE_MIN_SECONDS (20 min = 1200) → boundary of the DM gate.
+    // 1200 ≥ SLACK_BACHE_MIN_SECONDS (15 min = 900) → boundary of the DM gate.
     await detectSheetGaps(taskRef(), rows)
     const rowsOut = await notifications()
     assert.equal(rowsOut.length, 2, "supervisor + PM (in-app)")

@@ -272,6 +272,7 @@ export const NOTIFICATION_TYPES = [
   "location-change",
   "vpn-proxy",
   "gap",
+  "bache-accumulated",
   "sync-error",
   "meeting-new",
   "meeting-now",

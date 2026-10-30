@@ -1,0 +1,36 @@
+# Notificaciones de bache: Slack 15 min + acumulado de 40 min
+
+Feature: verificar y arreglar las notificaciones de bache a supervisores, bajar el umbral de Slack a 15 min y sumar una alerta de bache ACUMULADO (40 min) con el MISMO motor canónico de toda la app.
+Branch: `feat/baches-notificaciones` · Delivery: single-pr · Runner: `node --import tsx --test --test-force-exit`
+
+## Specs
+
+- **S1** Diagnóstico con evidencia: revisar el pipeline real (notificaciones persistidas, destinatarios, prefs, emails de Slack) y explicar por qué un supervisor puede no ver el aviso. Dejar observabilidad para producción.
+- **S2** Slack por bache cerrado: el DM al supervisor de la célula arranca a los **15 min** (antes 20), para inter e intra.
+- **S3** Nueva alerta de **bache acumulado**: cuando la inactividad del día de una persona —el MISMO número de `/members/baches?periodo=personalizado&desde=<hoy>&hasta=<hoy>`, todas las iniciativas— llega a **40 min**, se notifica in-app (`bache-accumulated`) y por Slack al supervisor, con el desglose por iniciativa.
+- **S4** Mismo motor: el disparador es `person.netSeconds` de `loadBachesOverview(hoy, hoy, null)` (el overview canónico: bache + exceso, justificados y switches descontados), y el desglose sale de `person.tasks`. Cero matemática paralela sobre entregas o timelines propias.
+- **S5** Idempotencia: una vez por persona/día (`bache-acc:{personId}:{date}`); re-corridas del worker no re-notifican.
+- **S6** Observabilidad: cada corrida deja un log con celdas/miembros/candidatos/notificados; el detector de planilla deja de ser mudo.
+
+## Tasks
+
+- [x] T1 · Dominio: `SLACK_BACHE_MIN_SECONDS` 15 min, `ACCUMULATED_BACHE_MIN_SECONDS` 40 min, copy del acumulado, tipo `bache-accumulated` (bell + prefs) — S2, S3
+- [x] T2 · Servicio: `lib/services/bache-accumulated.ts` (`accumulatedBacheBreakdown` + `detectAccumulatedBache` sobre `loadBachesOverview`) — S3, S4, S5
+- [x] T3 · Worker: corrida cada 15 min en ventana + log; log de `detectSheetGaps`; flags en `/health` — S6
+- [x] T4 · Tests offline: umbral 15 min, acumulado 40, mismo número que el overview, idempotencia, routing y desglose — S2..S6
+- [x] T5 · Docs (`docs/architecture.md`) + memoria — S1
+
+## Log
+
+- **L1** (usuario): "las notificaciones in app/slack a los supervisores sobre baches parece que no anda. que slack sea bache de 15 minutos y avise o una nueva que avise si tiene acumulado en una iniciativa o en el conjunto de iniciativas del dia que tiene 40 minutos. pero verifica porque a los supervisores no le esta notificando. tal vez algo con el supabase o eso? acordate siempre el mismo motor de baches que toda la aplicacion entera"
+- **D1** (diagnóstico, snapshot `data/tracker.db`, último write 2026-10-28 17:43 UTC): el pipeline SÍ persistió avisos — 4.488 `gap` (3.722 de planilla + 766 de plataforma), con filas por supervisor (`user-diego-martin-ortino`, `user-iara-aguilar`, …) y por rol PM; los 7 supervisores tienen `slack_email` cargado y prefs default ON (`user-gonza {"*":{}}`, `user-iara` solo apaga reuniones/vacaciones). Los últimos `gap` son 2026-10-28T17:35 (fin del snapshot).
+- **D2** Causa del "Slack no anda" en ese snapshot: el gate de Slack era **20 min**; los baches típicos del día (737 s, 1053 s, 1519 s) quedaban solo in-app. Bajar a 15 (S2) los hace llegar.
+- **D3** No existía ninguna alerta de acumulado: solo avisos por ventana individual (S3).
+- **D4** No verificable desde el snapshot: si el worker dejó de correr después de 2026-10-28 (el archivo termina ahí). S6 deja logs por corrida para confirmarlo en producción.
+- **L2** (usuario): "tal vez podes reutilizar el conteo por dia de la inactividad de los usuarios que se usa ya en members/baches … que filtra todos los de hoy de cualquier iniciativa. si pasa los 40 min que le avise al supervisor."
+- **D5** El acumulado usa `loadBachesOverview(hoy, hoy, null)` y dispara con `person.netSeconds` (la columna que muestra `/members/baches`), no la timeline unificada del live. El detector vive en `lib/services/bache-accumulated.ts` para no crear el ciclo `seguimiento ↔ baches-overview`.
+- **V1** (evidencia) `node --import tsx --test --test-force-exit tests/bache-accumulated.test.ts`: tests 6 / pass 6. Incluye el mismo número que el overview (59 min), borde 20 min, idempotencia y fecha distinta.
+- **V2** (evidencia) `npx tsc --noEmit` OK; `npx eslint` OK (solo warnings preexistentes de `task-sheets.ts`); `npm run build` OK.
+- **V3** (evidencia) suite relacionada (baches, notificaciones, overview, detectores, ingest): tests 179 / pass 179 / fail 0.
+- **V4** (evidencia) `tests/task-sheets-detectors.test.ts` actualizado al gate de 15 min (12 min sin DM, 15 exactos con DM). `tests/ingest-jobs.test.ts` es flaky por el cierre del server (pasó 12/12 en la re-corrida), no por este cambio.
+- **Pendiente** (no pedido): el aviso de acumulado corre en el worker; si el worker está caído no hay alertas. Los logs `[bache-acc]`, `[sheet-gaps]` y `GET /health` (`notifications.enabled/slack/supabase/inWorkWindow`) permiten confirmarlo en producción.

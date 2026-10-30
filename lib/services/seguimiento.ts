@@ -1764,7 +1764,7 @@ export async function getLiveCellStatusUnified(
  * de la célula del miembro + la PM — espejo worker-side de detectSheetGaps
  * (mismo type "gap", severity warning y copy "Bache largo detectado" de la
  * bell; mismos umbrales: in-app `NOTIFICATION_GAP_THRESHOLD_SECONDS` = 10 min y
- * DM de Slack `SLACK_BACHE_MIN_SECONDS` = 20 min, para los DOS tipos — los
+ * DM de Slack `SLACK_BACHE_MIN_SECONDS` = 15 min, para los DOS tipos — los
  * gaps `kind: "self"` de la plataforma son el intra).
  * Watermark `supa-gap:{celula}:{memberId}:{date}:{fromIso}` con fromIso del
  * gap: estable entre corridas porque las entregas son inmutables → dedupe
@@ -1964,6 +1964,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
     return 0
   }
 }
+
 
 /**
  * Entregas crudas del día de UN miembro (para el drill-down de

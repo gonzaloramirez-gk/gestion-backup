@@ -1158,7 +1158,7 @@ export function computeSheetGaps(
  * UMBRAL DE NOTIFICACIÓN: el MISMO que el inter
  * (`NOTIFICATION_GAP_THRESHOLD_SECONDS`, 10 min) aplicado al remanente — inter
  * e intra alertan idéntico (spec 2026-09-30; antes el intra tenía un piso
- * propio de 15 min). El DM de Slack (20 min) lo decide el caller con el mismo
+ * propio de 15 min). El DM de Slack (15 min) lo decide el caller con el mismo
  * `SLACK_BACHE_MIN_SECONDS` para ambos tipos.
  *
  * `extraCoverageByMemberDate` excluye las filas cubiertas por trabajo en OTRA

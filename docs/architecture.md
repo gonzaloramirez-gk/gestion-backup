@@ -19,7 +19,7 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 - El umbral in-app sigue en 10 min; entre 10 y 15 solo campanita.
 - El acumulado no recalcula nada: usa el overview canónico (bache + exceso, justificados y switches ya descontados).
 - "Acumulado en una iniciativa" queda cubierto por el total del día: si una sola alcanza 40, el total también, y el desglose lo muestra primero.
-- Diagnóstico 2026-10-30 (snapshot `data/tracker.db`): el pipeline persistió 4.488 avisos `gap` (3.722 planilla + 766 plataforma) con routing correcto y `slack_email` cargado; el silencio de Slack era el gate de 20 min (baches de 737 s / 1053 s / 1519 s quedaban solo in-app).
+- Diagnóstico 2026-10-30 (snapshot `data/tracker.db`): el pipeline persistió 4.488 avisos `gap` (3.722 planilla + 766 plataforma) con routing correcto y `slack_email` cargado. El snapshot ya tenía gaps ≥20 min apuntando a supervisores con email (1682 s, 1519 s) que debían haber mandado DM: **bajar el umbral a 15 no es el diagnóstico del silencio**, solo mejora la cobertura. La BD no registra entregas de Slack; para encontrar la causa real usar `GET /health` (`notifications.slack/supabase/inWorkWindow`) y los logs `[bache-acc]` / `[sheet-gaps]` / `[supa-gaps]` (token del worker, scope `users.lookupByEmail`, worker caído).
 
 ---
 

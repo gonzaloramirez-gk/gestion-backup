@@ -1931,7 +1931,7 @@ export async function detectSupabaseLongGaps(artDate: string = todayISO()): Prom
           })
           if (created === 0) continue
           notified += 1
-          // Slack: bache CERRADO > 25 min al supervisor de la célula (solo
+          // Slack: bache CERRADO ≥ 15 min al supervisor de la célula (solo
           // cuando la señal es nueva). "Entre tareas" = hueco entre
           // entregas de la plataforma. Solo supervisores con email en
           // /profile; el PM no recibe DMs.

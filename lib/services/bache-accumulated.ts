@@ -18,6 +18,7 @@
  */
 import { ACCUMULATED_BACHE_MIN_SECONDS, buildAccumulatedBacheMessage } from "@/lib/domain/baches"
 import { todayISO } from "@/lib/domain/date"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
 import { listSupervisorsByCelula } from "@/lib/db/repos/users"
 import { loadBachesOverview, type BachePersonEntry } from "@/lib/services/baches-overview"
 import {
@@ -54,6 +55,34 @@ export async function detectAccumulatedBache(artDate: string = todayISO()): Prom
     if (artDate !== todayISO()) return 0
 
     const groups = await loadBachesOverview(artDate, artDate, null)
+    // Roster UNA vez: los emails de Slack salen de las MISMAS células que el
+    // routing in-app (una persona puede estar en varias), no solo del grupo
+    // donde cayó la fila.
+    const roster = await listMembersGlobalWithPerson()
+    const supervisorsByCell = new Map<string, Awaited<ReturnType<typeof listSupervisorsByCelula>>>()
+    const supervisorsOf = async (celula: string) => {
+      const cached = supervisorsByCell.get(celula)
+      if (cached) return cached
+      const loaded = await listSupervisorsByCelula(celula)
+      supervisorsByCell.set(celula, loaded)
+      return loaded
+    }
+    const slackEmailsFor = async (personId: string | null, fallbackCelula: string | null): Promise<string[]> => {
+      const cells = new Set<string>()
+      if (personId) {
+        for (const member of roster) {
+          if (member.personId === personId && member.celula) cells.add(member.celula)
+        }
+      }
+      if (cells.size === 0 && fallbackCelula) cells.add(fallbackCelula)
+      const emails = new Set<string>()
+      for (const celula of cells) {
+        for (const supervisor of await supervisorsOf(celula)) {
+          if (supervisor.slackEmail?.trim()) emails.add(supervisor.slackEmail.trim())
+        }
+      }
+      return [...emails]
+    }
 
     let scanned = 0
     let candidates = 0
@@ -67,7 +96,7 @@ export async function detectAccumulatedBache(artDate: string = todayISO()): Prom
         const personId = person.key.startsWith("member:") ? null : person.key
         let targets = personId ? await cellSupervisorTargets(personId) : null
         if (!targets) {
-          const supervisors = group.celula ? await listSupervisorsByCelula(group.celula) : []
+          const supervisors = group.celula ? await supervisorsOf(group.celula) : []
           if (supervisors.length === 0) continue
           const fallback: NotificationTarget[] = supervisors.map((supervisor) => ({
             userId: supervisor.id,
@@ -95,10 +124,7 @@ export async function detectAccumulatedBache(artDate: string = todayISO()): Prom
         notified += 1
 
         const token = process.env.SLACK_BOT_TOKEN?.trim()
-        const supervisors = group.celula ? await listSupervisorsByCelula(group.celula) : []
-        const emails = supervisors
-          .map((supervisor) => supervisor.slackEmail)
-          .filter((email): email is string => Boolean(email && email.trim()))
+        const emails = await slackEmailsFor(personId, group.celula)
         if (token && emails.length > 0) {
           await sendSlackDm(
             token,

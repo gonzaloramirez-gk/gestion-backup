@@ -384,9 +384,13 @@ export type TimeOffRow = {
 }
 
 /**
- * Apercibimiento (migration 117) — registro disciplinario person-scoped, un
- * escalón por debajo de la sanción. NO es una ausencia: vive en su propia
+ * Apercibimiento (migrations 117/118) — registro disciplinario person-scoped,
+ * un escalón por debajo de la sanción. NO es una ausencia: vive en su propia
  * tabla y no participa de `time_off` ni de sus guards.
+ *
+ * Baja lógica: `deleted_at`/`deleted_by` conservan la fila para auditoría y
+ * la sacan de las listas. `created_at` es inmutable; `updated_at` se mueve en
+ * cada edición y en la baja.
  */
 export type ReprimandRow = {
   id: string
@@ -397,6 +401,9 @@ export type ReprimandRow = {
   /** users.id de quien lo cargó (supervisor o PM), si se conoce. */
   created_by: string | null
   created_at: string
+  updated_at: string | null
+  deleted_at: string | null
+  deleted_by: string | null
 }
 
 /** Licencia oficial de PeopleForce (migrations 058/059) — espejo person-scoped, solo lectura. */

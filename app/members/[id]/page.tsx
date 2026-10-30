@@ -194,6 +194,8 @@ export default async function MemberProfilePage({
         <div className="flex flex-col gap-5">
           <ReprimandForm kind="supervisor" members={[member]} memberId={member.id} />
           <ReprimandList
+            mode="supervisor"
+            memberId={member.id}
             reprimands={reprimands}
             emptyMessage={`Todavía no hay apercibimientos registrados para ${firstName}.`}
           />

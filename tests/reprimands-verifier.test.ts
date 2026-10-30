@@ -54,16 +54,26 @@ describe("S2 — esquema sin fecha de fin", () => {
     const cols = await db.execute("PRAGMA table_info(reprimands)")
     assert.deepEqual(
       cols.rows.map((r) => String(r.name)),
-      ["id", "person_id", "date", "note", "created_by", "created_at"],
+      [
+        "id",
+        "person_id",
+        "date",
+        "note",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "deleted_at",
+        "deleted_by",
+      ],
     )
     const idx = await db.execute(
-      "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_reprimands_person_date'",
+      "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_reprimands_person_active'",
     )
     assert.equal(idx.rows.length, 1)
-    const mig = await db.execute(
-      "SELECT version FROM schema_migrations WHERE version = '117_reprimands.sql'",
-    )
-    assert.equal(mig.rows.length, 1)
+    for (const version of ["117_reprimands.sql", "118_reprimands_edit_soft_delete.sql"]) {
+      const mig = await db.execute("SELECT version FROM schema_migrations WHERE version = ?", [version])
+      assert.equal(mig.rows.length, 1)
+    }
   })
 })
 

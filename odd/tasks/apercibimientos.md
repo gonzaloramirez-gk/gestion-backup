@@ -12,6 +12,8 @@ Branch: `feat/apercibimientos` · Delivery: single-pr · Runner: `node --import 
 - **S5** Super y PM ven el histórico de apercibimientos en la vista dinámica de la persona.
 - **S6** El registro es persona-scoped (`people.id`): sigue a la persona en todas sus células y para el PM.
 - **S7** Motivo obligatorio (≤500 caracteres) y fecha ISO válida; validación pura y testeable, mensajes en español.
+- **S8** Edición: super y PM corrigen fecha y motivo del registro. `created_at` es inmutable y `updated_at` avanza en cada edición (se muestra "Creado … · Editado …").
+- **S9** Baja **lógica**: la fila nunca se borra; `deleted_at` + `deleted_by` la sacan de las listas y dejan auditoría. Super con scope de miembro/tenant; PM por id (global).
 
 ## Tasks
 
@@ -22,6 +24,8 @@ Branch: `feat/apercibimientos` · Delivery: single-pr · Runner: `node --import 
 - [x] T5 · UI PM: bloque + form en `/pm/matcheadores/[personId]` — S4, S5
 - [x] T6 · Tests offline (temp libsql) — S1..S7
 - [x] T7 · Docs (`docs/architecture.md`) + memoria Engram — S5
+- [x] T8 · Migración `118_reprimands_edit_soft_delete.sql` + edición/baja en repo/servicio/acciones/ruta PM + UI de la lista — S8, S9
+- [x] T9 · Tests de edición, baja lógica y scope (20/20) — S8, S9
 
 ## Log
 
@@ -39,4 +43,9 @@ Branch: `feat/apercibimientos` · Delivery: single-pr · Runner: `node --import 
 - **Advisories del verificador** (reproducidos, sin corrección): (a) `createReprimandAction` no chequea rol — preexistente en `requestTimeOffAction` y hoy inalcanzable porque un PM no posee `members`; (b) la ruta PM devuelve cualquier error del servicio como 404 (el baseline `sanciones` deja explotar); (c) un miembro sin `person_id` no puede recibir apercibimiento (error claro); (d) el select del form arranca vacío a propósito (evita cargarle a la persona equivocada); (e) `parseApercibimientoInput` trata `[]` como objeto, igual que el baseline.
 - **No verificado**: render HTTP con sesión real (sin dev server) y el happy path 201 de la ruta PM (`requirePm()` necesita request scope).
 - **D4** Desvío del test-first: los tests se escribieron después del código (no hay evidencia RED observada). Queda anotado como deuda de proceso, no como verificación inventada.
-- **Pendiente** (no pedido): borrar/editar un apercibimiento cargado por error. Hoy el registro no tiene delete; si hace falta, se agrega con autorización por tenant/persona.
+- **L4** (usuario): "Si baja logica y edicion necesito, con fecha de created updated"
+- **D5** Baja lógica con `deleted_at`/`deleted_by` (migration 118): las listas filtran `deleted_at IS NULL`, la fila queda para auditoría y `updated_at` se mueve también en la baja.
+- **D6** Edición limitada a fecha + motivo; `created_at` inmutable y `updated_at` visible como "Creado … · Editado …".
+- **D7** Autorización de edición/baja: el supervisor opera solo registros de personas de su roster (vía `memberId` → `personId`); el PM opera por id porque es global. Registro ajeno → "Apercibimiento no encontrado." (sin filtrar si existe).
+- **V5** (evidencia, migration 118) `node --import tsx --test --test-force-exit tests/reprimands.test.ts tests/reprimands-verifier.test.ts`: tests 20 / pass 20 / fail 0. `npx tsc --noEmit` OK, `npx eslint` OK, `npm run build` OK (`/api/pm/apercibimientos/[id]` compila).
+- **Pendiente** (no pedido): historial de ediciones (solo se guarda el último `updated_at`, no un diff por cambio).

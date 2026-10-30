@@ -20,11 +20,16 @@ import { insertReprimand, listReprimandsByPersonIds } from "@/lib/db/repos/repri
 import {
   createReprimandForMember,
   createReprimandForPerson,
+  deleteReprimandById,
+  deleteReprimandForMember,
   listReprimandsForMember,
   listReprimandsForPerson,
+  updateReprimandById,
+  updateReprimandForMember,
 } from "@/lib/services/reprimands"
 import { assertNoneSanctioned, isPersonSanctionedOn } from "@/lib/services/timeoff"
 import { parseApercibimientoInput } from "@/app/api/pm/apercibimientos/route"
+import { PATCH } from "@/app/api/pm/apercibimientos/[id]/route"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -205,16 +210,141 @@ describe("S7 — validación pura", () => {
   })
 })
 
+describe("Edición y baja lógica (migration 118)", () => {
+  it("editar mueve updated_at, conserva created_at y cambia fecha/motivo", async () => {
+    await seedUser("u-6", "m6", "M6")
+    await seedPerson("ana.gomez", "Ana Gomez")
+    await seedMember("member-6", "u-6", "ana.gomez", "Ana")
+    const created = await createReprimandForMember("u-6", "member-6", {
+      date: "2026-10-20",
+      note: "Motivo original.",
+    })
+    // Timestamps viejos a propósito: prueba determinista de que updated_at se mueve.
+    await db.execute({
+      sql: "UPDATE reprimands SET created_at = ?, updated_at = ? WHERE id = ?",
+      args: ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", created.id],
+    })
+
+    const updated = await updateReprimandForMember("u-6", "member-6", created.id, {
+      date: "2026-10-21",
+      note: "Motivo corregido.",
+    })
+    assert.equal(updated.id, created.id)
+    assert.equal(updated.date, "2026-10-21")
+    assert.equal(updated.note, "Motivo corregido.")
+    assert.equal(updated.createdAt, "2026-01-01T00:00:00.000Z")
+    assert.ok(updated.updatedAt > updated.createdAt, "updated_at tiene que avanzar")
+    assert.equal((await listReprimandsForMember("u-6", "member-6"))[0].note, "Motivo corregido.")
+  })
+
+  it("la baja es lógica: la fila queda con deleted_at/deleted_by y sale de las listas", async () => {
+    await seedUser("u-6", "m6", "M6")
+    await seedPerson("ana.gomez", "Ana Gomez")
+    await seedMember("member-6", "u-6", "ana.gomez", "Ana")
+    const created = await createReprimandForMember("u-6", "member-6", {
+      date: "2026-10-20",
+      note: "Para dar de baja.",
+    })
+
+    await deleteReprimandForMember("u-6", "member-6", created.id, "u-6")
+
+    const rows = await db.execute(
+      "SELECT deleted_at, deleted_by, note FROM reprimands WHERE id = ?",
+      [created.id],
+    )
+    assert.equal(rows.rows.length, 1, "la fila NO se borra físicamente")
+    assert.ok(String(rows.rows[0].deleted_at).length > 0)
+    assert.equal(String(rows.rows[0].deleted_by), "u-6")
+    assert.deepEqual(await listReprimandsForMember("u-6", "member-6"), [])
+    assert.deepEqual(await listReprimandsForPerson("ana.gomez"), [])
+    // Ya no se puede editar ni volver a dar de baja.
+    await assert.rejects(
+      () => updateReprimandForMember("u-6", "member-6", created.id, { date: "2026-10-22", note: "x" }),
+      /no encontrado/,
+    )
+    await assert.rejects(
+      () => deleteReprimandForMember("u-6", "member-6", created.id, "u-6"),
+      /no encontrado/,
+    )
+  })
+
+  it("no deja editar ni dar de baja un registro de otra persona", async () => {
+    await seedUser("u-6", "m6", "M6")
+    await seedUser("u-9", "m9", "M9")
+    await seedPerson("ana.gomez", "Ana Gomez")
+    await seedPerson("juan.perez", "Juan Perez")
+    await seedMember("member-6", "u-6", "ana.gomez", "Ana")
+    await seedMember("member-9", "u-9", "juan.perez", "Juan")
+    const ajeno = await createReprimandForMember("u-9", "member-9", {
+      date: "2026-10-20",
+      note: "Ajeno.",
+    })
+
+    // Miembro de otro tenant → no existe para u-6.
+    await assert.rejects(
+      () => updateReprimandForMember("u-6", "member-9", ajeno.id, { date: "2026-10-21", note: "x" }),
+      /Miembro no encontrado/,
+    )
+    // Miembro propio pero registro de otra persona → no encontrado.
+    await assert.rejects(
+      () => updateReprimandForMember("u-6", "member-6", ajeno.id, { date: "2026-10-21", note: "x" }),
+      /no encontrado/,
+    )
+    await assert.rejects(
+      () => deleteReprimandForMember("u-6", "member-6", ajeno.id, "u-6"),
+      /no encontrado/,
+    )
+    // Sigue intacto para su dueño.
+    assert.equal((await listReprimandsForPerson("juan.perez")).length, 1)
+  })
+
+  it("el PM edita y da de baja por id (es global)", async () => {
+    await seedUser("pm", "pm", null)
+    await seedPerson("juan.perez", "Juan Perez")
+    const created = await createReprimandForPerson(
+      "juan.perez",
+      { date: "2026-10-20", note: "PM original." },
+      "pm",
+    )
+    const updated = await updateReprimandById(created.id, { date: "2026-10-22", note: "PM corregido." })
+    assert.equal(updated.note, "PM corregido.")
+    await deleteReprimandById(created.id, "pm")
+    assert.deepEqual(await listReprimandsForPerson("juan.perez"), [])
+    await assert.rejects(() => updateReprimandById(created.id, { date: "2026-10-23", note: "x" }), /no encontrado/)
+  })
+
+  it("PATCH del PM valida antes de la auth", async () => {
+    const bad = await PATCH(
+      new Request("http://localhost/api/pm/apercibimientos/x", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ date: "2026-02-30", note: "x" }),
+      }),
+      { params: Promise.resolve({ id: "x" }) },
+    )
+    assert.equal(bad.status, 400)
+    assert.deepEqual(await bad.json(), { error: "La fecha debe ser válida (AAAA-MM-DD)." })
+  })
+})
+
 describe("Superficies — cada rol carga donde corresponde", () => {
   const read = (path: string): string => readFileSync(join(process.cwd(), path), "utf8")
 
   it("super: calendario y vista dinámica del miembro; PM: vista del matcheador", () => {
     assert.match(read("app/calendar/page.tsx"), /ReprimandForm kind="supervisor"/)
     assert.match(read("app/members/[id]/page.tsx"), /ReprimandForm kind="supervisor"/)
+    assert.match(read("app/members/[id]/page.tsx"), /ReprimandList\s+mode="supervisor"/)
     assert.match(
       read("app/pm/matcheadores/[personId]/page.tsx"),
       /ReprimandForm kind="pm" personId=\{personId\}/,
     )
+    assert.match(read("app/pm/matcheadores/[personId]/page.tsx"), /ReprimandList\s+mode="pm"/)
+    // Edición y baja lógica cableadas en ambos transportes.
+    const list = read("components/feature/reprimand-list.tsx")
+    assert.match(list, /updateReprimandAction/)
+    assert.match(list, /deleteReprimandAction/)
+    assert.match(list, /pmMutation\(reprimand\.id, "PATCH"/)
+    assert.match(list, /pmMutation\(reprimand\.id, "DELETE"/)
     // El registro no se mezcla con el timeline de ausencias (no es time_off).
     assert.doesNotMatch(read("components/feature/leave-timeline.tsx"), /reprimand/i)
   })

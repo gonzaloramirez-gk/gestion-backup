@@ -25,7 +25,14 @@ export type Reprimand = {
   createdBy?: string
   /** username de quien lo cargó, resuelto en lectura para mostrar en la UI. */
   createdByName?: string
+  /** ISO timestamp de la carga. Inmutable. */
   createdAt: string
+  /** ISO timestamp de la última edición (o de la baja). Igual a createdAt si nunca se tocó. */
+  updatedAt: string
+  /** ISO timestamp de la baja lógica; presente solo en filas dadas de baja. */
+  deletedAt?: string
+  /** users.id de quien dio de baja el registro. */
+  deletedBy?: string
 }
 
 /** Campos editables de un apercibimiento (payload de super y PM). */

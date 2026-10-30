@@ -585,6 +585,7 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
             <div className="flex flex-col gap-5">
               <ReprimandForm kind="pm" personId={personId} personName={person.displayName} />
               <ReprimandList
+                mode="pm"
                 reprimands={reprimands}
                 emptyMessage="Todavía no hay apercibimientos registrados para esta persona."
               />

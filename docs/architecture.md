@@ -10,15 +10,17 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 **Qué**: un **apercibimiento** es un escalón por debajo de la sanción y se guarda como **registro propio** (`reprimands`, migration 117): una sola fecha, motivo y autor. **No** es una ausencia: no descuenta vacaciones, no bloquea la asignación de tareas y no pinta badges de sanción en guardias ni daily-tasks.
 
 **Cómo**:
-- `reprimands (id, person_id, date, note, created_by, created_at)` — **person-scoped** (`people.id`), igual que el fan-out de sanciones: el registro sigue a la persona en todas sus células.
+- `reprimands (id, person_id, date, note, created_by, created_at, updated_at, deleted_at, deleted_by)` — **person-scoped** (`people.id`), igual que el fan-out de sanciones: el registro sigue a la persona en todas sus células.
 - `lib/domain/reprimands.ts` valida puro (`parseReprimandFields`): fecha ISO obligatoria, motivo obligatorio ≤500, mensajes en español.
 - Carga: el **supervisor** desde `/calendar` (elige miembro) y desde la vista dinámica del miembro (`/members/[id]`, server action `createReprimandAction`); el **PM** solo desde la vista dinámica del matcheador (`/pm/matcheadores/[personId]`, `POST /api/pm/apercibimientos`, validación antes de la auth).
-- Lectura: `ReprimandList` en ambas vistas dinámicas; el ledger del matcheador suma la fila "Apercibimientos".
+- **Edición y baja lógica** (migration 118): se corrige fecha/motivo (`updated_at` avanza, `created_at` no se toca) y la baja marca `deleted_at`/`deleted_by` — la fila **nunca se borra** y desaparece de las listas. Super: server actions con scope de miembro/tenant; PM: `PATCH`/`DELETE /api/pm/apercibimientos/[id]` por id (es global).
+- Lectura: `ReprimandList` en ambas vistas dinámicas, con creado/editado visibles; el ledger del matcheador suma la fila "Apercibimientos".
 
 **Reglas**:
 - Un apercibimiento **nunca** entra a `time_off`: si necesita consecuencias operativas, se carga una sanción aparte.
 - Sin fecha de fin: se emite en un día, no cubre un rango.
 - El registro es de la persona, no del vínculo: supervisor y PM ven el mismo histórico.
+- Nada se borra físicamente: edición y baja son auditables (`created_at` inmutable, `updated_at`/`deleted_at`/`deleted_by`).
 
 ---
 

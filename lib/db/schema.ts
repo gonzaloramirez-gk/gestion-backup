@@ -383,6 +383,22 @@ export type TimeOffRow = {
   created_at: string
 }
 
+/**
+ * Apercibimiento (migration 117) — registro disciplinario person-scoped, un
+ * escalón por debajo de la sanción. NO es una ausencia: vive en su propia
+ * tabla y no participa de `time_off` ni de sus guards.
+ */
+export type ReprimandRow = {
+  id: string
+  person_id: string
+  /** ISO date (YYYY-MM-DD) del día en que se emitió. Sin fecha de fin. */
+  date: string
+  note: string
+  /** users.id de quien lo cargó (supervisor o PM), si se conoce. */
+  created_by: string | null
+  created_at: string
+}
+
 /** Licencia oficial de PeopleForce (migrations 058/059) — espejo person-scoped, solo lectura. */
 export type PeopleForceLeaveRow = {
   /** PF leave_requests.id (external, string). */

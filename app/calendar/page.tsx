@@ -3,6 +3,7 @@ import { CalendarClockIcon } from "lucide-react"
 
 import { PageHeader } from "@/components/layout/page-header"
 import { LeaveTimeline } from "@/components/feature/leave-timeline"
+import { ReprimandForm } from "@/components/feature/reprimand-form"
 import { TimeOffForm } from "@/components/feature/time-off-form"
 import { TimeOffItem } from "@/components/feature/time-off-item"
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
@@ -112,6 +113,21 @@ export default async function CalendarPage() {
           </AppleCard>
         </section>
       </div>
+
+      <section aria-labelledby="calendar-reprimand-heading">
+        <AppleCard>
+          <AppleCardHeader>
+            <div>
+              <AppleCardTitle id="calendar-reprimand-heading">Cargar apercibimiento</AppleCardTitle>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Un apercibimiento es un registro disciplinario, más leve que una sanción: no
+                descuenta ausencia ni bloquea tareas. Se ve en la vista del miembro y en la del PM.
+              </p>
+            </div>
+          </AppleCardHeader>
+          <ReprimandForm kind="supervisor" members={members} />
+        </AppleCard>
+      </section>
     </div>
   )
 }

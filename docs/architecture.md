@@ -5,6 +5,23 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Apercibimientos: registro disciplinario propio, no `time_off` (2026-10-30)
+
+**Qué**: un **apercibimiento** es un escalón por debajo de la sanción y se guarda como **registro propio** (`reprimands`, migration 117): una sola fecha, motivo y autor. **No** es una ausencia: no descuenta vacaciones, no bloquea la asignación de tareas y no pinta badges de sanción en guardias ni daily-tasks.
+
+**Cómo**:
+- `reprimands (id, person_id, date, note, created_by, created_at)` — **person-scoped** (`people.id`), igual que el fan-out de sanciones: el registro sigue a la persona en todas sus células.
+- `lib/domain/reprimands.ts` valida puro (`parseReprimandFields`): fecha ISO obligatoria, motivo obligatorio ≤500, mensajes en español.
+- Carga: el **supervisor** desde `/calendar` (elige miembro) y desde la vista dinámica del miembro (`/members/[id]`, server action `createReprimandAction`); el **PM** solo desde la vista dinámica del matcheador (`/pm/matcheadores/[personId]`, `POST /api/pm/apercibimientos`, validación antes de la auth).
+- Lectura: `ReprimandList` en ambas vistas dinámicas; el ledger del matcheador suma la fila "Apercibimientos".
+
+**Reglas**:
+- Un apercibimiento **nunca** entra a `time_off`: si necesita consecuencias operativas, se carga una sanción aparte.
+- Sin fecha de fin: se emite en un día, no cubre un rango.
+- El registro es de la persona, no del vínculo: supervisor y PM ven el mismo histórico.
+
+---
+
 ## Analytics: el bache diario ahora descuenta la rotación (2026-10-28)
 
 **Qué**: `initiative_daily_gap_stats` —el agregado que leen `/analytics` y `GET /api/analytics/daily` (API de RRHH)— se calculaba **por iniciativa y sin cobertura**, así que contaba como bache el tiempo que la persona había trabajado en OTRA iniciativa. Caso real: Daniel Camargo, 2026-10-21, 1P Legacy → **3 h 4 m** en analytics contra **28 min** en el modal de la iniciativa (ese día hizo 97 tareas en M6 y 63 en Tag KMI).

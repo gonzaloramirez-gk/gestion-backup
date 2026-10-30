@@ -6,6 +6,8 @@ import { EvaluationEvolution } from "@/components/feature/evaluation-evolution"
 import { MemberActions } from "@/components/feature/member-actions"
 import { MemberProfileCard } from "@/components/feature/member-profile-card"
 import { RatingEvolution } from "@/components/feature/rating-evolution"
+import { ReprimandForm } from "@/components/feature/reprimand-form"
+import { ReprimandList } from "@/components/feature/reprimand-list"
 import { TrackingRecordCard } from "@/components/feature/tracking-record-card"
 import { PageHeader } from "@/components/layout/page-header"
 import {
@@ -19,6 +21,7 @@ import {
 import { requireAuth } from "@/lib/auth-guard"
 import { getMember } from "@/lib/services/members"
 import { getTimeOffByMember } from "@/lib/services/timeoff"
+import { listReprimandsForMember } from "@/lib/services/reprimands"
 import { getByMemberAsc, getLatestByMember } from "@/lib/services/tracking"
 
 export const dynamic = "force-dynamic"
@@ -51,10 +54,11 @@ export default async function MemberProfilePage({
     notFound()
   }
 
-  const [latest, all, timeOff] = await Promise.all([
+  const [latest, all, timeOff, reprimands] = await Promise.all([
     getLatestByMember(userId, id),
     getByMemberAsc(userId, id),
     getTimeOffByMember(userId, id),
+    listReprimandsForMember(userId, id),
   ])
   const firstName = member.name.split(" ")[0]
 
@@ -171,6 +175,29 @@ export default async function MemberProfilePage({
             ))}
           </ul>
         )}
+      </AppleCard>
+
+      <AppleCard>
+        <AppleCardHeader>
+          <div>
+            <AppleCardTitle>Apercibimientos</AppleCardTitle>
+            <p className="text-sm text-muted-foreground">
+              Registros disciplinarios de {firstName} — un escalón por debajo de la sanción.
+            </p>
+          </div>
+          <span className="text-sm text-muted-foreground tabular-nums">
+            {reprimands.length === 0
+              ? "Sin registros"
+              : `${reprimands.length} ${reprimands.length === 1 ? "registro" : "registros"}`}
+          </span>
+        </AppleCardHeader>
+        <div className="flex flex-col gap-5">
+          <ReprimandForm kind="supervisor" members={[member]} memberId={member.id} />
+          <ReprimandList
+            reprimands={reprimands}
+            emptyMessage={`Todavía no hay apercibimientos registrados para ${firstName}.`}
+          />
+        </div>
       </AppleCard>
     </div>
   )

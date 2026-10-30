@@ -29,6 +29,7 @@
   --color-timeoff-sickness: var(--timeoff-sickness);
   --color-timeoff-holiday: var(--timeoff-holiday);
   --color-timeoff-sanction: var(--timeoff-sanction);
+  --color-reprimand: var(--reprimand);
   --color-ok-green: var(--ok-green);
   --color-ok-amber: var(--ok-amber);
   --color-ok-red: var(--ok-red);
@@ -120,6 +121,7 @@
   --timeoff-sickness: oklch(0.72 0.16 75);
   --timeoff-holiday: oklch(0.62 0.2 310);
   --timeoff-sanction: oklch(0.6 0.22 25);
+  --reprimand: oklch(0.66 0.17 52);
   --ok-green: oklch(0.58 0.17 145);
   --ok-amber: oklch(0.7 0.16 75);
   --ok-red: oklch(0.6 0.2 25);
@@ -191,6 +193,7 @@
   --timeoff-sickness: oklch(0.8 0.14 75);
   --timeoff-holiday: oklch(0.75 0.16 310);
   --timeoff-sanction: oklch(0.72 0.18 25);
+  --reprimand: oklch(0.78 0.15 60);
   --ok-green: oklch(0.72 0.14 145);
   --ok-amber: oklch(0.8 0.13 75);
   --ok-red: oklch(0.72 0.16 25);

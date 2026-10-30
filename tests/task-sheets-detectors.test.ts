@@ -295,7 +295,7 @@ describe("detectSheetGaps — routing por célula + watermark estable", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Canales y umbrales (spec 2026-09-30): in-app a los 10 min, Slack a los 20.
+// Canales y umbrales: in-app a los 10 min, Slack a los 15.
 // Inter e intra usan los MISMOS umbrales; una ventana nunca notifica dos veces
 // por el mismo canal (watermark in-app; Slack solo cuando el in-app creó fila).
 // ---------------------------------------------------------------------------
@@ -319,6 +319,13 @@ function slackPosts(calls: readonly SlackCall[]): Array<{ channel: string; text:
   return calls
     .filter((c) => c.url.endsWith("/chat.postMessage"))
     .map((c) => JSON.parse(c.body) as { channel: string; text: string })
+}
+
+/** Emails resueltos con users.lookupByEmail (a quién se le intentó mandar DM). */
+function slackLookups(calls: readonly SlackCall[]): string[] {
+  return calls
+    .filter((c) => c.url.endsWith("/users.lookupByEmail"))
+    .map((c) => decodeURIComponent((c.body.split("email=")[1] ?? "").replace(/\+/g, " ")))
 }
 
 async function seedSupervisorWithSlack(id: string, username: string, celula: string, slackEmail: string): Promise<void> {
@@ -438,6 +445,26 @@ describe("canales inter/intra: in-app 10 min, Slack 15 min", () => {
     const posts = slackPosts(slack)
     assert.equal(posts.length, 1, "el borde de 15 min ya manda DM")
     assert.match(posts[0]!.text, /bache de 15 minutos entre tareas/)
+  })
+
+  it("la PM de la célula no recibe DM aunque tenga email cargado", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, slack_email, created_at) VALUES ('pm-1','pm@grupokelsoft.com','hash','pm','M6','pm@grupokelsoft.com',?)",
+      args: [new Date().toISOString()],
+    })
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    const { taskId, task } = await seedRowTask([["09:00:00", "09:05:00"], ["09:20:00", "09:25:00"]])
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "in-app: supervisor + rol PM")
+    assert.deepEqual(
+      slackLookups(slack),
+      ["sup@grupokelsoft.com"],
+      "el mail sale SOLO a supervisores con email; la PM no recibe DM",
+    )
   })
 })
 

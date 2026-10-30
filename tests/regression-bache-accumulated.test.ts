@@ -319,4 +319,29 @@ describe("routing - celula + PM in-app; Slack solo con slack_email", () => {
     assert.deepEqual(lookups(slack), ["sup.a@grupokelsoft.com"], "DM solo al supervisor con slack_email")
     assert.match(posts(slack)[0]!.text, /acumul[oó] 40 minutos de bache hoy/)
   })
+
+  it("la PM con email cargado recibe in-app pero NUNCA mail", async () => {
+    await seedCelulaA()
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, slack_email, created_at) VALUES ('pm-1','pm@grupokelsoft.com','hash','pm','Celula A','pm@grupokelsoft.com',?)",
+      args: [new Date().toISOString()],
+    })
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    await deliver(at(12))
+    await deliver(at(12, 41, 0))
+    const slack = stubSlack()
+
+    assert.equal(await detectAccumulatedBache(TODAY), 1)
+
+    const rows = await notifications()
+    assert.ok(
+      rows.some((row) => row.recipient_role === "pm"),
+      "la PM recibe el aviso in-app por rol",
+    )
+    assert.deepEqual(
+      lookups(slack),
+      ["sup.a@grupokelsoft.com"],
+      "el mail sale SOLO a supervisores con email; la PM no recibe DM",
+    )
+  })
 })

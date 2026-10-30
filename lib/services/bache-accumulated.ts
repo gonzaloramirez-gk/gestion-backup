@@ -78,7 +78,12 @@ export async function detectAccumulatedBache(artDate: string = todayISO()): Prom
       const emails = new Set<string>()
       for (const celula of cells) {
         for (const supervisor of await supervisorsOf(celula)) {
-          if (supervisor.slackEmail?.trim()) emails.add(supervisor.slackEmail.trim())
+          // Cinturón y tirantes: el query ya filtra role='supervisor', pero el
+          // invariante del canal email se deja explícito acá — SOLO supervisores
+          // con email cargado; la PM recibe in-app, nunca mail.
+          if (supervisor.role !== "supervisor") continue
+          const email = supervisor.slackEmail?.trim()
+          if (email) emails.add(email)
         }
       }
       return [...emails]

@@ -29,7 +29,7 @@ import { toast } from "sonner"
 import { VacationMonthCalendar } from "@/components/feature/vacation-month-calendar"
 import { VacationStatusBadge } from "@/components/feature/vacation-status"
 import { Button } from "@/components/ui/button"
-import { requestSupervisorVacationAction } from "@/lib/actions/supervisor-vacations"
+import { requestSupervisorVacationAction, cancelSupervisorVacationAction } from "@/lib/actions/supervisor-vacations"
 import {
   planVacationBlocks,
   shortDate,
@@ -62,6 +62,11 @@ export type SupervisorVacationPlannerProps = {
   usedBlocks: number
   /** Fecha de hoy provista por el server (determinista para el preview). */
   today: string
+  /**
+   * La PM carga sus propias vacaciones: se guardan YA aprobadas porque no hay
+   * nadie que la valide, y ella puede cancelarlas desde acá (nadie más puede).
+   */
+  autoApproved?: boolean
 }
 
 function formatLong(dateISO: string): string {
@@ -109,11 +114,13 @@ export function SupervisorVacationPlanner({
   holidays,
   usedBlocks,
   today,
+  autoApproved = false,
 }: SupervisorVacationPlannerProps) {
   const router = useRouter()
   const [selectedMondays, setSelectedMondays] = useState<string[]>([])
   const [isPending, startTransition] = useTransition()
   const [serverError, setServerError] = useState<string | null>(null)
+  const [cancellingId, setCancellingId] = useState<string | null>(null)
 
   const atMax = selectedMondays.length + usedBlocks >= config.maxBlocks
 
@@ -172,11 +179,25 @@ export function SupervisorVacationPlanner({
         selectedMondays.map((startDate) => ({ startDate })),
       )
       if (result.ok) {
-        toast.success("Solicitud enviada.")
+        toast.success(autoApproved ? "Vacaciones confirmadas." : "Solicitud enviada.")
         setSelectedMondays([])
         router.refresh()
       } else {
         setServerError(result.error)
+        toast.error(result.error)
+      }
+    })
+  }
+
+  function cancelRequest(requestId: string) {
+    setCancellingId(requestId)
+    startTransition(async () => {
+      const result = await cancelSupervisorVacationAction(requestId)
+      setCancellingId(null)
+      if (result.ok) {
+        toast.success("Vacaciones canceladas — liberan las semanas.")
+        router.refresh()
+      } else {
         toast.error(result.error)
       }
     })
@@ -319,6 +340,23 @@ export function SupervisorVacationPlanner({
                   <p className="text-xs text-muted-foreground">
                     {request.blocks.length} {request.blocks.length === 1 ? "bloque" : "bloques"}
                   </p>
+                  {autoApproved && request.status !== "cancelled" ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="ml-auto cursor-pointer gap-1 text-muted-foreground hover:text-destructive"
+                      disabled={cancellingId === request.id}
+                      onClick={() => cancelRequest(request.id)}
+                    >
+                      {cancellingId === request.id ? (
+                        <Loader2Icon className="size-3.5 motion-safe:animate-spin motion-reduce:animate-none" aria-hidden />
+                      ) : (
+                        <Trash2Icon className="size-3.5" aria-hidden />
+                      )}
+                      Cancelar
+                    </Button>
+                  ) : null}
                   <VacationStatusBadge status={request.status} className="ml-auto shrink-0" />
                 </div>
                 <ul className="mt-1 space-y-1">
@@ -335,7 +373,9 @@ export function SupervisorVacationPlanner({
                   {request.status === "pending"
                     ? "Esperando aprobación de la PM."
                     : request.status === "approved"
-                      ? "Aprobadas por la PM."
+                      ? autoApproved
+                        ? "Confirmadas — nadie te valida."
+                        : "Aprobadas por la PM."
                       : "Canceladas — liberan las semanas."}
                 </p>
               </li>

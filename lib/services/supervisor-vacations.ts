@@ -85,13 +85,19 @@ function holidayRange(blocks: VacationBlockInput[]): string {
  * la colisión corre SOLO contra OTROS supervisores (de CUALQUIER célula: la
  * supercélula de supervisores es global; los miembros no bloquean al
  * supervisor ni son bloqueados por él).
+ *
+ * La PM entra por acá también (decisión con el usuario): sus vacaciones se
+ * cargan desde /pm/vacations y quedan 'approved' al instante, porque no hay
+ * nadie que la valide. Comparte el MISMO pool de bloqueo: los supervisores la
+ * ven en su calendario y no pueden pedir esas semanas.
  */
 export async function requestSupervisorVacation(
   userId: string,
   blocks: VacationBlockInput[],
 ): Promise<SupervisorVacationRequest> {
   const user = await getUserById(userId)
-  if (!user || user.role !== "supervisor") throw new Error("No autorizado.")
+  if (!user || (user.role !== "supervisor" && user.role !== "pm")) throw new Error("No autorizado.")
+  const autoApproved = user.role === "pm"
 
   const celula = user.celula ?? user.id
   const config = await getSupervisorVacationConfig(userId)
@@ -118,6 +124,7 @@ export async function requestSupervisorVacation(
   const request = await insertSupervisorVacationRequest({
     userId,
     celula,
+    status: autoApproved ? "approved" : "pending",
     blocks: validation.plans.map((plan) => ({
       startDate: plan.startDate,
       endDate: plan.endDate,

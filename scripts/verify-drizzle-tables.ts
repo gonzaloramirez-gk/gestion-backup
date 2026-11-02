@@ -1,6 +1,7 @@
 /**
- * Post-push check: every table in TABLE_NAMES must exist in the TEST
- * Supabase Postgres (public schema). Reports table NAMES only — never
+ * Post-push check: every table in TABLE_NAMES must exist in the target
+ * Postgres under the `tracker` schema (the only namespace this project owns).
+ * Reports table NAMES only — never
  * values or secrets. Exit 0 = all present, 1 = missing tables.
  */
 import { readFileSync } from "node:fs";
@@ -40,7 +41,7 @@ async function main(): Promise<void> {
   try {
     const rows = await client<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
-      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      WHERE table_schema = 'tracker' AND table_type = 'BASE TABLE'
       ORDER BY table_name`;
     const present = new Set(rows.map((r) => r.table_name));
     const missing = TABLE_NAMES.filter((t) => !present.has(t));

@@ -159,7 +159,10 @@ function scanFile(abs: string): Reference[] {
       const table = ref[3].toLowerCase()
       // `ON CONFLICT (...) DO UPDATE SET x = ...` — SET is the assignment
       // keyword that follows UPDATE, not a relation.
-      if (keyword === "UPDATE" && table === "set") continue
+      // `FOR UPDATE [OF ...] [NOWAIT | SKIP LOCKED]` — a row-lock clause, not
+      // an UPDATE statement: the word after it is OF/SKIP/NOWAIT, never a table.
+      const before = body.slice(0, ref.index ?? 0)
+      if (keyword === "UPDATE" && (table === "set" || /\bFOR\s*$/i.test(before))) continue
       refs.push(qualifier ? { file, line, table, qualifier } : { file, line, table })
     }
   }

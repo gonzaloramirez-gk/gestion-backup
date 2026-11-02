@@ -1,0 +1,1 @@
+ALTER TABLE "tracker"."initiative_deliveries" ALTER COLUMN "event_id" SET DATA TYPE bigint;

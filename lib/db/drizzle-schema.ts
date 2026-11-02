@@ -966,10 +966,13 @@ export const initiativeDeliveries = tracker.table(
     // (MAX(rowid) in SQLite). Inserts bump it, in-place updates do not, and a
     // delete+insert in the same tick still advances it (COUNT(*) would stay
     // quiet on equal cardinality). Deliberately NOT xmin: xmin changes on
-    // updates, which would make the version move on updates — a behavior the
+    // updates, which would make the version move on updates - a behavior the
     // original explicitly does not have.
     seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
-    eventId: integer("event_id").notNull(),
+    // BIGINT, not INTEGER: the external Supabase RPC event ids are 64-bit
+    // (`event_id` reaches ~4.5e15 in production data), so int4 overflows on
+    // the very first real row the cutover copies.
+    eventId: bigint("event_id", { mode: "number" }).notNull(),
     schemaId: text("schema_id")
       .notNull()
       .references(() => initiatives.schemaId),

@@ -463,8 +463,12 @@ const DESCRIPTORS: Desc[] = [
   },
   {
     name: "SS1 sync existing event ids",
-    libsql: "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
-    supabase: "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
+    // int8 comes back as a STRING from raw SQL on Postgres (postgres.js keeps
+    // int8 lossless) while SQLite returns a number; the typed Drizzle repos
+    // convert with `bigint(..., { mode: "number" })`, but this probe compares
+    // raw rows, so both sides are cast to text.
+    libsql: "SELECT CAST(event_id AS TEXT) AS event_id FROM initiative_deliveries WHERE schema_id = ?",
+    supabase: "SELECT event_id::text AS event_id FROM initiative_deliveries WHERE schema_id = ?",
     args: [SCHEMA],
     unordered: true,
   },

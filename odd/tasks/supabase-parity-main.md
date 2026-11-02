@@ -675,6 +675,58 @@ Decisiones de paridad que valen la pena registrar:
   Postgres respeta el locale. Para palabras con Ñ el path Postgres acepta y el libsql no (bug
   preexistente del libsql, no una regresión).
 
+## Ensayo local del cutover (sin tocar producción)
+
+Cluster **descartable** (PostgreSQL 17.5, `initdb -A trust` en `%TEMP%`, puerto 55432). Nunca se tocó
+el Supabase de producción: la instancia es local y se borra al terminar.
+
+Dos defectos del camino de cutover que aparecieron recién acá (nada de esto lo ve la suite, que corre
+en libsql):
+
+1. **`drizzle-kit migrate` abortaba en una base limpia.** El config pone
+   `migrations.schema: "tracker"`, así que drizzle-kit crea ese schema (y el ledger) **antes** de
+   aplicar, y el `CREATE SCHEMA "tracker"` de `0000` fallaba con `42P06`. Pasa a
+   `CREATE SCHEMA IF NOT EXISTS`, que además mantiene el archivo aplicable con `psql -f`.
+2. **El cliente no podía hablar con un Postgres sin TLS.** `ssl: "require"` fijo devolvía
+   `ECONNRESET` (el server registra "paquete de inicio de largo incorrecto"). Se agregó
+   `SUPABASE_DB_SSL` (`require` | `prefer` | `disable`, **default `require`**) validado como
+   `DB_DRIVER`: un typo tira excepción, no baja el transporte en silencio.
+
+Orden del runbook confirmado en el ensayo: DDL (`drizzle-kit migrate`) → slices 01 a 04 (RLS/PostgREST/
+GRANTs) → copia de datos → **slice 05 al final** (siembra los datos que el DDL no lleva y debe pisar lo
+copiado, no al revés).
+
+### Hallazgos del ensayo (todos corregidos)
+
+| Síntoma | Causa | Fix |
+|---|---|---|
+| `drizzle-kit migrate` aborta en base limpia | el ledger (`migrations.schema: "tracker"`) crea el schema antes; `CREATE SCHEMA` de 0000 → 42P06 | `IF NOT EXISTS` |
+| `ECONNRESET` al conectar | `ssl: "require"` fijo, sin TLS local | `SUPABASE_DB_SSL` (`require`/`prefer`/`disable`) |
+| 5 checks de `verify-drizzle-repos` en rojo | el driver heredaba el TZ del **servidor** y devolvía `...-03` en vez de ISO UTC | `timezone: "UTC"` en el startup packet |
+| copia de `initiative_deliveries` fallaba | `event_id` llega a **4.5e15**; era `integer` (int4) | `bigint` (int8) + migración 0005 |
+| copia de `sum_valid_duration` / `bache_seconds` fallaba | SQLite guarda REAL en columnas INTEGER; Postgres las rechaza | `int0()` (redondeo explícito en la copia) |
+| `captcha_bot_templates` quedaba en 11 en vez de 9 | el seed de slice-05 usa ids fijos y el instance real trae ids de la UI | seed solo si la tabla está **vacía** |
+| el script de datos decía "Failed query" sin motivo | el driver pone el motivo en `cause` | se imprime `cause` |
+| reanudar tras una corrida abortada daba falso FAIL | la paridad asumía tabla vacía | acepta `after === sqlite` |
+| `verify-drizzle-tables` reportaba 0 tablas | consultaba `public` (script previo a la decisión de namespace) | consulta `tracker` |
+| `verify-query-switch-parity` SS1 | int8 vuelve como string en SQL crudo | probe castea a texto |
+
+### Resultado verificado en local (PostgreSQL 17.5, datos reales de `data/tracker.db`)
+
+| Medición | Resultado |
+|---|---|
+| `drizzle-kit migrate` + slices 01-05 | **OK** (97 tablas, 5 migraciones en el ledger) |
+| `migrate-data-to-supabase.ts` | **90 tablas, 0 fallas** — 649.560 deliveries, 3.859 stats, 11 tablas nuevas incluidas |
+| `verify-drizzle-repos` | **251/251 PASS** |
+| `verify-query-switch-parity` | **37/37 PASS** |
+| `verify-drizzle-tables` | **PASS** (97 tablas) |
+| `verify-cutover-smoke` | **13/13 PASS** |
+| `verify-drizzle-write-cas` | **14/14 PASS** |
+| `verify-driver-switch` | **PASS** |
+| tripwires (`parity` / `sql-namespace` / `db-driver`) | **verdes** |
+
+
+
 
 ## Log
 

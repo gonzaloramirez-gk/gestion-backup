@@ -58,6 +58,17 @@ const str = (v: unknown): string | null => (v === null || v === undefined ? null
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const num0 = (v: unknown, fallback = 0): number =>
   v === null || v === undefined ? fallback : Number(v);
+/**
+ * Integer target fed by a SQLite column declared INTEGER.
+ *
+ * SQLite is dynamically typed: an INTEGER column happily stores a REAL (the
+ * real data has `bache_seconds = 20756.212...` and `sum_valid_duration =
+ * 29822.49...`), but Postgres enforces the declared type and rejects the row.
+ * The declared contract is integer, so the copy ROUNDS to the nearest unit
+ * instead of failing the cutover or widening the column.
+ */
+const int0 = (v: unknown, fallback = 0): number =>
+  v === null || v === undefined ? fallback : Math.round(Number(v));
 
 type TableSpec = {
   /** sqlite table name (= Supabase table name). */
@@ -340,11 +351,11 @@ async function main(): Promise<void> {
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
       doneCount: num0(r.done_count), retryCount: num0(r.retry_count), sumDuration: num0(r.sum_duration),
       rpcFullName: str(r.rpc_full_name), lastSubmittedAt: str(r.last_submitted_at),
-      firstStartAt: str(r.first_start_at), sumValidDuration: num0(r.sum_valid_duration),
+      firstStartAt: str(r.first_start_at), sumValidDuration: int0(r.sum_valid_duration),
     }) },
     { name: "initiative_delivery_hourly", table: T("initiative_delivery_hourly"), target: C("initiative_delivery_hourly", "artDate", "schemaId", "rpcUsername", "hour"), map: (r) => ({
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
-      hour: num0(r.hour), seconds: num0(r.seconds),
+      hour: int0(r.hour), seconds: int0(r.seconds),
     }) },
     { name: "initiative_user_time_days", table: T("initiative_user_time_days"), target: C("initiative_user_time_days", "artDate", "source", "scopeId", "userKey"), map: (r) => ({
       artDate: str(r.art_date), source: str(r.source), scopeId: str(r.scope_id), userKey: str(r.user_key),
@@ -365,7 +376,7 @@ async function main(): Promise<void> {
     }) },
     { name: "initiative_daily_gap_stats", table: T("initiative_daily_gap_stats"), target: C("initiative_daily_gap_stats", "artDate", "schemaId", "rpcUsername"), map: (r) => ({
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
-      bacheSeconds: num0(r.bache_seconds), bacheCount: num0(r.bache_count),
+      bacheSeconds: int0(r.bache_seconds), bacheCount: int0(r.bache_count),
       computedAt: str(r.computed_at),
     }) },
     { name: "initiative_delivery_projection", table: T("initiative_delivery_projection"), target: C("initiative_delivery_projection", "artDate", "schemaId", "rpcUsername", "chunkIndex"), map: (r) => ({
@@ -687,10 +698,13 @@ async function main(): Promise<void> {
       }
       const after = dryRun ? before : await pgCount(db, spec.table);
       // Clean first run: after == before + sqlite. Idempotent re-run:
-      // after == before (>= sqlite when the data is already there).
+      // after == before (>= sqlite when the data is already there). A run that
+      // resumes after an aborted attempt lands on after == sqlite exactly.
       const ok = dryRun
         ? true
-        : after === before + sqliteCount || (after === before && before >= sqliteCount);
+        : after === before + sqliteCount ||
+          (after === before && before >= sqliteCount) ||
+          after === sqliteCount;
       parity.push({ table: spec.name, sqlite: sqliteCount, before, after, ok });
       console.log(
         `${ok ? "PASS" : "FAIL"} — ${spec.name}: sqlite=${sqliteCount} pg_before=${before} pg_after=${after}`,
@@ -698,7 +712,16 @@ async function main(): Promise<void> {
       if (!ok) failed += 1;
     } catch (error) {
       failed += 1;
-      console.log(`FAIL — ${spec.name}: ${error instanceof Error ? error.message : error}`);
+      // The driver error message is only "Failed query: <sql>"; the real reason
+      // (type overflow, missing column, constraint) is on `cause`. Print it so a
+      // failed cutover is diagnosable without re-running under a debugger.
+      const cause = (error as { cause?: unknown }).cause;
+      const causeText =
+        cause instanceof Error ? cause.message : cause === undefined ? "" : String(cause);
+      console.log(
+        `FAIL - ${spec.name}: ${error instanceof Error ? error.message : error}` +
+          (causeText ? ` | cause: ${causeText.slice(0, 500)}` : ""),
+      );
     }
   }
 

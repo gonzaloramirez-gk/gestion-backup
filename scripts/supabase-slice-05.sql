@@ -128,6 +128,13 @@ ON CONFLICT (key) DO UPDATE
 --
 -- ON CONFLICT target: (id), the PRIMARY KEY declared at
 -- lib/db/drizzle-schema.ts:1841.
+-- Seed ONLY into an EMPTY table. A data-copied instance already carries these
+-- rows (plus the ones the live UI created with random ids), and re-seeding
+-- would add duplicates with different ids - the bot then selects a template the
+-- old instance never had. Fresh DDL-only instances still get the seed.
+DO $seed_tpl$
+BEGIN
+IF NOT EXISTS (SELECT 1 FROM tracker.captcha_bot_templates) THEN
 INSERT INTO tracker.captcha_bot_templates
     (id, kind, body, created_by, created_at, updated_at)
 VALUES
@@ -150,6 +157,8 @@ _{total} completadas · {participantes} participantes_', NULL, '2026-01-01T00:00
   ('captcha-bot-tpl-pending-2', 'pending', '🚨 Se acumularon *{pendientes}* captchas sin tomar a las {hora} (más de {umbral}).', NULL, '2026-01-01T00:00:04.000Z', '2026-01-01T00:00:04.000Z'),
   ('captcha-bot-tpl-pending-3', 'pending', 'Ojo: la cola de captcha está en *{pendientes}* pendientes ({fecha} {hora}).', NULL, '2026-01-01T00:00:05.000Z', '2026-01-01T00:00:05.000Z')
 ON CONFLICT (id) DO NOTHING;
+END IF;
+END $seed_tpl$;
 
 -- ---------------------------------------------------------------------------
 -- 3. captcha_bot_templates: ranking split (migration 102)
@@ -207,8 +216,12 @@ UPDATE tracker.captcha_bot_templates
 
 ¡Buen ritmo! 🚀';
 
--- Step 3c: three default variations of the new closing kind. ON CONFLICT (id)
--- DO NOTHING for the same seed semantics as section 2.
+-- Step 3c: three default variations of the new closing kind. Same
+-- empty-table-only guard as section 2: ON CONFLICT (id) DO NOTHING alone does
+-- not dedupe a data-copied instance, whose ids come from the live UI.
+DO $seed_cierre$
+BEGIN
+IF NOT EXISTS (SELECT 1 FROM tracker.captcha_bot_templates) THEN
 INSERT INTO tracker.captcha_bot_templates
     (id, kind, body, created_by, created_at, updated_at)
 VALUES
@@ -228,6 +241,8 @@ _{total} completadas en total · {participantes} participantes_', NULL, '2026-01
 
 ¡Gracias por el esfuerzo! 👏', NULL, '2026-01-01T00:00:12.000Z', '2026-01-01T00:00:12.000Z')
 ON CONFLICT (id) DO NOTHING;
+END IF;
+END $seed_cierre$;
 
 -- ---------------------------------------------------------------------------
 -- 4. Backfill markers reset by 103/104/105/106: EXPLICIT DECISION — NO ROWS

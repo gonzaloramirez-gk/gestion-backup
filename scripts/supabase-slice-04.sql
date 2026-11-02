@@ -131,32 +131,47 @@ CREATE INDEX IF NOT EXISTS idx_task_groups_name_lower ON tracker.task_groups (lo
 CREATE INDEX IF NOT EXISTS idx_task_bank_title_lower ON tracker.task_bank (lower(title));
 
 -- ---------------------------------------------------------------------------
--- 2. RLS deny-by-default on all 60 tables
+-- 2. RLS deny-by-default on every tracker table
 -- ---------------------------------------------------------------------------
 -- No policies are created: with RLS enabled and zero policies, every role
 -- except the owner / BYPASSRLS roles is denied by default.
+--
+-- 107-118 added tables AFTER this section was written; they are listed too so a
+-- later `pgrst.db_schemas` change can never expose a tracker table without RLS.
 
+ALTER TABLE tracker.attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.attendance ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.attendance_justifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.boards ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.check_ins ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.daily_guardia_fun_facts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.daily_guardia_posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.daily_words ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.feedback ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.gap_justifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.hints ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.holiday_removals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.holidays ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.holidays_cache_meta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.initiative_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.initiatives ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.league_meta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.login_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.manual_load_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.manual_task_loads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.notification_prefs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.people ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.peopleforce_leave_cancellations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.peopleforce_leaves ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.peopleforce_sync_meta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.peopleforce_unmatched ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.person_meetings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.players ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.plays ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tracker.reprimands ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.rpc_person_links ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.schema_migrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tracker.seed_runs ENABLE ROW LEVEL SECURITY;

@@ -570,6 +570,60 @@ async function main(): Promise<void> {
       id: str(r.id), userId: str(r.user_id), idempotencyKey: str(r.idempotency_key),
       recordId: str(r.record_id), createdAt: str(r.created_at),
     }) },
+    // 109-118: attendance justifications, reprimands, manual task loads and
+    // the wordle calendar. All of them carry real user data, so they travel.
+    { name: "attendance_justifications", table: T("attendance_justifications"), target: C("attendance_justifications", "id"), map: (r) => ({
+      id: str(r.id), userId: str(r.user_id), memberId: str(r.member_id), date: str(r.date),
+      kind: str(r.kind) ?? "absence", justificationType: str(r.justification_type), motive: str(r.motive),
+      authorUserId: str(r.author_user_id), status: str(r.status) ?? "active",
+      createdAt: str(r.created_at), voidedAt: str(r.voided_at),
+    }) },
+    { name: "reprimands", table: T("reprimands"), target: C("reprimands", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), date: str(r.date), note: str(r.note),
+      createdBy: str(r.created_by), createdAt: str(r.created_at),
+      updatedAt: str(r.updated_at), deletedAt: str(r.deleted_at), deletedBy: str(r.deleted_by),
+    }) },
+    { name: "manual_load_profiles", table: T("manual_load_profiles"), target: C("manual_load_profiles", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), teamOwner: str(r.team_owner), bu: str(r.bu),
+      track: str(r.track), activity: str(r.activity), enabled: num0(r.enabled, 1),
+      createdAt: str(r.created_at),
+    }) },
+    { name: "manual_task_loads", table: T("manual_task_loads"), target: C("manual_task_loads", "id"), map: (r) => ({
+      id: str(r.id), personId: str(r.person_id), clientEventId: str(r.client_event_id),
+      workDate: str(r.work_date), teamOwner: str(r.team_owner), bu: str(r.bu), track: str(r.track),
+      activity: str(r.activity), quantity: num0(r.quantity),
+      found: num(r.found), notFound: num(r.not_found), hardMatch: num(r.hard_match),
+      softMatch: num(r.soft_match), noMatch: num(r.no_match),
+      createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+      syncStatus: str(r.sync_status) ?? "pending", syncStartedAt: str(r.sync_started_at),
+      syncAttempts: num0(r.sync_attempts), sheetRow: num(r.sheet_row), lastError: str(r.last_error),
+      syncedAt: str(r.synced_at),
+    }) },
+    { name: "daily_words", table: T("daily_words"), target: C("daily_words", "playDate"), map: (r) => ({
+      playDate: str(r.play_date), word: str(r.word), hint: str(r.hint),
+    }) },
+    { name: "attempts", table: T("attempts"), target: C("attempts", "email", "playDate"), map: (r) => ({
+      email: str(r.email), playDate: str(r.play_date), guessesJson: str(r.guesses_json),
+      attemptsUsed: num(r.attempts_used), won: num(r.won), score: num(r.score),
+      hintUsed: num0(r.hint_used), createdAt: str(r.created_at),
+    }) },
+    { name: "hints", table: T("hints"), target: C("hints", "email", "playDate"), map: (r) => ({
+      email: str(r.email), playDate: str(r.play_date), createdAt: str(r.created_at),
+    }) },
+    { name: "plays", table: T("plays"), target: C("plays", "email", "playDate"), map: (r) => ({
+      email: str(r.email), playDate: str(r.play_date), guessesJson: str(r.guesses_json),
+      updatedAt: str(r.updated_at),
+    }) },
+    { name: "players", table: T("players"), target: C("players", "email"), map: (r) => ({
+      email: str(r.email), createdAt: str(r.created_at),
+    }) },
+    { name: "league_meta", table: T("league_meta"), target: C("league_meta", "key"), map: (r) => ({
+      key: str(r.key), value: str(r.value),
+    }) },
+    { name: "peopleforce_leave_cancellations", table: T("peopleforce_leave_cancellations"), target: C("peopleforce_leave_cancellations", "pfId"), map: (r) => ({
+      pfId: str(r.pf_id), cancelledBy: str(r.cancelled_by), cancelledAt: str(r.cancelled_at),
+      reason: str(r.reason),
+    }) },
     { name: "schema_migrations", table: T("schema_migrations"), target: C("schema_migrations", "version"), map: (r) => ({
       version: str(r.version), appliedAt: str(r.applied_at),
     }) },
@@ -578,8 +632,7 @@ async function main(): Promise<void> {
     }) },
   ];
 
-  // Tables of drizzle-schema.ts deliberately NOT copied (schema has 84 tables,
-  // this list covers the other 82):
+  // Tables of drizzle-schema.ts deliberately NOT copied:
   //   - task_recompute_queue (092): an EPHEMERAL dirty (task, date) work queue
   //     the sheets push enqueues and a worker drains. Its rows are a "please
   //     recompute" signal tied to the OLD instance's pending work, not data:
@@ -590,6 +643,10 @@ async function main(): Promise<void> {
   //     only by the libsql backfills in lib/db/connection.ts; getDrizzleDb()
   //     builds the Postgres client/ORM without any backfill, so on Supabase the
   //     markers are inert. The aggregate rows they guard ARE copied above.
+  //   - events (112): the wordle audit table. Nothing writes it on either
+  //     engine (no INSERT exists in lib/wordle), and its PK is a GENERATED
+  //     ALWAYS identity, so it cannot round-trip an explicit id without
+  //     OVERRIDING SYSTEM VALUE. An empty table has nothing to copy.
 
   const selected = specs.filter(
     (s) => (only.size === 0 || only.has(s.name)) && !skip.has(s.name),

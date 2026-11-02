@@ -15,7 +15,7 @@ export async function GET() {
       import("@/lib/wordle/identity"),
       import("@/lib/wordle/db"),
       import("@/lib/wordle/league"),
-      import("@/lib/wordle/store"),
+      import("@/lib/db/repos/wordle-switch"),
     ])
     const email = await getLeagueEmail()
     if (!email) return NextResponse.json({ error: "unauthorized" }, { status: 401 })

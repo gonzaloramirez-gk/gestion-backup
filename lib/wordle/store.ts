@@ -501,3 +501,34 @@ function streakOf(dates: string[] | undefined): number {
   if (!dates) return 0
   return computeStreak(new Set(dates))
 }
+
+// --- Ranking diario (endpoint público) ---
+
+export interface DailyLeaderboardRow {
+  email: string
+  attempts_used: number
+  won: number
+  score: number
+}
+
+/**
+ * Final attempts of ONE match day, in podium order: wins first, then fewer
+ * attempts, then higher score. The ranking endpoint used to inline this SQL;
+ * it lives here so the Postgres path has a counterpart and the route never
+ * touches a driver handle directly.
+ */
+export async function listDailyLeaderboard(
+  client: Client,
+  playDate: string,
+): Promise<DailyLeaderboardRow[]> {
+  const rs = await client.execute({
+    sql: "SELECT email, attempts_used, won, score FROM attempts WHERE play_date = ? ORDER BY won DESC, attempts_used ASC, score DESC",
+    args: [playDate],
+  })
+  return rs.rows.map((r) => ({
+    email: String(r.email),
+    attempts_used: Number(r.attempts_used),
+    won: Number(r.won),
+    score: Number(r.score),
+  }))
+}

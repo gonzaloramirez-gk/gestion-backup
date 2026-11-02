@@ -1,7 +1,7 @@
 import { isGonza } from "@/lib/wordle/admin-guard"
 import { getWordleDb } from "@/lib/wordle/db"
 import { saveDailyWordAction, saveLeagueSettingsAction, resetTodayAction } from "@/lib/wordle/admin-actions"
-import { defaultGuessesFor, getDailyWordByDate, getLeagueSettings, getTotals, listUpcomingDailyWords, readDailyEntries } from "@/lib/wordle/store"
+import { defaultGuessesFor, getDailyWordByDate, getLeagueSettings, getTotals, listUpcomingDailyWords, readDailyEntries } from "@/lib/db/repos/wordle-switch"
 import { getPlayDate } from "@/lib/wordle/league"
 import { formatPlayerName } from "@/lib/wordle/format"
 import { hiddenRankingEmails } from "@/lib/wordle/ranking"

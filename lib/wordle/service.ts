@@ -23,7 +23,7 @@ import {
   isDatedWord,
   recordAttempt,
   savePlay,
-} from "./store"
+} from "@/lib/db/repos/wordle-switch"
 
 export type GuessReject = "no_game" | "already_played" | "bad_format" | "invalid_word"
 
@@ -65,7 +65,7 @@ export interface DayState {
  * settings (reglas personalizadas del admin).
  */
 async function effectiveRules(
-  client: Client,
+  client: Client | null,
   entry: { word: string } | null,
 ): Promise<{ wordLength: number; guessesAllowed: number }> {
   const settings = await getLeagueSettings(client)
@@ -87,7 +87,7 @@ function guessesForLength(guesses: readonly string[], wordLength: number): strin
 }
 
 /** Estado del día para el jugador (sin exponer la solución si sigue en juego). */
-export async function getDayState(client: Client, email: string, now: Date = new Date()): Promise<DayState> {
+export async function getDayState(client: Client | null, email: string, now: Date = new Date()): Promise<DayState> {
   const playDate = getPlayDate(now)
   const entry = await getDailyWordByDate(client, playDate)
   const rules = await effectiveRules(client, entry)
@@ -120,7 +120,7 @@ export async function getDayState(client: Client, email: string, now: Date = new
 
 /** Procesa un intento del jugador. Server-side evalúa contra la solución. */
 export async function submitGuess(
-  client: Client,
+  client: Client | null,
   email: string,
   rawGuess: string,
   now: Date = new Date(),
@@ -178,12 +178,12 @@ export async function submitGuess(
 }
 
 /** Ranking global con racha calculada (usa el store, ya con computeStreak). */
-export async function getRanking(client: Client): Promise<ReturnType<typeof getTotals> extends Promise<infer R> ? R : never> {
+export async function getRanking(client: Client | null): Promise<ReturnType<typeof getTotals> extends Promise<infer R> ? R : never> {
   return getTotals(client)
 }
 
 /** Marca la pista del día (idempotente). Devuelve la pista de la palabra. */
-export async function useHint(client: Client, email: string, now: Date = new Date()): Promise<{ used: boolean; hint: string | null }> {
+export async function useHint(client: Client | null, email: string, now: Date = new Date()): Promise<{ used: boolean; hint: string | null }> {
   const playDate = getPlayDate(now)
   const entry = await getDailyWordByDate(client, playDate)
   if (!entry) return { used: false, hint: null }
@@ -195,8 +195,8 @@ export async function useHint(client: Client, email: string, now: Date = new Dat
   return { used: true, hint }
 }
 
-async function saveHintOnce(client: Client, email: string, playDate: string): Promise<void> {
+async function saveHintOnce(client: Client | null, email: string, playDate: string): Promise<void> {
   // claimHint ya es INSERT OR IGNORE; lo reutilizamos.
-  const { claimHint } = await import("./store")
+  const { claimHint } = await import("@/lib/db/repos/wordle-switch")
   await claimHint(client, email, playDate)
 }

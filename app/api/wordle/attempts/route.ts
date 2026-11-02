@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   try {
     const [{ getWordleDb }, { getAttempt }, { resolveWordleAccess }] = await Promise.all([
       import("@/lib/wordle/db"),
-      import("@/lib/wordle/store"),
+      import("@/lib/db/repos/wordle-switch"),
       import("@/lib/wordle/identity"),
     ])
     const access = await resolveWordleAccess()

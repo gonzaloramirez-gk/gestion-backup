@@ -51,7 +51,7 @@ export type SplitRanking<T extends RankingRowLike> = {
  * Turso a lecturas puramente de env.
  */
 export async function staffLeagueEmails(): Promise<Set<string>> {
-  const { query } = await import("@/lib/db/query")
+  const { query } = await import("@/lib/db/query-switch")
   const rows = await query<{ role: string; slack_email: string | null; username: string | null }>(
     `SELECT role, slack_email, username FROM users WHERE role IN ('supervisor', 'pm')`,
   )

@@ -15,10 +15,10 @@ export const dynamic = "force-dynamic"
  */
 export async function GET() {
   try {
-    const [{ getWordleDb }, { getPlayDate }, { getTotals }, { resolveWordleAccess }, { hiddenRankingEmails, filterHiddenFromRanking, splitRankingByStaff, staffLeagueEmails }] = await Promise.all([
+    const [{ getWordleDb }, { getPlayDate }, { getTotals, listDailyLeaderboard }, { resolveWordleAccess }, { hiddenRankingEmails, filterHiddenFromRanking, splitRankingByStaff, staffLeagueEmails }] = await Promise.all([
       import("@/lib/wordle/db"),
       import("@/lib/wordle/league"),
-      import("@/lib/wordle/store"),
+      import("@/lib/db/repos/wordle-switch"),
       import("@/lib/wordle/identity"),
       import("@/lib/wordle/ranking"),
     ])
@@ -33,10 +33,8 @@ export async function GET() {
     const { users, supervisors } = splitRankingByStaff(visible, staffEmails)
     const isStaff = access.viewer.kind === "supervisor"
 
-    const rs = await db.execute({ sql: "SELECT email, attempts_used, won, score FROM attempts WHERE play_date = ? ORDER BY won DESC, attempts_used ASC, score DESC", args: [playDate] })
-    const daily = (rs.rows as unknown as Array<{ email: string; attempts_used: number; won: number; score: number }>)
-      .map((r) => ({ email: String(r.email), attempts_used: Number(r.attempts_used), won: Number(r.won), score: Number(r.score) }))
-      .filter((r) => !hidden.has(r.email.trim().toLowerCase()))
+    const rs = await listDailyLeaderboard(db, playDate)
+    const daily = rs.filter((r) => !hidden.has(r.email.trim().toLowerCase()))
 
     return NextResponse.json({
       playDate,

@@ -14,7 +14,7 @@ import {
   reseedUpcomingDailyWords,
   setLeagueSettings,
   upsertDailyWord,
-} from "@/lib/wordle/store"
+} from "@/lib/db/repos/wordle-switch"
 
 /** Guarda/actualiza la palabra de una fecha. Solo gonza (assertGonza lanza si no). */
 export async function saveDailyWordAction(formData: FormData): Promise<void> {

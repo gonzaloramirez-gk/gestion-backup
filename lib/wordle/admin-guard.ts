@@ -1,5 +1,5 @@
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserByUsername } from "@/lib/db/repos/users"
+import { getUserByUsername } from "@/lib/db/repos/users-switch"
 
 /**
  * Guard del dashboard /juridico: SOLO el super gonza. No alcanza con ser

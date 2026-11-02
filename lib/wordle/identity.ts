@@ -1,6 +1,6 @@
 import { getCurrentUserId, getPersonSession } from "@/lib/auth"
-import { getPersonById } from "@/lib/db/repos/people"
-import { getUserById } from "@/lib/db/repos/users"
+import { getPersonById } from "@/lib/db/repos/people-switch"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import {
   canPlayWordle,
   isStaffRole,

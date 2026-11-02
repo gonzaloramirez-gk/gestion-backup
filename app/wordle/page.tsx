@@ -2,7 +2,7 @@ import { redirect } from "next/navigation"
 
 import WordleApp from "@/components/wordle-real/WordleApp"
 import { getCurrentUserId } from "@/lib/auth"
-import { getUserById } from "@/lib/db/repos/users"
+import { getUserById } from "@/lib/db/repos/users-switch"
 import { isStaffRole } from "@/lib/wordle/access"
 import { getWordleDb } from "@/lib/wordle/db"
 import { resolveWordleAccess } from "@/lib/wordle/identity"

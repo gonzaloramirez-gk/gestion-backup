@@ -2016,7 +2016,7 @@ export const initiativeUserTimeDays = tracker.table(
 // The game shares the tracker DB with its own tables. Types mirror the SQLite
 // DDL: play_date is a YYYY-MM-DD day, the JSON payloads stay TEXT (they are
 // opaque blobs read whole, never queried by key).
-export const wordleAttempts = tracker.table(
+export const attempts = tracker.table(
   "attempts",
   {
     email: text("email"),
@@ -2031,13 +2031,13 @@ export const wordleAttempts = tracker.table(
   (t) => [primaryKey({ columns: [t.email, t.playDate] })],
 );
 
-export const wordleDailyWords = tracker.table("daily_words", {
+export const dailyWords = tracker.table("daily_words", {
   playDate: date("play_date", { mode: "string" }).primaryKey(),
   word: text("word").notNull(),
   hint: text("hint"),
 });
 
-export const wordleHints = tracker.table(
+export const hints = tracker.table(
   "hints",
   {
     email: text("email"),
@@ -2047,7 +2047,7 @@ export const wordleHints = tracker.table(
   (t) => [primaryKey({ columns: [t.email, t.playDate] })],
 );
 
-export const wordlePlays = tracker.table(
+export const plays = tracker.table(
   "plays",
   {
     email: text("email"),
@@ -2058,7 +2058,7 @@ export const wordlePlays = tracker.table(
   (t) => [primaryKey({ columns: [t.email, t.playDate] })],
 );
 
-export const wordleEvents = tracker.table("events", {
+export const events = tracker.table("events", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   email: text("email"),
   playDate: date("play_date", { mode: "string" }),
@@ -2067,12 +2067,12 @@ export const wordleEvents = tracker.table("events", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
 });
 
-export const wordlePlayers = tracker.table("players", {
+export const players = tracker.table("players", {
   email: text("email").primaryKey(),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
 });
 
-export const wordleLeagueMeta = tracker.table("league_meta", {
+export const leagueMeta = tracker.table("league_meta", {
   key: text("key").primaryKey(),
   value: text("value"),
 });

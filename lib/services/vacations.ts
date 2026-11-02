@@ -40,8 +40,6 @@ import { getHolidaysSet } from "@/lib/services/holidays"
 import {
   blocksNoticeIssue,
   blockConflictEnd,
-  VACATION_REQUEST_DEADLINE_MESSAGE,
-  vacationRequestsOpen,
   validateVacationRequest,
   type VacationBlockInput,
 } from "@/lib/domain/vacations"
@@ -122,21 +120,14 @@ export function memberVacationsEnabled(): boolean {
  * la persona; el rules engine aplica la corrección por feriado (VR-2) y el
  * repo persiste los planes corregidos (consecutivos o salteados).
  *
- * `opts.today` (ISO ART) es inyectable para tests: la puerta del plazo corre
- * con esa fecha; el default es hoy en ART (todayISO), la misma fuente que el
- * resto del dominio.
+ * Sin plazo de calendario: el autoservicio sigue abierto todo el año para que
+ * cada persona corrija sus fechas. La única puerta es la de producción
+ * (`memberVacationsEnabled`).
  */
 export async function requestVacation(
   personId: string,
   input: { memberId: string; blocks: VacationBlockInput[] },
-  opts?: { today?: string },
 ): Promise<VacationRequest> {
-  // Plazo de pedido (31/10/2026 inclusive, ART) — la puerta MÁS dura: corre
-  // ANTES que el gate de producción y que cualquier acceso a la DB (defensa
-  // server-side aunque la UI esté desactualizada).
-  if (!vacationRequestsOpen(opts?.today)) {
-    throw new Error(VACATION_REQUEST_DEADLINE_MESSAGE)
-  }
   if (!memberVacationsEnabled()) {
     throw new Error("El pedido de vacaciones está deshabilitado por ahora. Avisale a tu supervisor.")
   }

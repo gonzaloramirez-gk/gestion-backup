@@ -16,7 +16,6 @@ import {
   memberVacationsEnabled,
 } from "@/lib/services/vacations";
 import { todayISO } from "@/lib/domain/date";
-import { vacationRequestsOpen } from "@/lib/domain/vacations";
 
 export const metadata: Metadata = {
   title: "Vacaciones",
@@ -48,10 +47,6 @@ export default async function VacacionesPage() {
     (holiday) => holiday.date,
   );
   const today = todayISO();
-  // Plazo del autoservicio (31/10/2026 inclusive, ART) — tercera vía además
-  // del gate de producción: aunque VACACIONES_HABILITADAS esté on, pasado el
-  // deadline el miembro ya no puede pedir.
-  const deadlinePassed = !vacationRequestsOpen(today);
 
   // Cartel fijo del boletín oficial: las fechas del año están sujetas a
   // cambios hasta que se publique. Visible en TODOS los estados. Amber suave
@@ -195,7 +190,7 @@ export default async function VacacionesPage() {
               <div className="my-4 h-px bg-foreground/5" aria-hidden />
 
               <div>
-                {memberVacationsEnabled() && !deadlinePassed ? (
+                {memberVacationsEnabled() ? (
                   <VacationPlanner
                     memberId={member.id}
                     memberName={member.displayName ?? member.name}
@@ -207,16 +202,6 @@ export default async function VacacionesPage() {
                     usedBlocks={usedBlocks}
                     today={today}
                   />
-                ) : deadlinePassed ? (
-                  <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
-                    <p className="text-sm font-medium text-foreground">
-                      El plazo para pedir vacaciones venció el 31 de octubre de
-                      2026
-                    </p>
-                    <p className="text-sm text-muted-foreground">
-                      Si necesitás vacaciones, avisale a tu supervisor.
-                    </p>
-                  </div>
                 ) : (
                   <div className="space-y-3 rounded-xl bg-muted/40 p-4 ring-1 ring-foreground/5">
                     <p className="text-sm font-medium text-foreground">

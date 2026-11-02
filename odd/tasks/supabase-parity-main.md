@@ -603,3 +603,81 @@ el árbol compila y no se abrió ningún cruce en un dominio que ya tuviera faca
 - Repos Drizzle + facades de `manual-loads`, `attendance-justifications` y `reprimands`; decidir qué pasa
   con `wordle`, que hoy abre su propia base por `lib/db/connection`.
 - Enrutar los 29 cruces y ampliar `scripts/migrate-data-to-supabase.ts` con las tablas nuevas.
+
+---
+
+# Ronda 2 — ejecución (ORM + producción)
+
+## Specs
+
+- **S1** `tests/drizzle-schema-parity.test.ts` verde: toda tabla/columna que existe en SQLite existe
+  en `lib/db/drizzle-schema.ts` con la misma nulabilidad, y `TABLE_NAMES` coincide con lo declarado.
+- **S2** `tests/sql-namespace-boundaries.test.ts` verde: ninguna tabla usada por SQL crudo queda fuera
+  del schema Postgres.
+- **S3** `tests/db-driver-boundaries.test.ts` verde: **0 cruces nuevos** y **0 facades sin cablear**;
+  las 16 excepciones justificadas (`shared-symbol`/`libsql-infra`) siguen siendo las mismas.
+- **S4** Con `DB_DRIVER` sin setear o `libsql` el comportamiento es idéntico: los facades delegan en el
+  repo original y los repos `*-drizzle` no los importa ningún camino vivo salvo el switch.
+- **S5** Toda función que un consumidor importe de un dominio migrado existe en su `*-switch` con rama
+  `useSupabase()` y contraparte Drizzle real (nada de fallbacks silenciosos a libsql).
+- **S6** `npx tsc --noEmit` 0 errores; `npm run build` exit 0 con driver default y con
+  `DB_DRIVER=supabase`; suite sin rojos nuevos respecto de `main`.
+- **S7** `scripts/migrate-data-to-supabase.ts` cubre las tablas nuevas (specs de columnas reales).
+- **S8** Buenas prácticas Postgres: índices que cubren los read paths reales, índices parciales para las
+  colas de backfill y para la baja lógica, y ninguna consulta nueva que dependa de scans completos.
+
+## Tasks
+
+- [x] **T1** Portar 109–118 a `lib/db/drizzle-schema.ts` (+ `TABLE_NAMES`) y regenerar `drizzle/`
+      con `drizzle-kit generate`; `drizzle-schema-parity` y `sql-namespace-boundaries` verdes.
+- [x] **T2** `attendance-justifications`: repo Drizzle + facade; rutear `lib/services/attendance.ts` y
+      `lib/services/pm-dashboard.ts`.
+- [x] **T3** `reprimands`: repo Drizzle + facade; rutear `lib/services/reprimands.ts`.
+- [x] **T4** `manual-loads`: repo Drizzle (perfiles + cargas + outbox con claim atómico) + facade;
+      rutear las 5 superficies.
+- [x] **T5** `wordle`: portar store/league/ranking a Drizzle + facade; `lib/wordle/db.ts` deja de
+      importar el engine libsql directo.
+- [x] **T6** Rutear los cruces restantes (analytics scope, pm-dashboard-core, captcha-celula,
+      captcha-public, bache-accumulated, exclusive-times).
+- [x] **T7** Specs de datos para las tablas nuevas + revisión de índices/RLS con las reglas de
+      Supabase Postgres.
+- [x] **T8** Verificación completa (tripwires, tsc, build ambos drivers, suite) y cierre del documento.
+
+## Evidencia (ronda 2)
+
+| Medición | Resultado |
+|---|---|
+| `drizzle-schema-parity` | **11/11** (9 tablas + 6 columnas nuevas; `TABLE_NAMES` en sync) |
+| `sql-namespace-boundaries` | **5/5** |
+| `db-driver-boundaries` | **7/7** — 16 excepciones justificadas, **0 cruces nuevos**, **0 facades sin cablear** |
+| `npx tsc --noEmit` | **0 errores** |
+| `npm run build` (driver default y `DB_DRIVER=supabase`) | **exit 0** en los dos |
+| `npx eslint` sobre los archivos tocados | **0 errores** |
+| `tests/wordle-*.test.ts` | **163/163** |
+| Suite completa | rojos solo los 3 ya atribuidos: `ingest-jobs` (12/12 aislado), `slack-notifications` y `task-sheets-repair-convergence` (tests idénticos a `main`) |
+| `drizzle-kit generate` (2ª corrida) | `No schema changes, nothing to migrate` → **drift 0** |
+
+Decisiones de paridad que valen la pena registrar:
+
+- **`attendance_justifications`**: el create (anular previa + insertar) va en **una transacción** con
+  advisory lock por (member, día, kind). libsql dependía del escritor serializado de SQLite; Postgres no.
+- **`manual_task_loads`**: el claim del outbox usa `FOR UPDATE SKIP LOCKED` dentro de la transacción
+  (candidato + UPDATE de propiedad), en vez del SELECT + UPDATE condicional del libsql.
+- **`reprimands`**: índice **parcial** `WHERE deleted_at IS NULL` para la lista activa (118).
+- **`initiative_user_time_days`**: índices parciales de las colas de backfill de 114/116
+  (`WHERE net_seconds IS NULL` / `net_effective_seconds IS NULL`), y el repo de sheet ahora **persiste**
+  `net_seconds`/`net_intervals_json` (antes los descartaba: la columna quedaba NULL en Postgres).
+- **`wordle`**: `getWordleDb()` devuelve `null` bajo Supabase, así que el deploy Postgres **no abre
+  Turso**; el seed del calendario de palabras corre en los dos motores.
+- **Datos**: el script de migración cubre las 11 tablas nuevas. `events` queda excluida con motivo
+  escrito (nadie la escribe y su PK es identity); el slice 04 habilita RLS en las 12 tablas nuevas.
+- **Riesgo residual documentado**: `isDatedWord` compara `UPPER(word)`; SQLite solo mayusculiza ASCII,
+  Postgres respeta el locale. Para palabras con Ñ el path Postgres acepta y el libsql no (bug
+  preexistente del libsql, no una regresión).
+
+
+## Log
+
+- **L2 (2026-11-02)** Pedido del usuario: migrar todo al ORM y dejar la rama potable para producción,
+  optimizada, cubriendo aristas y con buenas prácticas de Supabase.
+

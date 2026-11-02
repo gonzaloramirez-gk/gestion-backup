@@ -232,9 +232,45 @@ async function emit(outPath: string, params: Params): Promise<void> {
   writeFileSync(outPath, JSON.stringify(stable(payload), null, 2), "utf8");
 }
 
+/** ISO-ish timestamp: `...T..:..:..[.frac](Z|±hh[:mm])`, space separator allowed. */
+const ISOISH = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/;
+
+/** Identity keys, in priority order, used to compare arrays as SETS. */
+const IDENTITY_KEYS = ["memberId", "usuarioKey", "personId", "taskId", "id", "email", "key", "date", "playDate"];
+
+/**
+ * Identity of a report row: every TOP-LEVEL scalar that is not a number
+ * (ids, dates, sources). Numbers are the payload being compared, so they stay
+ * out of the key; nested arrays are ignored (they collide, triggering the
+ * sequential fallback).
+ */
+function rowKey(item: Json): string {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return JSON.stringify(item);
+  const parts: string[] = [];
+  for (const key of Object.keys(item as Record<string, Json>).sort()) {
+    // `usuarioKey` is a DERIVED display label (first username seen for the
+    // canonical identity), not row identity: leaving it out lets the harness
+    // tell "the numbers match but the label differs" from "the numbers differ".
+    if (key === "usuarioKey") continue;
+    const value = (item as Record<string, Json>)[key];
+    if (value === null) parts.push(`${key}=`);
+    else if (typeof value === "string" || typeof value === "boolean") parts.push(`${key}=${value}`);
+  }
+  return parts.join("|");
+}
+
 function deepDiff(a: Json, b: Json, path: string, out: string[], tolerance: number): void {
   if (out.length >= 300) return;
   if (a === b) return;
+  // Timestamps: libsql passes the raw TEXT through (microseconds, `+00:00`)
+  // while Postgres parses the timestamptz and re-serializes it (milliseconds,
+  // `Z`). Same instant, different rendering - compare the INSTANT, not the
+  // string, and only report a difference beyond 1 s.
+  if (typeof a === "string" && typeof b === "string" && ISOISH.test(a) && ISOISH.test(b)) {
+    const ta = Date.parse(a);
+    const tb = Date.parse(b);
+    if (Number.isFinite(ta) && Number.isFinite(tb) && Math.abs(ta - tb) <= 1000) return;
+  }
   if (typeof a === "number" && typeof b === "number") {
     const scale = Math.max(1, Math.abs(a), Math.abs(b));
     if (Math.abs(a - b) <= tolerance * scale) return;
@@ -243,8 +279,39 @@ function deepDiff(a: Json, b: Json, path: string, out: string[], tolerance: numb
   }
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) out.push(`${path}.length: ${a.length} != ${b.length}`);
-    const n = Math.max(a.length, b.length);
-    for (let i = 0; i < n && out.length < 300; i++) deepDiff(a[i] ?? null, b[i] ?? null, `${path}[${i}]`, out, tolerance);
+    // Compare as a keyed multiset: row order can legitimately differ between
+    // engines (text collation), and a positional compare would report every
+    // row after the first reordering as different.
+    const index = (rows: Json[]) => {
+      const map = new Map<string, Json>();
+      let duplicate = false;
+      for (const row of rows) {
+        const key = rowKey(row);
+        if (map.has(key)) duplicate = true;
+        map.set(key, row);
+      }
+      return { map, duplicate };
+    };
+    const left = index(a);
+    const right = index(b);
+    if (left.duplicate || right.duplicate) {
+      // Ambiguous identity: fall back to a stable sort and compare in order.
+      const sa = [...a].sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+      const sb = [...b].sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+      for (let i = 0; i < Math.max(sa.length, sb.length) && out.length < 300; i++) {
+        deepDiff(sa[i] ?? null, sb[i] ?? null, `${path}[${i}]`, out, tolerance);
+      }
+      return;
+    }
+    for (const [key, value] of left.map) {
+      if (!right.map.has(key)) out.push(`${path}{${key}}: only in libsql`);
+      else deepDiff(value, right.map.get(key)!, `${path}{${key}}`, out, tolerance);
+      if (out.length >= 300) return;
+    }
+    for (const key of right.map.keys()) {
+      if (!left.map.has(key)) out.push(`${path}{${key}}: only in postgres`);
+      if (out.length >= 300) return;
+    }
     return;
   }
   if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
@@ -285,6 +352,9 @@ async function main(): Promise<void> {
     }
     const params = JSON.parse(readFileSync(paramsPath, "utf8")) as Params;
     await emit(emitPath, params);
+    // The driver clients keep handles open (libsql singleton / postgres pool), so
+    // the child would never exit on its own and the parent's spawnSync would hang.
+    process.exit(0);
     return;
   }
 

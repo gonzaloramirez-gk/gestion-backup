@@ -547,3 +547,59 @@ El esquema es la mitad del trabajo. Para que la instancia Supabase sea testeable
 - El override de eslint para `lib/db/repos/*-switch.ts` y el nombre `useSupabase()` quedan como deuda
   (ver Follow-ups).
 - `initiative_delivery_hourly` no tiene writer conocido en `lib/db/` (posible gap de `main`, ver Follow-ups).
+
+---
+
+# Ronda 2 — merge de `main` (113 commits desde `e4839ea`)
+
+## Qué entró
+
+`git merge main` sobre `8e3ffe4`: **294 archivos**, **23 hunks de conflicto en 14 archivos**. Igual que en
+la ronda 1, ningún conflicto fue de fondo: la rama había cambiado el especificador de import a los facades
+y `main` reescribió esas mismas zonas con features nuevas (captcha-celula, exclusive-times, times por
+iniciativa, carga manual, apercibimientos, wordle, IP intel, desactivación de licencias PF).
+
+## Cómo se resolvió
+
+- **Facades donde ya existían**: `people`, `users`, `members`, `attendance`, `task-sheets`, `initiatives`,
+  `meetings`, `peopleforce`, `timeoff`, `login-logs`, `daily-guardia`, `employee-late-warnings`,
+  `gap-justifications` y `@/lib/db/query-switch`.
+- **Cuatro funciones se portaron a Drizzle** para no abrir cruces nuevos en dominios ya migrados:
+  `updateIpIntel` (migración 108), el dominio `peopleforce_leave_cancellations` (107:
+  `getPeopleForceLeaveById`, `listCancelledPfLeaveIds`, `cancelPeopleForceLeave`,
+  `reactivatePeopleForceLeave`), `recomputeInitiativeGapStatsForDates` (cruce de schemas, con la misma
+  cobertura por usuario-día y una transacción por corrida) y `exclude/restoreEmployeeLateDayForJustification`.
+- **`drizzle/0003_abnormal_mysterio.sql`** generado con `drizzle-kit generate` (nunca escrito a mano):
+  tabla `peopleforce_leave_cancellations` + las 11 columnas `ip_*` de `login_logs`.
+- **Worker**: el shell quedó en el registro (`lib/services/sync-jobs.ts`). `main` traía tres pasos nuevos y
+  se portaron al registro en vez de re-inlinearlos: `bache-acc` (tick, 15 min), `manual-loads` (timer de
+  30 s **sin** ventana laboral) y `captcha` con backoff 429 sobre un timer de 60 s.
+- **Dominios de `main` sin port, crudos a propósito** (misma regla que T1): `manual-loads`,
+  `attendance-justifications`, `reprimands`, `captcha-celula`, `captcha-public`, `exclusive-times`,
+  `bache-accumulated` y `wordle`.
+
+## Estado medido
+
+| Medición | Resultado |
+|---|---|
+| `npx tsc --noEmit` | **0 errores** |
+| `npm test` | **2614 tests**; 7 archivos rojos |
+| `drizzle-schema-parity` | rojo: 9 tablas y varias columnas de 107–118 fuera del schema Postgres |
+| `sql-namespace-boundaries` | rojo: las mismas 9 tablas referenciadas por SQL crudo en `main` |
+| `db-driver-boundaries` | rojo: **29 cruces nuevos**, todos de dominios de `main` sin facade |
+| `bache-cross-surface-parity` | **23/23 en aislamiento** (flake bajo carga) |
+| `ingest-jobs` | **12/12 en aislamiento** (flake de proceso) |
+| `slack-notifications`, `task-sheets-repair-convergence` | rojos también con los tests **idénticos a `main`** |
+
+Los tres tripwires estructurales quedan rojos por el **gap de paridad**, no por la resolución del merge:
+el árbol compila y no se abrió ningún cruce en un dominio que ya tuviera facade.
+
+## Pendiente (ronda 2 de paridad)
+
+- Portar **107–118** a `drizzle-schema.ts` + `drizzle-kit generate`: `attendance_justifications`,
+  `manual_load_profiles`, `manual_task_loads`, `reprimands`, las 7 de wordle (`attempts`, `daily_words`,
+  `hints`, `plays`, `events`, `players`, `league_meta`), las 6 columnas de `initiative_user_time_days`
+  (114/116), las 3 de `reprimands` (118) y los índices de 115.
+- Repos Drizzle + facades de `manual-loads`, `attendance-justifications` y `reprimands`; decidir qué pasa
+  con `wordle`, que hoy abre su propia base por `lib/db/connection`.
+- Enrutar los 29 cruces y ampliar `scripts/migrate-data-to-supabase.ts` con las tablas nuevas.

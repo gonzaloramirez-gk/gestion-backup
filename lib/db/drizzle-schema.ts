@@ -581,6 +581,63 @@ export const attendance = tracker.table(
   ],
 );
 
+// attendance_justifications: absence/late justification, ONE row per
+// (member, date, kind) active. Motive/type immutable: voiding flips status and
+// re-justifying inserts a NEW row (109/110/111). No FK on member_id on purpose:
+// the SQLite DDL has none and the member may be written from another tenant.
+// `lookup` is by (member, date, kind) - NOT user_id - because the supervisor
+// panel and the PM card resolve to the same member.
+export const attendanceJustifications = tracker.table(
+  "attendance_justifications",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    memberId: text("member_id").notNull(),
+    date: date("date", { mode: "string" }).notNull(),
+    kind: text("kind").notNull().default("absence"),
+    // NULL on `late`: the late arrival only carries free text (111).
+    justificationType: text("justification_type"),
+    motive: text("motive").notNull(),
+    authorUserId: text("author_user_id").notNull(),
+    status: text("status").notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    check("attendance_justifications_kind_check", sql`kind IN ('absence', 'late')`),
+    check("attendance_justifications_status_check", sql`status IN ('active', 'voided')`),
+    index("idx_attendance_justifications_lookup").on(t.userId, t.memberId, t.date),
+    index("idx_attendance_justifications_user_date").on(t.userId, t.date, t.status),
+    index("idx_attendance_justifications_member_kind").on(t.memberId, t.date, t.kind, t.status),
+  ],
+);
+
+// reprimands: disciplinary record, PERSON-scoped (people.id) and never a
+// time_off row (117/118). Soft delete: the row is never removed; deleted_at
+// takes it out of the lists and keeps the audit trail (deleted_by/updated_at).
+export const reprimands = tracker.table(
+  "reprimands",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    date: date("date", { mode: "string" }).notNull(),
+    note: text("note").notNull(),
+    createdBy: text("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true, mode: "string" }),
+    deletedBy: text("deleted_by"),
+  },
+  (t) => [
+    index("idx_reprimands_person_date").on(t.personId, t.date),
+    // The active list filters deleted_at IS NULL: a partial index only carries
+    // the live rows, so the scan stays proportional to the active set.
+    index("idx_reprimands_person_active").on(t.personId, t.date).where(sql`deleted_at IS NULL`),
+  ],
+);
+
 // time_off: direct supervisor load (001/011) — coexists with the
 // vacation_requests approval flow, never mixed.
 // `type` is 5 values since 073_sanction_type.sql widened the SQLite CHECK with
@@ -936,6 +993,9 @@ export const initiativeDeliveries = tracker.table(
     index("idx_initiative_deliveries_user_date").on(t.rpcUsername, t.artDate),
     index("idx_initiative_deliveries_art_date").on(t.artDate, t.schemaId),
     index("idx_initiative_deliveries_submitted_at").on(t.submittedAt),
+    // 115: preloadRpcMatches groups by rpc_username and MAX(rpc_full_name);
+    // this index makes it index-only instead of a full scan.
+    index("idx_initiative_deliveries_user_name").on(t.rpcUsername, t.rpcFullName),
     // Backs MAX(seq) as an O(1) index-only max, mirroring MAX(rowid).
     index("idx_initiative_deliveries_seq").on(t.seq),
   ],
@@ -1750,6 +1810,8 @@ export const employeeLoginDays = tracker.table(
       sql`state IN ('pending', 'counted', 'excluded', 'error')`,
     ),
     index("employee_login_days_week").on(t.personId, t.weekStart, t.state),
+    // 115: four lookups go by login_log_id; without this every one scans.
+    index("employee_login_days_login").on(t.loginLogId),
   ],
 );
 
@@ -1817,6 +1879,9 @@ export const captchaTasks = tracker.table(
     index("idx_captcha_tasks_art_date").on(t.artDate),
     index("idx_captcha_tasks_completed_by").on(t.completedBy),
     index("idx_captcha_tasks_reason").on(t.completionReason),
+    // 115: the date reads order by completed_at; the art_date-only index does
+    // not cover the ORDER BY, so each range query sorted the range.
+    index("idx_captcha_tasks_date_completed").on(t.artDate, t.completedAt),
   ],
 );
 
@@ -1919,10 +1984,164 @@ export const initiativeUserTimeDays = tracker.table(
     unionSeconds: integer("union_seconds").notNull(),
     intervalsJson: text("intervals_json").notNull(),
     computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+    // 114: net of lunch + fixed breaks. NULL = not computed yet (pre-114 rows);
+    // the reader derives it from intervals_json so the fix never depends on the
+    // backfill having run.
+    netSeconds: integer("net_seconds"),
+    netIntervalsJson: text("net_intervals_json"),
+    // 116: effective time (no double counting across initiatives), platform
+    // only. Sheet rows stay NULL and readers fall back to the raw values.
+    effectiveUnionSeconds: integer("effective_union_seconds"),
+    effectiveIntervalsJson: text("effective_intervals_json"),
+    netEffectiveSeconds: integer("net_effective_seconds"),
+    netEffectiveIntervalsJson: text("net_effective_intervals_json"),
   },
   (t) => [
     check("initiative_user_time_days_source_check", sql`source IN ('sheet', 'supabase')`),
     primaryKey({ columns: [t.artDate, t.source, t.scopeId, t.userKey] }),
+    // Backfill queues (114/116): partial, so only the pending rows are indexed.
+    index("idx_initiative_user_time_days_net_pending")
+      .on(t.source, t.artDate)
+      .where(sql`net_seconds IS NULL`),
+    index("idx_initiative_user_time_days_effective_pending")
+      .on(t.source, t.artDate)
+      .where(sql`net_effective_seconds IS NULL`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Wordle (112)
+// ---------------------------------------------------------------------------
+
+// The game shares the tracker DB with its own tables. Types mirror the SQLite
+// DDL: play_date is a YYYY-MM-DD day, the JSON payloads stay TEXT (they are
+// opaque blobs read whole, never queried by key).
+export const wordleAttempts = tracker.table(
+  "attempts",
+  {
+    email: text("email"),
+    playDate: date("play_date", { mode: "string" }),
+    guessesJson: text("guesses_json"),
+    attemptsUsed: integer("attempts_used"),
+    won: integer("won"),
+    score: integer("score"),
+    hintUsed: integer("hint_used").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [primaryKey({ columns: [t.email, t.playDate] })],
+);
+
+export const wordleDailyWords = tracker.table("daily_words", {
+  playDate: date("play_date", { mode: "string" }).primaryKey(),
+  word: text("word").notNull(),
+  hint: text("hint"),
+});
+
+export const wordleHints = tracker.table(
+  "hints",
+  {
+    email: text("email"),
+    playDate: date("play_date", { mode: "string" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [primaryKey({ columns: [t.email, t.playDate] })],
+);
+
+export const wordlePlays = tracker.table(
+  "plays",
+  {
+    email: text("email"),
+    playDate: date("play_date", { mode: "string" }),
+    guessesJson: text("guesses_json"),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [primaryKey({ columns: [t.email, t.playDate] })],
+);
+
+export const wordleEvents = tracker.table("events", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  email: text("email"),
+  playDate: date("play_date", { mode: "string" }),
+  type: text("type"),
+  detailJson: text("detail_json"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
+});
+
+export const wordlePlayers = tracker.table("players", {
+  email: text("email").primaryKey(),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
+});
+
+export const wordleLeagueMeta = tracker.table("league_meta", {
+  key: text("key").primaryKey(),
+  value: text("value"),
+});
+
+// ---------------------------------------------------------------------------
+// Manual task loads (113)
+// ---------------------------------------------------------------------------
+
+// manual_load_profiles: which initiatives a person may load. Having a row IS
+// the permission. team_owner lives HERE (not on the initiative) because it is
+// per person: two people can share bu/track/activity with different owners.
+export const manualLoadProfiles = tracker.table(
+  "manual_load_profiles",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id").notNull(),
+    teamOwner: text("team_owner").notNull(),
+    bu: text("bu").notNull(),
+    track: text("track").notNull(),
+    activity: text("activity").notNull(),
+    enabled: integer("enabled").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [
+    unique("manual_load_profiles_person_scope_unique").on(t.personId, t.bu, t.track, t.activity),
+    index("idx_manual_load_profiles_person").on(t.personId),
+  ],
+);
+
+// manual_task_loads: the day's load plus its Google Sheets outbox in the SAME
+// row (sync_status/sheet_row/attempts). client_event_id is the sheet's native
+// idempotency key: a correction is relocated by that UUID, never by the cached
+// sheet_row (the other writer can compact the sheet).
+export const manualTaskLoads = tracker.table(
+  "manual_task_loads",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id").notNull(),
+    clientEventId: text("client_event_id").notNull().unique(),
+    workDate: date("work_date", { mode: "string" }).notNull(),
+    teamOwner: text("team_owner").notNull(),
+    bu: text("bu").notNull(),
+    track: text("track").notNull(),
+    activity: text("activity").notNull(),
+    quantity: integer("quantity").notNull(),
+    found: integer("found"),
+    notFound: integer("not_found"),
+    hardMatch: integer("hard_match"),
+    softMatch: integer("soft_match"),
+    noMatch: integer("no_match"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    syncStatus: text("sync_status").notNull().default("pending"),
+    syncStartedAt: timestamp("sync_started_at", { withTimezone: true, mode: "string" }),
+    syncAttempts: integer("sync_attempts").notNull().default(0),
+    sheetRow: integer("sheet_row"),
+    lastError: text("last_error"),
+    syncedAt: timestamp("synced_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    unique("manual_task_loads_person_day_scope_unique").on(
+      t.personId,
+      t.workDate,
+      t.bu,
+      t.track,
+      t.activity,
+    ),
+    index("idx_manual_task_loads_sync").on(t.syncStatus, t.updatedAt),
+    index("idx_manual_task_loads_day").on(t.workDate),
   ],
 );
 
@@ -1966,6 +2185,8 @@ export const TABLE_NAMES = [
   "tracking_tasks",
   "tracking_evaluations",
   "attendance",
+  "attendance_justifications",
+  "reprimands",
   "time_off",
   "boards",
   "notifications",
@@ -2030,6 +2251,15 @@ export const TABLE_NAMES = [
   "captcha_bot_messages",
   "initiative_delivery_hourly",
   "initiative_user_time_days",
+  "attempts",
+  "daily_words",
+  "hints",
+  "plays",
+  "events",
+  "players",
+  "league_meta",
+  "manual_load_profiles",
+  "manual_task_loads",
   "schema_migrations",
   "seed_runs",
 ] as const;

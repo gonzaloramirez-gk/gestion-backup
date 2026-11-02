@@ -85,3 +85,18 @@ export async function listManualHolidayDates(): Promise<string[]> {
   const rows = await query<{ date: string }>("SELECT date FROM holidays WHERE source = 'manual'")
   return rows.map((row) => row.date)
 }
+
+/**
+ * Borra del cache los feriados `override` que ya no están en el set actual.
+ * Los overrides viven en el código: si uno se retira (calendario oficial
+ * corregido), el upsert no lo saca nunca y el día quedaría marcado como
+ * feriado para siempre. `manual` y `api` no se tocan.
+ */
+export async function deleteOverridesNotIn(dates: string[]): Promise<void> {
+  if (dates.length === 0) {
+    await mutate("DELETE FROM holidays WHERE source = 'override'")
+    return
+  }
+  const placeholders = dates.map(() => "?").join(", ")
+  await mutate(`DELETE FROM holidays WHERE source = 'override' AND date NOT IN (${placeholders})`, dates)
+}

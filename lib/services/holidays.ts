@@ -4,8 +4,9 @@
  * - Lazy refresh 1x/día ART (meta `last_fetch` en la tabla SQLite compartida,
  *   D7): la primera consulta del día dispara la descarga; el worker y la ruta
  *   cron la fuerzan fuera de horario.
- * - Overrides 2027 (Güemes → lun 21/6, San Martín → lun 16/8) se aplican
- *   SIEMPRE después de cada fetch y pisan lo que devuelva la API.
+ * - Overrides locales (HOLIDAY_OVERRIDES, hoy vacío) se aplican SIEMPRE
+ *   después de cada fetch y pisan lo que devuelva la API; los overrides
+ *   retirados se borran del cache para que el día deje de ser feriado.
  * - Fallo de la API → dataset local (FALLBACK_DATASET, source 'fallback'):
  *   el usuario nunca ve un error (VR-6).
  * - La PM puede crear/editar/cancelar feriados (source 'manual' + tabla
@@ -14,8 +15,9 @@
  * - `deps.fetchJson` inyectable para tests 100% offline (patrón
  *   google-meetings.ts).
  */
-import { FALLBACK_DATASET, OVERRIDES_2027, type Holiday } from "@/lib/domain/holidays"
+import { FALLBACK_DATASET, HOLIDAY_OVERRIDES, type Holiday } from "@/lib/domain/holidays"
 import {
+  deleteOverridesNotIn,
   getAllHolidays,
   getHolidayMeta,
   getHolidaysByRange,
@@ -87,12 +89,15 @@ export async function refreshHolidaysIfStale(
   const [removed, manualDates] = await Promise.all([listHolidayRemovals(), listManualHolidayDates()])
   const removedSet = new Set(removed)
   const manualSet = new Set(manualDates)
-  const toUpsert = [...fromApi, ...OVERRIDES_2027].filter(
+  const toUpsert = [...fromApi, ...HOLIDAY_OVERRIDES].filter(
     (holiday) => !removedSet.has(holiday.date) && !manualSet.has(holiday.date),
   )
 
-  // Overrides SIEMPRE después del fetch: pisan api/fallback (regla confirmada).
+  // Overrides SIEMPRE después del fetch: pisan api/fallback.
   await upsertHolidays(toUpsert)
+  // Un override retirado del código tiene que salir del cache: el upsert solo
+  // inserta/pisa, nunca borra, y el día quedaría feriado para siempre.
+  await deleteOverridesNotIn(HOLIDAY_OVERRIDES.map((holiday) => holiday.date))
   await setHolidayMeta(HOLIDAY_META_LAST_FETCH, today)
   return { fetched: true, source }
 }
@@ -107,7 +112,7 @@ export async function isHoliday(dateISO: string): Promise<boolean> {
   const cached = await getHolidaysByRange(dateISO, dateISO)
   if (cached.length > 0) return true
   // Tabla vacía (nunca se pudo descargar ni aplicar fallback): usar datasets locales.
-  const fallback = [...FALLBACK_DATASET, ...OVERRIDES_2027]
+  const fallback = [...FALLBACK_DATASET, ...HOLIDAY_OVERRIDES]
   return fallback.some((holiday) => holiday.date === dateISO)
 }
 
@@ -118,7 +123,7 @@ export async function getHolidaysSet(from: string, to: string): Promise<Set<stri
   const set = new Set(holidays.map((holiday) => holiday.date))
   // Defensa: si el cache está vacío, completar con el dataset local.
   if (set.size === 0) {
-    for (const holiday of [...FALLBACK_DATASET, ...OVERRIDES_2027]) {
+    for (const holiday of [...FALLBACK_DATASET, ...HOLIDAY_OVERRIDES]) {
       if (holiday.date >= from && holiday.date <= to) set.add(holiday.date)
     }
   }

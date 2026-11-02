@@ -17,20 +17,27 @@ export type Holiday = {
 }
 
 /**
- * Overrides locales 2027 (regla confirmada): la API aún no publica los
- * trasladables corridos a lunes (Güemes 17/6 → lun 21/6, San Martín 17/8 →
- * lun 16/8). Se aplican SIEMPRE después de cada fetch y pisando lo que venga
- * de la API (source 'override').
+ * Overrides locales por fecha: se aplican SIEMPRE después de cada fetch y
+ * pisan lo que venga de la API. Hoy queda VACÍO a propósito.
+ *
+ * Historial: había dos traslados 2027 (Güemes 17/6 → lun 21/6 y San Martín
+ * 17/8 → lun 16/8) asumiendo que la API todavía no los corría. El calendario
+ * oficial publicado no mueve ninguna de las dos: Güemes queda el jueves 17/6,
+ * San Martín el martes 17/8 y Soberanía el sábado 20/11 (verificado contra
+ * api.argentinadatos.com/v1/feriados/2027 el 2026-11-02). Los overrides
+ * inyectaban dos feriados inexistentes SIN borrar las fechas reales, así que
+ * el rules engine corría semanas por días que no son feriados.
+ *
+ * El sync borra del cache cualquier feriado con source 'override' que ya no
+ * esté en esta lista, así que retirar una entrada limpia también la DB.
  */
-export const OVERRIDES_2027: Holiday[] = [
-  { date: "2027-06-21", name: "Paso a la Inmortalidad del General Martín Güemes (trasladado)", type: "trasladable", source: "override" },
-  { date: "2027-08-16", name: "Paso a la Inmortalidad del Gral. José de San Martín (trasladado)", type: "trasladable", source: "override" },
-]
+export const HOLIDAY_OVERRIDES: Holiday[] = []
 
 /**
  * Fallback dataset hardcodeado 2026/2027 — se usa cuando la API no responde
  * (VR-6: "Ante fallo de la API, MUST usar cache/dataset local"). Snapshot del
- * endpoint api.argentinadatos.com/v1/feriados/{año} del 2026-08-22.
+ * endpoint api.argentinadatos.com/v1/feriados/{año}, verificado el 2026-11-02:
+ * los 16 feriados de 2027 coinciden fecha por fecha con la API.
  */
 export const FALLBACK_DATASET: Holiday[] = [
   // 2026
@@ -49,11 +56,12 @@ export const FALLBACK_DATASET: Holiday[] = [
   { date: "2026-07-10", name: "Puente turístico no laborable", type: "puente", source: "fallback" },
   { date: "2026-08-17", name: "Paso a la Inmortalidad del Gral. José de San Martín", type: "trasladable", source: "fallback" },
   { date: "2026-10-12", name: "Día del Respeto a la Diversidad Cultural", type: "trasladable", source: "fallback" },
+  { date: "2026-11-09", name: "Visita del papa León XIV", type: "inamovible", source: "fallback" },
   { date: "2026-11-23", name: "Día de la Soberanía Nacional (20/11)", type: "trasladable", source: "fallback" },
   { date: "2026-12-07", name: "Puente turístico no laborable", type: "puente", source: "fallback" },
   { date: "2026-12-08", name: "Día de la Inmaculada Concepción de María", type: "inamovible", source: "fallback" },
   { date: "2026-12-25", name: "Navidad", type: "inamovible", source: "fallback" },
-  // 2027 (la API aún no corre los trasladables — los overrides los agregan)
+  // 2027 (los trasladables van en su fecha real: 17/6, 17/8, 12/10 y 20/11)
   { date: "2027-01-01", name: "Año nuevo", type: "inamovible", source: "fallback" },
   { date: "2027-02-08", name: "Carnaval", type: "inamovible", source: "fallback" },
   { date: "2027-02-09", name: "Carnaval", type: "inamovible", source: "fallback" },

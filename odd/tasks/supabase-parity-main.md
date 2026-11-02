@@ -725,6 +725,31 @@ copiado, no al revés).
 | `verify-driver-switch` | **PASS** |
 | tripwires (`parity` / `sql-namespace` / `db-driver`) | **verdes** |
 
+## Harness diferencial de comportamiento (paso 1 de la puesta en producción)
+
+`scripts/verify-behavior-parity.ts` corre las **mismas** funciones de solo lectura por los **dos**
+drivers sobre bases con los mismos datos, y compara la salida valor por valor:
+
+| Superficie | Función |
+|---|---|
+| Baches del rango | `loadBachesOverview(desde, hasta, [celula])` |
+| Reporte de seguimiento | `getCelulaRangeReport(celula, desde, hasta, schemaId)` |
+| Timeline de un día | `getMemberDayTimeline(supervisor, artDate, schemaId, memberId)` |
+| Tiempo neto/efectivo por persona | `getUserTimes({ memberId, range })` |
+| Tiempo exclusivo (sin doble conteo) | `getExclusiveDailyTimes({ range })` |
+| Ventanas de bache del PM (con justificaciones) | `getBacheWindowsCore(taskId, memberId, desde, hasta, viewer, personId)` |
+
+Por qué dos procesos: el driver es global al proceso (el switch cachea clientes en `globalThis`), así
+que cambiarlo en caliente probaría el cache, no el driver. El padre descubre los parámetros una vez
+(desde el libsql, la fuente de verdad), lanza un hijo por driver y diffea.
+
+Detalles que lo hacen confiable: comparación numérica con tolerancia (default 0.001 s, porque los
+segundos son flotantes), serialización estable (claves ordenadas, `Map`/`Set` normalizados), y los
+campos que se generan **en runtime** (`calculadoEn`) se marcan como volátiles: no se comparan porque
+no vienen de la base. `--self-check` corre libsql dos veces para probar que el harness es determinista
+(verificado: PASS).
+
+
 
 
 

@@ -47,3 +47,11 @@ export async function countCaptchaTasksByDate(...args: Parameters<typeof live.co
   }
   return live.countCaptchaTasksByDate(...args);
 }
+
+export async function listCaptchaTasksByRangeForEmails(...args: Parameters<typeof live.listCaptchaTasksByRangeForEmails>): ReturnType<typeof live.listCaptchaTasksByRangeForEmails> {
+  if (useSupabase()) {
+    const mod = await import("./captcha-tasks-drizzle");
+    return mod.listCaptchaTasksByRangeForEmailsDrizzle(...args);
+  }
+  return live.listCaptchaTasksByRangeForEmails(...args);
+}

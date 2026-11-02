@@ -636,3 +636,56 @@ export async function sumActiveJustificationMinutesByAnchorDrizzle(input: {
     minutes: Number(row.minutes ?? 0),
   }));
 }
+
+/**
+ * Active justification minutes grouped by (task, member, person, day, anchor,
+ * period) for a closed day range — the cross-initiative read that
+ * `lib/services/exclusive-times.ts` uses.
+ *
+ * Same two pitfalls as its siblings: `coalesce(excess_date, gap_date)` is cast
+ * to TEXT because postgres.js would parse a bare `date` OID into a JS Date, and
+ * the SUM comes back as a bigint string, so it is coerced with `Number`.
+ */
+export async function sumActiveJustificationMinutesInRangeDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<ActiveJustificationSumRow[]> {
+  const db = getDrizzleDb();
+  const day = sql<string>`coalesce(${gapJustifications.excessDate}, ${gapJustifications.gapDate})::text`;
+  const minutes = sql<string>`coalesce(sum(${gapJustifications.minutes}), 0)`;
+  const rows = await db
+    .select({
+      taskId: gapJustifications.taskId,
+      memberId: gapJustifications.memberId,
+      personId: gapJustifications.personId,
+      day,
+      anchorKind: gapJustifications.anchorKind,
+      excessPeriod: gapJustifications.excessPeriod,
+      minutes,
+    })
+    .from(gapJustifications)
+    .where(
+      and(
+        eq(gapJustifications.status, "active"),
+        sql`${day} >= ${desde}`,
+        sql`${day} <= ${hasta}`,
+      ),
+    )
+    .groupBy(
+      gapJustifications.taskId,
+      gapJustifications.memberId,
+      gapJustifications.personId,
+      day,
+      gapJustifications.anchorKind,
+      gapJustifications.excessPeriod,
+    );
+  return rows.map((row) => ({
+    task_id: row.taskId,
+    member_id: row.memberId,
+    person_id: row.personId ?? null,
+    day: String(row.day),
+    anchor_kind: toAnchorKind(row.anchorKind),
+    excess_period: toExcessPeriod(row.excessPeriod),
+    minutes: Number(row.minutes ?? 0),
+  }));
+}

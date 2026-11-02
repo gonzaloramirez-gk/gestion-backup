@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto"
 
 import { getDb } from "../lib/db/connection"
 import { mutate } from "../lib/db/query"
-import { listProfiles, upsertProfile } from "../lib/db/repos/manual-loads"
+import { listProfiles, upsertProfile } from "../lib/db/repos/manual-loads-switch"
 import { getPersonByCanonical, getPersonByEmail } from "../lib/db/repos/people"
 import { normalizePersonName } from "../lib/domain/person"
 

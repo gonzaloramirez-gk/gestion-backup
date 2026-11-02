@@ -11,15 +11,15 @@
  * auditoría y desaparece de las listas.
  */
 import type { Reprimand, ReprimandFields } from "@/lib/domain"
-import { getMemberById } from "@/lib/db/repos/members"
-import { getPersonById } from "@/lib/db/repos/people"
+import { getMemberById } from "@/lib/db/repos/members-switch"
+import { getPersonById } from "@/lib/db/repos/people-switch"
 import {
   getActiveReprimandById,
   insertReprimand,
   listReprimandsByPersonIds,
   softDeleteReprimand,
   updateReprimand,
-} from "@/lib/db/repos/reprimands"
+} from "@/lib/db/repos/reprimands-switch"
 
 export type CreateReprimandInput = ReprimandFields
 

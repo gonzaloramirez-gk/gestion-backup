@@ -10,7 +10,7 @@
  * Best-effort: un fallo de Google se marca en la fila y se reintenta; el
  * drain NUNCA lanza.
  */
-import { getPersonById } from "@/lib/db/repos/people"
+import { getPersonById } from "@/lib/db/repos/people-switch"
 import {
   claimLoadForSync,
   claimNextPendingSync,
@@ -18,7 +18,7 @@ import {
   markLoadSyncError,
   markLoadSynced,
   reclaimStaleSyncs,
-} from "@/lib/db/repos/manual-loads"
+} from "@/lib/db/repos/manual-loads-switch"
 import {
   sheetConfig,
   pushLoadToSheet,

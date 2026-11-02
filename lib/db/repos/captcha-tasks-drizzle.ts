@@ -144,3 +144,39 @@ export async function countCaptchaTasksByDateDrizzle(artDate: string): Promise<n
     .where(eq(captchaTasks.artDate, artDate));
   return Number(rows[0]?.n ?? 0);
 }
+
+/**
+ * Raw tasks of a closed ART range filtered by the completing emails — the
+ * "my captchas" view. Emails are trimmed/lowercased and deduped exactly like
+ * libsql (the column is stored lowercase), and the IN is chunked at 400 to stay
+ * under Postgres's bind-parameter limit on a big roster.
+ *
+ * `LOWER(completed_by)` as the comparison keeps the same semantics if a legacy
+ * row slipped in with mixed case.
+ */
+export async function listCaptchaTasksByRangeForEmailsDrizzle(
+  desde: string,
+  hasta: string,
+  emails: string[],
+): Promise<CaptchaTaskRow[]> {
+  const keys = [...new Set(emails.map((email) => email.trim().toLowerCase()).filter((key) => key.length > 0))];
+  if (keys.length === 0) return [];
+  const CHUNK = 400;
+  const rows: CaptchaTaskRow[] = [];
+  for (let i = 0; i < keys.length; i += CHUNK) {
+    const chunk = keys.slice(i, i + CHUNK);
+    const chunkRows = await getDrizzleDb()
+      .select()
+      .from(captchaTasks)
+      .where(
+        and(
+          gte(captchaTasks.artDate, desde),
+          lte(captchaTasks.artDate, hasta),
+          inArray(sql`lower(${captchaTasks.completedBy})`, chunk),
+        ),
+      )
+      .orderBy(asc(captchaTasks.artDate), sql`${captchaTasks.completedAt} asc nulls first`);
+    rows.push(...chunkRows.map(toCaptchaTaskRow));
+  }
+  return rows;
+}

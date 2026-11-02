@@ -3,7 +3,7 @@ import { notFound } from "next/navigation"
 
 import { ManualLoadCard } from "@/components/feature/manual-load-card"
 import { requirePerson } from "@/lib/auth-guard"
-import { hasActiveProfile, valuesOf } from "@/lib/db/repos/manual-loads"
+import { hasActiveProfile, valuesOf } from "@/lib/db/repos/manual-loads-switch"
 import { getManualLoadPageData } from "@/lib/services/manual-loads"
 
 export const metadata: Metadata = {

@@ -48,3 +48,11 @@ export async function listUserDayTimePairsInRange(...args: Parameters<typeof liv
   }
   return live.listUserDayTimePairsInRange(...args);
 }
+
+export async function listUserDayTimeInRange(...args: Parameters<typeof live.listUserDayTimeInRange>): ReturnType<typeof live.listUserDayTimeInRange> {
+  if (useSupabase()) {
+    const mod = await import("./user-day-time-drizzle");
+    return mod.listUserDayTimeInRangeDrizzle(...args);
+  }
+  return live.listUserDayTimeInRange(...args);
+}

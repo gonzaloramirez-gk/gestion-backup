@@ -147,3 +147,11 @@ export async function sumActiveJustificationMinutesByAnchor(...args: Parameters<
   }
   return live.sumActiveJustificationMinutesByAnchor(...args);
 }
+
+export async function sumActiveJustificationMinutesInRange(...args: Parameters<typeof live.sumActiveJustificationMinutesInRange>): ReturnType<typeof live.sumActiveJustificationMinutesInRange> {
+  if (useSupabase()) {
+    const mod = await import("./gap-justifications-drizzle");
+    return mod.sumActiveJustificationMinutesInRangeDrizzle(...args);
+  }
+  return live.sumActiveJustificationMinutesInRange(...args);
+}

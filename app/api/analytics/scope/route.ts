@@ -1,5 +1,5 @@
-import { listActiveInitiatives } from "@/lib/db/repos/initiatives"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listActiveInitiatives } from "@/lib/db/repos/initiatives-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
   analyticsError,
   authorizeAnalyticsApi,

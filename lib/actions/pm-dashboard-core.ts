@@ -16,7 +16,7 @@ import { listDeliveriesByRangeAndSchema } from "@/lib/db/repos/initiatives-switc
 import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives-switch"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { loadExternalWorkByPersonByDate } from "@/lib/services/seguimiento"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { buildNetGaps, collapseSameStartSessions, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverage, unionCoverNames } from "@/lib/domain/seguimiento"
 import {

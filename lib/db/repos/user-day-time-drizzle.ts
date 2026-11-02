@@ -45,10 +45,10 @@ import type { UserDayTimeRow } from "@/lib/domain/user-day-time";
 
 import { getDrizzleDb } from "../drizzle";
 import { initiativeUserTimeDays } from "../drizzle-schema";
-import type { UserDayTimeDbRow, UserDayTimePairRow } from "./user-day-time";
+import type { UserDayTimeDbRow, UserDayTimePairRow, UserDayTimeRangeRow } from "./user-day-time";
 import { normalizeRowTimestamps } from "./normalize-row";
 
-export type { UserDayTimeDbRow, UserDayTimePairRow } from "./user-day-time";
+export type { UserDayTimeDbRow, UserDayTimePairRow, UserDayTimeRangeRow } from "./user-day-time";
 
 type UserDayTimeRawRow = typeof initiativeUserTimeDays.$inferSelect;
 
@@ -100,6 +100,17 @@ function fromDbRow(row: UserDayTimeRawRow): UserDayTimeDbRow {
     user_key: row.userKey,
     union_seconds: Number(row.unionSeconds),
     intervals_json: row.intervalsJson,
+    // 114/116: NULL means "not computed yet"; a NULL is preserved (never
+    // coerced to 0), exactly like the libsql mapper, because the readers derive
+    // the net from the raw intervals when it is missing.
+    net_seconds: row.netSeconds === null ? null : Number(row.netSeconds),
+    net_intervals_json: row.netIntervalsJson ?? null,
+    effective_union_seconds:
+      row.effectiveUnionSeconds === null ? null : Number(row.effectiveUnionSeconds),
+    effective_intervals_json: row.effectiveIntervalsJson ?? null,
+    net_effective_seconds:
+      row.netEffectiveSeconds === null ? null : Number(row.netEffectiveSeconds),
+    net_effective_intervals_json: row.netEffectiveIntervalsJson ?? null,
   }) as UserDayTimeDbRow;
 }
 
@@ -112,6 +123,10 @@ function insertValues(row: UserDayTimeRow, computedAt: string) {
     userKey: row.userKey,
     unionSeconds: Math.max(0, Math.trunc(row.unionSeconds)),
     intervalsJson: row.intervalsJson,
+    // The caller computes the net union (114); dropping it here would leave the
+    // column NULL and force every analytics read to re-derive it.
+    netSeconds: Math.max(0, Math.trunc(row.netSeconds)),
+    netIntervalsJson: row.netIntervalsJson,
     computedAt,
   };
 }
@@ -217,4 +232,26 @@ export async function listUserDayTimePairsInRangeDrizzle(
     scope_id: row.scopeId,
     user_key: row.userKey,
   }));
+}
+
+/**
+ * Every user-day union of a closed range, including the 114/116 net and
+ * effective columns. Mirrors `user-day-time.ts::listUserDayTimeInRange`: the
+ * `computed_at` value falls back to "" so the caller never reads undefined.
+ */
+export async function listUserDayTimeInRangeDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<UserDayTimeRangeRow[]> {
+  const rows = await getDrizzleDb()
+    .select()
+    .from(initiativeUserTimeDays)
+    .where(and(gte(initiativeUserTimeDays.artDate, desde), lte(initiativeUserTimeDays.artDate, hasta)))
+    .orderBy(
+      asc(initiativeUserTimeDays.artDate),
+      asc(initiativeUserTimeDays.source),
+      asc(initiativeUserTimeDays.scopeId),
+      asc(initiativeUserTimeDays.userKey),
+    );
+  return rows.map((row) => ({ ...fromDbRow(row), computed_at: String(row.computedAt ?? "") }));
 }

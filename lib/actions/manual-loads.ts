@@ -11,7 +11,7 @@
  */
 import { revalidatePath } from "next/cache"
 
-import { valuesOf } from "@/lib/db/repos/manual-loads"
+import { valuesOf } from "@/lib/db/repos/manual-loads-switch"
 import {
   MANUAL_LOAD_FIELD_KEYS,
   type ManualLoadFieldKey,

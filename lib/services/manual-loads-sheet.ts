@@ -16,7 +16,7 @@
 import { GoogleAuth } from "google-auth-library"
 
 import { buildSheetRow, DEFAULT_SHEET_TIME_ZONE, type SheetRowInput } from "@/lib/domain/manual-loads"
-import { valuesOf, type ManualTaskLoad } from "@/lib/db/repos/manual-loads"
+import { valuesOf, type ManualTaskLoad } from "@/lib/db/repos/manual-loads-switch"
 
 const SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 const SHEETS_WRITE_SCOPE = "https://www.googleapis.com/auth/spreadsheets"

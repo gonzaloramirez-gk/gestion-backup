@@ -889,6 +889,48 @@ export async function listDoneStatsByMemberRangeDrizzle(
 }
 
 /**
+ * Daily 'done' stats of EVERY task/member in a closed range, in the libsql
+ * order (date, task, member). No member filter: this is the cross-initiative
+ * read that `lib/services/exclusive-times.ts` uses.
+ */
+export async function listDoneStatsInRangeDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<TaskDoneStatByMemberRow[]> {
+  const rows = await getDrizzleDb()
+    .select({
+      taskId: taskDailyStats.taskId,
+      memberId: taskDailyStats.memberId,
+      date: taskDailyStats.date,
+      count: taskDailyStats.count,
+      avgElapsedSeconds: taskDailyStats.avgElapsedSeconds,
+      rowsWithElapsed: taskDailyStats.rowsWithElapsed,
+      totalGapSeconds: taskDailyStats.totalGapSeconds,
+    })
+    .from(taskDailyStats)
+    .where(
+      and(
+        eq(taskDailyStats.result, "done"),
+        gte(taskDailyStats.date, desde),
+        lte(taskDailyStats.date, hasta),
+      ),
+    )
+    .orderBy(asc(taskDailyStats.date), asc(taskDailyStats.taskId), asc(taskDailyStats.memberId));
+  return rows.map((row) => ({
+    task_id: row.taskId,
+    member_id: row.memberId,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avgElapsedSeconds === null || row.avgElapsedSeconds === undefined
+        ? null
+        : Number(row.avgElapsedSeconds),
+    rows_with_elapsed: Number(row.rowsWithElapsed ?? 0),
+    total_gap_seconds: Number(row.totalGapSeconds ?? 0),
+  }));
+}
+
+/**
  * Daily coverage of ONE task (all members, all dates): the 'done' rows whose
  * (coverage_start, coverage_end) are BOTH present. Mirrors task-sheets.ts
  * `listSheetCoverageByTask`; the two columns are non-null by the WHERE, so the

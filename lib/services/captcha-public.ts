@@ -11,7 +11,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { todayISO } from "@/lib/domain/date";
-import { query } from "@/lib/db/query";
+import { query } from "@/lib/db/query-switch";
 import {
   buildCaptchaPublicPayload,
   resolveCaptchaPublicRange,

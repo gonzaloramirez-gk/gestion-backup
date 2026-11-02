@@ -7,10 +7,10 @@
  * resto del proyecto. Mismas reglas que `/captchas`: supervisores afuera y
  * cuentas de prueba descartadas.
  */
-import { listCaptchaEmailLinks } from "@/lib/db/repos/captcha-links";
-import { listCaptchaTasksByRangeForEmails } from "@/lib/db/repos/captcha-tasks";
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members";
-import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users";
+import { listCaptchaEmailLinks } from "@/lib/db/repos/captcha-links-switch";
+import { listCaptchaTasksByRangeForEmails } from "@/lib/db/repos/captcha-tasks-switch";
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
+import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch";
 import {
   aggregateCaptchaUserDay,
   captchaCelulaEmails,

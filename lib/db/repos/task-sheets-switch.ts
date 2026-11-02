@@ -341,3 +341,11 @@ export async function touchTaskSheetDerivedComputedAt(...args: Parameters<typeof
   }
   return live.touchTaskSheetDerivedComputedAt(...args);
 }
+
+export async function listDoneStatsInRange(...args: Parameters<typeof live.listDoneStatsInRange>): ReturnType<typeof live.listDoneStatsInRange> {
+  if (useSupabase()) {
+    const mod = await import("./task-sheets-drizzle");
+    return mod.listDoneStatsInRangeDrizzle(...args);
+  }
+  return live.listDoneStatsInRange(...args);
+}

@@ -18,8 +18,8 @@
  */
 import { ACCUMULATED_BACHE_MIN_SECONDS, buildAccumulatedBacheMessage } from "@/lib/domain/baches"
 import { todayISO } from "@/lib/domain/date"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listSupervisorsByCelula } from "@/lib/db/repos/users"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { listSupervisorsByCelula } from "@/lib/db/repos/users-switch"
 import { loadBachesOverview, type BachePersonEntry } from "@/lib/services/baches-overview"
 import {
   cellSupervisorTargets,

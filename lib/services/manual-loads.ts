@@ -23,7 +23,7 @@ import {
   upsertLoad,
   type ManualLoadProfile,
   type ManualTaskLoad,
-} from "@/lib/db/repos/manual-loads"
+} from "@/lib/db/repos/manual-loads-switch"
 
 export type ManualLoadSlot = {
   profile: ManualLoadProfile

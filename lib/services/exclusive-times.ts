@@ -38,12 +38,12 @@ import {
   type ExclusivePeriod,
 } from "@/lib/domain/exclusive-times"
 import { parseDayIntervals, rowNetIntervalsJson } from "@/lib/domain/user-day-time"
-import { listGapExcessBucketsByRange } from "@/lib/db/repos/gap-excess-buckets"
-import { sumActiveJustificationMinutesInRange } from "@/lib/db/repos/gap-justifications"
-import { listInitiativeDailyGapStatsByRange } from "@/lib/db/repos/initiatives"
-import { listMembersGlobalWithPerson } from "@/lib/db/repos/members"
-import { listDoneStatsInRange } from "@/lib/db/repos/task-sheets"
-import { listUserDayTimeInRange } from "@/lib/db/repos/user-day-time"
+import { listGapExcessBucketsByRange } from "@/lib/db/repos/gap-excess-buckets-switch"
+import { sumActiveJustificationMinutesInRange } from "@/lib/db/repos/gap-justifications-switch"
+import { listInitiativeDailyGapStatsByRange } from "@/lib/db/repos/initiatives-switch"
+import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
+import { listDoneStatsInRange } from "@/lib/db/repos/task-sheets-switch"
+import { listUserDayTimeInRange } from "@/lib/db/repos/user-day-time-switch"
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 
 export type ExclusiveDailyFilters = {

@@ -16,7 +16,7 @@ import {
   getActiveJustification,
   listActiveJustificationsByMembers,
   voidAttendanceJustification,
-} from "@/lib/db/repos/attendance-justifications"
+} from "@/lib/db/repos/attendance-justifications-switch"
 import { listMembersByPersonIds } from "@/lib/db/repos/members-switch"
 import {
   excludeEmployeeLateDayForJustification,

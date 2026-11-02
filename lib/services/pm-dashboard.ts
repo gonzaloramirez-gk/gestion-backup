@@ -25,7 +25,7 @@ import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch"
 import {
   listActiveJustificationsByMembers,
   listActiveJustificationsByMembersAndDates,
-} from "@/lib/db/repos/attendance-justifications"
+} from "@/lib/db/repos/attendance-justifications-switch"
 import { getUserById } from "@/lib/db/repos/users-switch"
 import { listSanctionsCovering } from "@/lib/db/repos/timeoff-switch"
 import { addDays, eachDateInRange, toArgHour, toArgTime, utcMinutesOfDay } from "@/lib/domain/date"

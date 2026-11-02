@@ -2,7 +2,7 @@ import { LogOutIcon } from "lucide-react"
 
 import { getPersonSession } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people-switch"
-import { hasActiveProfile } from "@/lib/db/repos/manual-loads"
+import { hasActiveProfile } from "@/lib/db/repos/manual-loads-switch"
 import { signOutPersonAction } from "@/lib/actions/person"
 import { MisTareasChrome } from "@/components/feature/mis-tareas-chrome"
 import { PersonAvatar } from "@/components/feature/person-avatar"

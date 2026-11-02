@@ -23,7 +23,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, isNotNull, lt, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { manualLoadProfiles, manualTaskLoads } from "../drizzle-schema";
@@ -267,7 +267,7 @@ export async function upsertLoadDrizzle(input: {
 }): Promise<ManualTaskLoad> {
   const now = new Date().toISOString();
   const db = getDrizzleDb();
-  await db
+  const rows = await db
     .insert(manualTaskLoads)
     .values({
       id: randomUUID(),
@@ -310,20 +310,11 @@ export async function upsertLoadDrizzle(input: {
         lastError: null,
         syncAttempts: sql`CASE WHEN ${manualTaskLoads.syncStatus} = 'error' THEN 0 ELSE ${manualTaskLoads.syncAttempts} END`,
       },
-    });
+    })
+    // RETURNING* saves the read-back the libsql version needs: the upsert
+    // returns the final row for BOTH the insert and the update branch.
+    .returning();
 
-  const rows = await db
-    .select()
-    .from(manualTaskLoads)
-    .where(
-      and(
-        eq(manualTaskLoads.personId, input.personId),
-        eq(manualTaskLoads.workDate, input.workDate),
-        eq(manualTaskLoads.bu, input.bu),
-        eq(manualTaskLoads.track, input.track),
-        eq(manualTaskLoads.activity, input.activity),
-      ),
-    );
   const row = rows[0];
   if (!row) throw new Error("No se pudo leer la carga recién guardada.");
   return toLoad(row);
@@ -362,42 +353,43 @@ export async function claimLoadForSyncDrizzle(id: string): Promise<ManualTaskLoa
  * `pending` immediately and the loop re-claims it in the same tick, burning the
  * five retries in one second instead of spacing them 30 s apart.
  *
- * Candidate read and ownership UPDATE share ONE transaction; the candidate is
- * locked with `FOR UPDATE SKIP LOCKED` so a second drainer skips it instead of
- * blocking on it.
+ * ONE statement, as the Postgres queue pattern prescribes: the candidate
+ * subquery takes the row lock with `FOR UPDATE SKIP LOCKED` (a second drainer
+ * skips it instead of blocking) and the UPDATE that flips it to `syncing` is
+ * atomic with the read, so there is no window between select and claim and no
+ * explicit transaction to hold.
  */
 export async function claimNextPendingSyncDrizzle(
   excludedIds: readonly string[] = [],
 ): Promise<ManualTaskLoad | undefined> {
   const excluded = [...new Set(excludedIds)].filter((id) => id.length > 0);
+  const exclusion =
+    excluded.length > 0
+      ? sql`AND ${manualTaskLoads.id} NOT IN (${sql.join(
+          excluded.map((id) => sql`${id}`),
+          sql`, `,
+        )})`
+      : sql``;
   const now = new Date().toISOString();
-  const db = getDrizzleDb();
-  return db.transaction(async (tx) => {
-    const candidates = await tx
-      .select({ id: manualTaskLoads.id })
-      .from(manualTaskLoads)
-      .where(
-        and(
-          eq(manualTaskLoads.syncStatus, "pending"),
-          excluded.length > 0 ? notInArray(manualTaskLoads.id, excluded) : undefined,
-        ),
-      )
-      .orderBy(asc(manualTaskLoads.updatedAt))
-      .limit(1)
-      .for("update", { skipLocked: true });
-    const candidate = candidates[0];
-    if (!candidate) return undefined;
-    const claimed = await tx
-      .update(manualTaskLoads)
-      .set({
-        syncStatus: "syncing",
-        syncStartedAt: now,
-        syncAttempts: sql`${manualTaskLoads.syncAttempts} + 1`,
-      })
-      .where(and(eq(manualTaskLoads.id, candidate.id), eq(manualTaskLoads.syncStatus, "pending")))
-      .returning();
-    return claimed[0] ? toLoad(claimed[0]) : undefined;
-  });
+  const claimed = await getDrizzleDb()
+    .update(manualTaskLoads)
+    .set({
+      syncStatus: "syncing",
+      syncStartedAt: now,
+      syncAttempts: sql`${manualTaskLoads.syncAttempts} + 1`,
+    })
+    .where(
+      sql`${manualTaskLoads.id} = (
+        SELECT ${manualTaskLoads.id}
+        FROM ${manualTaskLoads}
+        WHERE ${manualTaskLoads.syncStatus} = 'pending' ${exclusion}
+        ORDER BY ${manualTaskLoads.updatedAt} ASC
+        LIMIT 1
+        FOR UPDATE SKIP LOCKED
+      )`,
+    )
+    .returning();
+  return claimed[0] ? toLoad(claimed[0]) : undefined;
 }
 
 /**

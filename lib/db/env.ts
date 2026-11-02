@@ -176,3 +176,27 @@ export function getMaxPoolConnections(): number {
   }
   return parsed;
 }
+
+/**
+ * TLS mode for the Postgres client. `require` is the default and what Supabase
+ * needs: every hosted Supabase endpoint speaks TLS, so a plaintext connection
+ * would fail anyway. `disable` exists ONLY for a local server that has no
+ * certificate (a disposable rehearsal cluster); it is never valid for a hosted
+ * host, which is why it is a separate env var and not inferred from the URL.
+ *
+ * An unknown value throws, same rule as `DB_DRIVER`: a typo must not silently
+ * downgrade the transport.
+ */
+export type PostgresSslMode = "require" | "disable" | "prefer";
+
+export function getPostgresSslMode(): PostgresSslMode {
+  const raw = optional("SUPABASE_DB_SSL");
+  if (!raw) return "require";
+  const value = raw.trim().toLowerCase();
+  if (value === "require" || value === "disable" || value === "prefer") return value;
+  throw new Error(
+    `Invalid environment variable SUPABASE_DB_SSL: expected "require", "prefer" or "disable", ` +
+      `got "${raw}". Hosted Supabase always requires TLS; "disable" is only for a local ` +
+      `Postgres with no certificate.`,
+  );
+}

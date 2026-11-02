@@ -53,6 +53,7 @@ import {
   getDirectConnectionMode,
   getDirectDatabaseUrl,
   getMaxPoolConnections,
+  getPostgresSslMode,
   getRuntimeConnectionMode,
   getRuntimeDatabaseUrl,
 } from "./env";
@@ -88,11 +89,17 @@ const globalForDrizzle = globalThis as typeof globalThis & {
  *   reserved for raw GUCs — an unrecognized key there risks being rejected).
  */
 function clientOptions(purpose: "runtime" | "migrations") {
+  // postgres.js takes `false` to mean "no TLS"; its string values describe a
+  // REQUIRED TLS mode. Mapping here keeps the env vocabulary ("require" |
+  // "prefer" | "disable") out of the driver's.
+  const sslMode = getPostgresSslMode();
   return {
     // Supabase's pooler rejects the extended query protocol's named prepared
     // statements; without this, a pooled connection fails at execute time.
     prepare: false,
-    ssl: "require" as const,
+    // Hosted Supabase always speaks TLS; a local rehearsal cluster may not have
+    // a certificate, which is what SUPABASE_DB_SSL=disable is for.
+    ssl: sslMode === "disable" ? (false as const) : sslMode,
     max: getMaxPoolConnections(),
     application_name: purpose === "runtime" ? "tracker-app" : "tracker-migrations",
     // Startup-packet parameters (postgres.js `connection` option). The value is

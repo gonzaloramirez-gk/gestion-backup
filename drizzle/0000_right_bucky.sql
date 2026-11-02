@@ -1,4 +1,8 @@
-CREATE SCHEMA "tracker";
+-- drizzle-kit creates the ledger's schema (`migrations.schema` in
+-- drizzle.config.ts) BEFORE applying the migrations, so a bare CREATE SCHEMA
+-- aborts with 42P06 on a fresh database. IF NOT EXISTS keeps this file
+-- self-contained for a plain `psql -f` apply at the same time.
+CREATE SCHEMA IF NOT EXISTS "tracker";
 --> statement-breakpoint
 CREATE TABLE "tracker"."attendance" (
 	"id" text PRIMARY KEY NOT NULL,

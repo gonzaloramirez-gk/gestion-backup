@@ -9,6 +9,9 @@ import {
   type DayPreview,
 } from "@/components/feature/matcheador-period-charts";
 import { PersonAvatar } from "@/components/feature/person-avatar";
+import { IpRiskBadge } from "@/components/feature/ip-risk-badge";
+import { ReprimandForm } from "@/components/feature/reprimand-form";
+import { ReprimandList } from "@/components/feature/reprimand-list";
 import { TrackingRecordCard } from "@/components/feature/tracking-record-card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import {
@@ -26,6 +29,7 @@ import { listLogsByPerson } from "@/lib/db/repos/login-logs-switch";
 import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch";
 import { getByMember } from "@/lib/services/tracking";
 import { getTimeOffByMember } from "@/lib/services/timeoff";
+import { listReprimandsForPerson } from "@/lib/services/reprimands";
 import { listVacationsByMember } from "@/lib/services/vacations";
 import { listMeetingsByMembers } from "@/lib/services/google-meetings";
 import { LATE_LOGIN_THRESHOLD } from "@/lib/services/notifications";
@@ -201,16 +205,17 @@ function EmptyBlock({ title, description }: { title: string; description: string
 }
 
 /**
- * /pm/matcheadores/[personId] — compuesto read-only por persona sobre las
- * fuentes existentes (sin escrituras ni acciones importadas). Un personId
- * desconocido muestra not-found con back link; cero filas de miembro es una
- * persona válida cuyos bloques quedan vacíos. Rango default: últimos 30d,
- * reuniones 45d.
+ * /pm/matcheadores/[personId] — compuesto por persona sobre las fuentes
+ * existentes. Única escritura: el form de apercibimientos, que postea a
+ * `/api/pm/apercibimientos` (ruta PM-only) — no importa server actions. Un
+ * personId desconocido muestra not-found con back link; cero filas de miembro
+ * es una persona válida cuyos bloques quedan vacíos. Rango default: últimos
+ * 30d, reuniones 45d.
  *
  * Jerarquía de lectura: encabezado (identidad + ledger), el historial completo
  * de Feedback (a ancho completo, porque el texto de los supervisores es lo
  * que el matcheador vino a leer), Ingresos tardíos y un grupo silencioso al
- * pie (sanciones, calendario, vacaciones, accesos).
+ * pie (sanciones, apercibimientos, calendario, vacaciones, accesos).
  */
 export default async function PmMatcheadorProfilePage({ params, searchParams }: Props) {
   await requirePm();
@@ -256,7 +261,7 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
   const meetingsDesde = addDays(today, -45);
   const lateCutoff = LATE_LOGIN_THRESHOLD.hour * 60 + LATE_LOGIN_THRESHOLD.minute;
 
-  const [trackingGroups, timeOffGroups, meetingsByMember, vacationGroups, logPage, accessPage, allSanctions] =
+  const [trackingGroups, timeOffGroups, meetingsByMember, vacationGroups, logPage, accessPage, allSanctions, reprimands] =
     await Promise.all([
       Promise.all(members.map((m) => getByMember(m.userId, m.id))),
       Promise.all(members.map((m) => getTimeOffByMember(m.userId, m.id))),
@@ -271,6 +276,9 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
       // total alimenta el note y el resto vive en /pm/accesos/[personId].
       listLogsByPerson(personId, { offset: 0, limit: ACCESS_PAGE_SIZE }),
       listSanctionsUpTo(today),
+      // Apercibimientos: registro propio person-scoped (no time_off), sin
+      // ventana de período — se ve el histórico completo.
+      listReprimandsForPerson(personId),
     ]);
 
   // Células de los vínculos (users.celula del owner), para el encabezado.
@@ -397,6 +405,11 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
               label="Suspensiones"
               value={sanctions.length === 0 ? "Ninguna" : `${sanctions.length}`}
               muted={sanctions.length === 0}
+            />
+            <LedgerRow
+              label="Apercibimientos"
+              value={reprimands.length === 0 ? "Ninguno" : `${reprimands.length}`}
+              muted={reprimands.length === 0}
             />
           </dl>
         </div>
@@ -558,6 +571,28 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
           )}
         </div>
 
+        <div aria-labelledby="perfil-apercibimientos">
+          <SectionHead
+            id="perfil-apercibimientos"
+            title="Apercibimientos"
+            note={
+              reprimands.length === 0
+                ? "Sin registros"
+                : `${reprimands.length} ${reprimands.length === 1 ? "registro" : "registros"}`
+            }
+          />
+          <AppleCard>
+            <div className="flex flex-col gap-5">
+              <ReprimandForm kind="pm" personId={personId} personName={person.displayName} />
+              <ReprimandList
+                mode="pm"
+                reprimands={reprimands}
+                emptyMessage="Todavía no hay apercibimientos registrados para esta persona."
+              />
+            </div>
+          </AppleCard>
+        </div>
+
         <div aria-labelledby="perfil-calendario">
           <SectionHead
             id="perfil-calendario"
@@ -669,6 +704,7 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
                         {log.location ? `${log.location} · IP ${log.ip ?? "—"}` : (log.ip ?? "sin IP")}
                       </span>
                     </span>
+                    <IpRiskBadge risk={log.ipRisk} isProxy={log.ipIsProxy} />
                   </li>
                 ))}
               </ul>

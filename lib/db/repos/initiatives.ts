@@ -15,12 +15,14 @@ import type { InStatement } from "@libsql/client"
 import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow, InitiativeDeliveryRow, InitiativeRow } from "../schema"
 import { toArgDate } from "@/lib/domain/date"
 import {
+  buildGapCoverageByUserDay,
   foldDeliveryDaily,
   foldDeliveryExcessBuckets,
   foldDeliveryGapStats,
   type DeliveryDailyRawRow,
 } from "@/lib/domain/delivery-daily"
-import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
+import { foldDeliveryUserDayUnion, foldEffectiveUserDayUnion } from "@/lib/domain/user-day-time"
+import { replaceEffectiveUserDayTime } from "./user-day-time"
 import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
 import { gapExcessBucketStatements } from "./gap-excess-buckets"
 import { preloadRpcMatches } from "./rpc-links"
@@ -85,6 +87,7 @@ export async function upsertDelivery(input: DeliveryInput): Promise<void> {
   ], "write")
   bumpWriteVersion()
   await recomputeDeliveryDaily(input.schemaId, dates)
+  await recomputeEffectiveUserDays(dates)
 }
 
 /**
@@ -117,6 +120,21 @@ export async function upsertDeliveriesBatch(inputs: DeliveryInput[]): Promise<vo
   }
   bumpWriteVersion()
   for (const [schemaId, artDates] of touched) await recomputeDeliveryDaily(schemaId, [...artDates])
+  // Tiempo efectivo (116): UNA pasada por fechas con TODAS las iniciativas, así
+  // la fila de B se recalcula cuando llega una entrega de A. Best-effort: el
+  // crudo ya está escrito y el próximo sync lo vuelve a intentar.
+  const effectiveDates = [...touched.values()].flatMap((dates) => [...dates])
+  try {
+    await recomputeEffectiveUserDays(effectiveDates)
+  } catch (error) {
+    // Nunca dejar un valor viejo con apariencia de válido: se limpia para que
+    // la cola de pendientes (índice parcial) lo repare en el próximo backfill.
+    await replaceEffectiveUserDayTime(effectiveDates, []).catch(() => {})
+    console.warn(
+      "[initiatives] tiempo efectivo no recalculado:",
+      error instanceof Error ? error.message : error,
+    )
+  }
 }
 
 function dirtyProjectionStatement(schemaId: string, artDate: string): InStatement {
@@ -681,9 +699,12 @@ export async function listInitiativeToleranceSeconds(): Promise<Map<string, numb
  */
 export async function updateInitiativeConfig(
   schemaId: string,
-  patch: { maxGapToleranceSeconds?: number; archivedAt?: string | null },
+  patch: { name?: string; maxGapToleranceSeconds?: number; archivedAt?: string | null },
 ): Promise<InitiativeRow | undefined> {
   const entries: Array<{ column: string; value: string | number | null }> = []
+  if (patch.name !== undefined) {
+    entries.push({ column: "name", value: patch.name })
+  }
   if (patch.maxGapToleranceSeconds !== undefined) {
     entries.push({ column: "max_gap_tolerance_seconds", value: patch.maxGapToleranceSeconds })
   }
@@ -720,6 +741,9 @@ export async function deleteInitiative(schemaId: string): Promise<void> {
   bumpWriteVersion()
   await mutate("DELETE FROM initiatives WHERE schema_id = ?", [schemaId])
   await recomputeDeliveryDaily(schemaId, partitions.map((row) => row.art_date))
+  // Tiempo efectivo: las OTRAS iniciativas del mismo (persona, día) cambian al
+  // desaparecer esta — sin este pass quedan con el recorte viejo.
+  await recomputeEffectiveUserDays(partitions.map((row) => row.art_date))
 }
 
 /**
@@ -856,8 +880,8 @@ export async function recomputeDeliveryDaily(
     },
     ...foldDeliveryUserDayUnion(raw).map((row) => ({
       sql: `INSERT INTO initiative_user_time_days
-              (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              (art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json, computed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         row.artDate,
         row.source,
@@ -865,6 +889,8 @@ export async function recomputeDeliveryDaily(
         row.userKey,
         Math.max(0, Math.trunc(row.unionSeconds)),
         row.intervalsJson,
+        Math.max(0, Math.trunc(row.netSeconds)),
+        row.netIntervalsJson,
         new Date().toISOString(),
       ],
     })),
@@ -880,13 +906,121 @@ export async function recomputeDeliveryDaily(
   bumpWriteVersion()
 }
 
+/**
+ * Recomputa el tiempo EFECTIVO (migración 116) de un conjunto de días ART, con
+ * clamp cross-iniciativa: una persona no trabaja dos tareas a la vez, así que
+ * el inicio de cada entrega se recorta al fin de la última entrega de esa
+ * persona en el día (cualquier iniciativa).
+ *
+ * Una query por rango trae las entregas de TODAS las iniciativas de esos días,
+ * así que el resultado no depende del orden de sync: cuando llega una entrega
+ * en A, la fila de B del mismo (persona, día) se recalcula con el mismo fold.
+ *
+ * Costo: se procesa por día y se escribe por fila (chunks de 500). El llamador
+ * decide cuándo correrlo (sync al vuelo / backfill del histórico).
+ */
+export async function recomputeEffectiveUserDays(
+  artDates: Array<string | null | undefined>,
+): Promise<{ dates: number; rows: number }> {
+  const dates = [...new Set(artDates.filter((date): date is string => typeof date === "string" && date.length > 0))]
+  if (dates.length === 0) return { dates: 0, rows: 0 }
+
+  let written = 0
+  for (let i = 0; i < dates.length; i += 20) {
+    const chunk = dates.slice(i, i + 20)
+    const placeholders = chunk.map(() => "?").join(", ")
+    const rows = await query<DeliveryDailyRawRow>(
+      `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
+              submitted_at, duration_seconds, attempt_number
+       FROM initiative_deliveries
+       WHERE art_date IN (${placeholders})`,
+      chunk,
+    )
+    const effective = foldEffectiveUserDayUnion(rows)
+    await replaceEffectiveUserDayTime(chunk, effective)
+    written += effective.length
+  }
+  return { dates: dates.length, rows: written }
+}
+
+/**
+ * Recomputa `initiative_daily_gap_stats` de un conjunto de días ART **con
+ * cobertura cross-iniciativa** (2026-10-28).
+ *
+ * Por qué existe: el agregado se calculaba por iniciativa y sin saber que la
+ * persona estaba trabajando en otra. Daniel Camargo mostraba 3 h 4 m de bache
+ * el 2026-10-21 en 1P Legacy cuando el bache real (descontando su rotación por
+ * M6/Captcha) era 28 min — y ese número lo consume la API de RRHH
+ * (`/api/analytics/daily`).
+ *
+ * Cómo: UNA query por rango trae las entregas de TODAS las iniciativas de esos
+ * días; `buildGapCoverageByUserDay` arma, por (día, usuario), los intervalos de
+ * cada schema; y `foldDeliveryGapStats(rows, coverage)` calcula el bache de
+ * cada (día, schema, usuario) descontando el trabajo de los OTROS schemas.
+ *
+ * Costo acotado a propósito: se procesa y escribe por día (nunca todo el
+ * histórico de una), y el llamador decide cuándo correrlo (el worker lo hace
+ * con throttle; el sync manual, al vuelo).
+ *
+ * Devuelve los schemas tocados para que el caller refresque
+ * `initiative_user_metrics` (que se deriva de estos stats).
+ */
+export async function recomputeInitiativeGapStatsForDates(
+  artDates: Array<string | null | undefined>,
+): Promise<{ dates: number; rows: number; schemas: string[] }> {
+  const dates = [...new Set(artDates.filter((date): date is string => typeof date === "string" && date.length > 0))]
+  if (dates.length === 0) return { dates: 0, rows: 0, schemas: [] }
+
+  const placeholders = dates.map(() => "?").join(", ")
+  const rows = await query<DeliveryDailyRawRow>(
+    `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
+            submitted_at, duration_seconds, attempt_number
+     FROM initiative_deliveries
+     WHERE art_date IN (${placeholders})`,
+    dates,
+  )
+  const coverage = buildGapCoverageByUserDay(rows)
+  const statSchemaIds = [...new Set(rows.map((row) => row.schema_id))]
+  const computedAt = new Date().toISOString()
+  const client = await getDb()
+  let written = 0
+
+  for (const date of dates) {
+    const dayRows = rows.filter((row) => row.art_date === date)
+    const stats = foldDeliveryGapStats(dayRows, coverage)
+    // DELETE + INSERT por día en un solo batch: una lectura nunca ve la
+    // partición a medio escribir.
+    await client.batch(
+      [
+        { sql: "DELETE FROM initiative_daily_gap_stats WHERE art_date = ?", args: [date] },
+        ...stats.map((row) => ({
+          sql: `INSERT INTO initiative_daily_gap_stats
+                  (art_date, schema_id, rpc_username, bache_seconds, bache_count, computed_at)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [row.art_date, row.schema_id, row.rpc_username, row.bache_seconds, row.bache_count, computedAt],
+        })),
+      ],
+      "write",
+    )
+    written += stats.length
+  }
+
+  bumpWriteVersion()
+  return { dates: dates.length, rows: written, schemas: statSchemaIds }
+}
+
 /** Retry an interrupted raw-write → aggregate/projection refresh on the next sync. */
 export async function repairDirtyDeliveryProjection(schemaId: string): Promise<void> {
   const dirty = await query<{ art_date: string }>(
     "SELECT art_date FROM initiative_delivery_projection_dirty WHERE schema_id = ? AND dirty = 1 ORDER BY art_date",
     [schemaId],
   )
-  if (dirty.length > 0) await recomputeDeliveryDaily(schemaId, dirty.map((row) => row.art_date))
+  if (dirty.length === 0) return
+  const dates = dirty.map((row) => row.art_date)
+  await recomputeDeliveryDaily(schemaId, dates)
+  // El rebuild de las uniones deja las columnas efectivas en NULL: se
+  // recalculan acá para que la fila no dependa del backfill manual.
+  await recomputeEffectiveUserDays(dates)
 }
 
 /**

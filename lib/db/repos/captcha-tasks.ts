@@ -91,6 +91,36 @@ export async function listCaptchaTasksByRange(desde: string, hasta: string): Pro
   );
 }
 
+/**
+ * Tareas crudas de un rango ART limitadas a un conjunto de emails (`completed_by`).
+ * Vista personal por célula: evita traer todo el proyecto. Chunked para no
+ * acercarse al límite de parámetros de SQLite.
+ */
+export async function listCaptchaTasksByRangeForEmails(
+  desde: string,
+  hasta: string,
+  emails: string[],
+): Promise<CaptchaTaskRow[]> {
+  const keys = [...new Set(emails.map((email) => email.trim().toLowerCase()).filter((key) => key.length > 0))];
+  if (keys.length === 0) return [];
+  const CHUNK = 400;
+  const rows: CaptchaTaskRow[] = [];
+  for (let i = 0; i < keys.length; i += CHUNK) {
+    const chunk = keys.slice(i, i + CHUNK);
+    rows.push(
+      ...(await query<CaptchaTaskRow>(
+        `SELECT * FROM captcha_tasks
+         WHERE art_date >= ? AND art_date <= ? AND LOWER(completed_by) IN (${chunk.map(() => "?").join(", ")})
+         ORDER BY art_date ASC, completed_at ASC`,
+        [desde, hasta, ...chunk],
+      )),
+    );
+  }
+  return rows.sort(
+    (a, b) => a.art_date.localeCompare(b.art_date) || (a.completed_at ?? 0) - (b.completed_at ?? 0),
+  );
+}
+
 export async function countCaptchaTasksByDate(artDate: string): Promise<number> {
   const row = await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM captcha_tasks WHERE art_date = ?", [
     artDate,

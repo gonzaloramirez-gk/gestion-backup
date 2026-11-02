@@ -77,6 +77,37 @@ describe("rotación del parte diario", () => {
     assert.equal(resolveDailyGuardia("2026-09-13"), null)
     assert.equal(businessDayIndexSinceAnchor("2026-09-10", "2026-09-14"), 2)
   })
+
+  it("feriado 2026-10-12 no publica y el 14/10 repite lo del 13/10", () => {
+    const holidays = new Set(["2026-10-12"])
+    assert.equal(resolveDailyGuardia("2026-10-12", holidays), null)
+    assert.deepEqual(
+      resolveDailyGuardia("2026-10-14", holidays)?.supersLabel,
+      "Antonella Rosi, Sofia Lobello y Martin Costa",
+    )
+    assert.deepEqual(
+      resolveDailyGuardia("2026-10-14", holidays)?.ignawebLabel,
+      "Celula 4, Celula 5, Celula 6, Celula 7",
+    )
+    assert.deepEqual(
+      resolveDailyGuardia("2026-10-15", holidays)?.supersLabel,
+      "Iara Aguilar y Diego Ortino",
+    )
+  })
+
+  it("feriado corre el contador un día hábil", async () => {
+    stubFetch((url) => {
+      if (url.includes("world-fun-facts-all-languages-support.p.rapidapi.com")) {
+        return { fact: "Dato." }
+      }
+      if (url.includes("/chat.postMessage")) return { ok: true, ts: "1.1" }
+      if (url.includes("/v1/feriados/")) return [{ fecha: "2026-10-12", tipo: "trasladable", nombre: "Diversidad" }]
+      return { ok: false, error: "unknown" }
+    })
+    const result = await runDailyGuardiaForDate("2026-10-12")
+    assert.equal(result.status, "skipped")
+    if (!result.ran) assert.equal(result.reason, "holiday")
+  })
 })
 
 describe("ventana del worker", () => {

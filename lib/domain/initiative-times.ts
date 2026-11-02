@@ -59,6 +59,11 @@ export function formatSecondsOfDayHm(seconds: number | null): string {
 /** Fila mínima por usuario para la cascada (S4). */
 export type InitiativeTimeUser = {
   brutoSeconds: number
+  /**
+   * Base del neto: bruto MENOS almuerzo/breaks (migración 114). Ausente o
+   * undefined = se usa `brutoSeconds` (filas viejas sin neto calculado).
+   */
+  netBaseSeconds?: number
   bacheSeconds: number
   /**
    * Justificado de VENTANAS de bache (anchor 'window'), en segundos.
@@ -77,7 +82,7 @@ export type InitiativeTimeUser = {
 export type InitiativeUserTimeValues = {
   /** Bache pendiente (clamp ≥ 0) + exceso pendiente. */
   pendienteSeconds: number
-  /** Bruto − pendiente (clamp ≥ 0). */
+  /** Base neta (sin almuerzo/breaks) − pendiente (clamp ≥ 0). */
   netoSeconds: number
 }
 
@@ -85,11 +90,14 @@ export type InitiativeUserTimeValues = {
  * Pendiente/neto de UN usuario con los mismos clamps en todas las
  * superficies: `pendiente = max(0, bache − justificadoVentanas) +
  * excesoPendiente` (el exceso ya viene neteado por bucket del caller) y
- * `neto = max(0, bruto − pendiente)`. El conjunto bache+exceso es el "bache
- * diario" canónico de /members/baches.
+ * `neto = max(0, baseNeta − pendiente)`.
+ *
+ * `baseNeta` es el bruto SIN almuerzo/breaks cuando el caller la conoce
+ * (`netBaseSeconds`); si no, cae al bruto histórico. El conjunto bache+exceso
+ * es el "bache diario" canónico de /members/baches.
  */
 export function computeUserTimeValues(user: InitiativeTimeUser): InitiativeUserTimeValues {
-  const bruto = Math.max(0, user.brutoSeconds)
+  const bruto = Math.max(0, user.netBaseSeconds ?? user.brutoSeconds)
   const pendienteBache = Math.max(0, Math.max(0, user.bacheSeconds) - Math.max(0, user.justSeconds))
   const pendienteExceso = Math.max(0, user.excesoPendienteSeconds ?? 0)
   const pendiente = pendienteBache + pendienteExceso
@@ -98,6 +106,8 @@ export function computeUserTimeValues(user: InitiativeTimeUser): InitiativeUserT
 
 export type InitiativeTimeTotals = {
   brutoSeconds: number
+  /** Almuerzo + breaks incluidos en el bruto (bruto − base neta). */
+  pausasSeconds: number
   bacheSeconds: number
   justSeconds: number
   /** Exceso bruto post-tope de los usuarios del scope. */
@@ -110,6 +120,7 @@ export type InitiativeTimeTotals = {
 export function computeInitiativeTimeTotals(users: ReadonlyArray<InitiativeTimeUser>): InitiativeTimeTotals {
   const totals: InitiativeTimeTotals = {
     brutoSeconds: 0,
+    pausasSeconds: 0,
     bacheSeconds: 0,
     justSeconds: 0,
     excesoSeconds: 0,
@@ -119,6 +130,7 @@ export function computeInitiativeTimeTotals(users: ReadonlyArray<InitiativeTimeU
   for (const user of users) {
     const { pendienteSeconds, netoSeconds } = computeUserTimeValues(user)
     totals.brutoSeconds += Math.max(0, user.brutoSeconds)
+    totals.pausasSeconds += Math.max(0, Math.max(0, user.brutoSeconds) - Math.max(0, user.netBaseSeconds ?? user.brutoSeconds))
     totals.bacheSeconds += Math.max(0, user.bacheSeconds)
     totals.justSeconds += Math.max(0, user.justSeconds)
     totals.excesoSeconds += Math.max(0, user.excesoSeconds ?? 0)

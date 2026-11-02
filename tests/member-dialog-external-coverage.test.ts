@@ -216,13 +216,14 @@ describe("consistencia: drill-down vs overview vs timeline (con BD)", () => {
     assert.equal(overview.net, 36 * 60)
     assert.equal(overview.netCount, 1)
     assert.equal(drill.pending, overview.net)
-    // Timeline: mismo criterio (el hueco cubierto sale de gapSeconds).
-    assert.equal(timeline.totals.gapSeconds, 36 * 60)
-    assert.equal(timeline.totals.coveredGapSeconds, 24 * 60)
-    // gaps[0] = self (09:00→09:36, no cubierto); gaps[1] = hueco marcado.
+    // Timeline: el remanente de 9′ viaja crudo (bajo el piso, el header no lo
+    // cuenta); el tramo cubierto sale de gapSeconds.
+    assert.equal(timeline.totals.gapSeconds, 45 * 60)
+    assert.equal(timeline.totals.coveredGapSeconds, 15 * 60)
     assert.equal(timeline.gaps[0]!.coveredByInitiative, undefined)
-    assert.deepEqual(timeline.gaps[1]!.coveredByInitiative, ["Iniciativa B"])
-    assert.equal(timeline.gaps[1]!.seconds, 24 * 60)
+    const coveredGap = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)!
+    assert.deepEqual(coveredGap.coveredByInitiative, ["Iniciativa B"])
+    assert.equal(coveredGap.seconds, 15 * 60)
   })
 
   it("sin trabajo externo: drill-down == overview == timeline (números de siempre)", async () => {

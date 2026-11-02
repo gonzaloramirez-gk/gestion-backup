@@ -6,7 +6,13 @@
  *   from sheets-ingest) + the body shape, enqueues, and answers 202 fast.
  * - GET /ingest/status?id= lets Apps Script poll the job (secret required).
  * - GET /health needs no secret (load-balancer / Dokploy checks).
- * - Only those three paths exist; anything else is 404. Basic per-IP
+ * - GET /captcha/stats sirve el dashboard externo de captcha: sólo lectura,
+ *   secreto `CAPTCHA_PUBLIC_SECRET` y el mismo núcleo que la ruta de Next
+ *   (`respondCaptchaPublic`), para que las dos superficies no diverjan.
+ *   El proxy de Dokploy mapea `/` → 3001 SIN recortar prefijo (verificado:
+ *   `/health` responde 200 y `/api/health` 404), así que la URL pública es
+ *   `<host>/captcha/stats`, no `<host>/api/captcha/stats`.
+ * - Only those paths exist; anything else is 404. Basic per-IP
  *   sliding-window rate limiting. The secret and full bodies are never logged:
  *   logs carry only the short id + planilla + counts.
  *
@@ -22,6 +28,8 @@
  * que el lock tenga que cubrir el trabajo pesado.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+
+import { captchaPublicTokenFrom, respondCaptchaPublic } from "@/lib/services/captcha-public"
 
 import {
   claimNextIngestJob,
@@ -98,9 +106,13 @@ function shortId(id: string): string {
   return id.slice(0, 8)
 }
 
-function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
+function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>, extraHeaders: Record<string, string> = {}): void {
   const payload = JSON.stringify(body)
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) })
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "content-length": Buffer.byteLength(payload),
+    ...extraHeaders,
+  })
   res.end(payload)
 }
 
@@ -255,12 +267,56 @@ async function handleHealth(_req: IncomingMessage, res: ServerResponse): Promise
     jobsColgados: hanging.length,
     dirtyDates,
     planillas,
+    // Diagnóstico de notificaciones (2026-10-30): permite distinguir "el
+    // worker no corre / no tiene Supabase / no tiene Slack" de "no había
+    // baches" sin entrar a la VPS. Solo booleanos: nunca se expone el valor.
+    notifications: {
+      enabled: process.env.NOTIFICATIONS_ENABLED !== "false",
+      slack: Boolean(process.env.SLACK_BOT_TOKEN?.trim()),
+      supabase: Boolean(
+        process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY,
+      ),
+      inWorkWindow: isWorkTime(now),
+    },
   })
 }
 
 export type IngestServer = {
   server: Server
   port: number
+}
+
+/** Ruta del dashboard público. URL pública: `<host>/captcha/stats`. */
+const CAPTCHA_STATS_PATH = "/captcha/stats"
+
+/**
+ * GET /captcha/stats — lectura pública de captcha para el dashboard externo.
+ *
+ * Delega en `respondCaptchaPublic` (el mismo núcleo que usa la ruta de Next) y
+ * sólo traduce a node:http. Fail-closed igual que el resto: sin secreto no hay
+ * datos. Un `x-api-token` repetido llega unido con ", " y no matchea → 403.
+ */
+async function handleCaptchaStats(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  method: string,
+): Promise<void> {
+  if (method !== "GET") {
+    sendJson(res, 405, { ok: false, error: "Método no permitido." }, { "Cache-Control": "no-store" })
+    return
+  }
+
+  const apiToken = req.headers["x-api-token"]
+  const authorization = req.headers.authorization
+  const response = await respondCaptchaPublic({
+    token: captchaPublicTokenFrom(
+      typeof authorization === "string" ? authorization : null,
+      typeof apiToken === "string" ? apiToken : null,
+    ),
+    searchParams: url.searchParams,
+  })
+  sendJson(res, response.status, response.body, response.headers)
 }
 
 /**
@@ -292,6 +348,8 @@ export async function startIngestServer(port: number = resolveIngestPort()): Pro
           await handleEnqueue(req, res)
         } else if (method === "GET" && url.pathname === "/ingest/status") {
           await handleStatus(req, res, url)
+        } else if (url.pathname === CAPTCHA_STATS_PATH) {
+          await handleCaptchaStats(req, res, url, method)
         } else {
           sendJson(res, 404, { ok: false, error: "No encontrado." })
         }

@@ -114,6 +114,39 @@ describe("Problema 1 — el modal de planilla muestra los cortitos con horario y
     assert.equal(morning[2]!.justified, true, "el flag de justificada viaja por gap")
   })
 
+  it("un hueco cortito partido por una reunión lista TODOS sus tramos (piso M en el padre)", () => {
+    // Padre de 6 min (M=2 min < 6 < 10) partido en 1 min + 5 min por el
+    // almuerzo/reunión: el bucket cuenta el padre completo; el audit debe
+    // listar los dos tramos aunque uno quede por debajo de M.
+    const split = [
+      {
+        fromIso: "2026-09-24T13:00:00.000Z",
+        toIso: "2026-09-24T13:01:00.000Z",
+        seconds: 60,
+        parentNetSeconds: 360,
+        kind: "gap" as const,
+      },
+      {
+        fromIso: "2026-09-24T13:01:00.000Z",
+        toIso: "2026-09-24T13:06:00.000Z",
+        seconds: 300,
+        parentNetSeconds: 360,
+        kind: "gap" as const,
+      },
+    ]
+    const rows = groupTimelineGapsByExcessBucket(split, DAY, TOL).get(excessBucketFormKey(DAY, "morning")) ?? []
+    assert.deepEqual(
+      rows.map((gap) => gap.excessSeconds),
+      [60, 300],
+      "cada tramo aporta su neto completo: Σ = el padre",
+    )
+    assert.equal(
+      rows.reduce((sum, gap) => sum + gap.excessSeconds, 0),
+      360,
+      "Σ aportes = neto del hueco padre (cierra con el bucket)",
+    )
+  })
+
   it("el bloque pinta período + cortitos sin repetir la fecha (forma del modal reportado)", () => {
     const html = renderBucket(groupTimelineGapsByExcessBucket(GAPS, DAY, TOL))
     assert.doesNotMatch(
@@ -251,10 +284,29 @@ describe("Fix PM 2026-10-11 — el modal de la PM arma los cortitos con las piez
     assert.match(dialog, /function auditFromServerPieces/, "helper de agrupación por fecha")
     assert.match(
       dialog,
-      /groupTimelineGapsByExcessBucket\(list, date, toleranceSeconds\)/,
-      "MISMA agrupación compartida que las superficies con timeline",
+      /auditPiecesByBucket\(pieces, toleranceSeconds\)/,
+      "delega en la MISMA agrupación compartida que las superficies con timeline",
     )
     assert.match(dialog, /auditByBucket=\{auditByBucket\}/, "el bucket sigue recibiendo el audit efectivo")
+  })
+
+  it("el MemberDayDialog (Supabase) prefiere el audit servido, no la timeline best-effort", () => {
+    const dialog = readSource("components/feature/seguimiento/member-dialog.tsx")
+    assert.match(
+      dialog,
+      /setServerAudit\(\{ pieces: result\.data\.auditGaps/,
+      "guarda las piezas que vienen con los buckets",
+    )
+    assert.match(
+      dialog,
+      /auditPiecesByBucket\(serverAudit\.pieces, serverAudit\.toleranceSeconds\)/,
+      "usa las piezas del server como fuente primaria",
+    )
+    assert.match(
+      dialog,
+      /groupTimelineGapsByExcessBucket\(timeline\.gaps/,
+      "la timeline queda como respaldo",
+    )
   })
 
   it("las tres superficies PM montan el diálogo sin audit propio (el server lo cubre)", () => {

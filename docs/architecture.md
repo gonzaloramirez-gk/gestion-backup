@@ -5,6 +5,185 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Notificaciones de bache: Slack 15 min + acumulado de 40 min (2026-10-30)
+
+**Qué**: el DM de Slack al supervisor por un bache cerrado arranca a los **15 min** (antes 20) y se suma una alerta de **bache acumulado del día**: cuando la inactividad de una persona llega a **40 min** —el mismo número de `/members/baches?periodo=personalizado&desde=hoy&hasta=hoy`, todas las iniciativas— se avisa in-app (`bache-accumulated`) al supervisor de su célula + la PM, y por Slack DM al supervisor con el desglose por iniciativa.
+
+**Cómo**:
+- `SLACK_BACHE_MIN_SECONDS` 20 → 15 min (`lib/domain/baches.ts`), compartido por los dos detectores (planilla y plataforma) e inter/intra.
+- `detectAccumulatedBache` (`lib/services/bache-accumulated.ts`, nuevo): corre `loadBachesOverview(hoy, hoy, null)` — el MISMO motor del overview/timeline/diálogo/dashboard PM — y dispara con `person.netSeconds` (la columna "Min. inactivos" de la vista). El desglose sale de `person.tasks`. Vive fuera de `seguimiento.ts` para no crear el ciclo `seguimiento ↔ baches-overview`.
+- Routing: `cellSupervisorTargets(personId)` (fallback supervisores de la célula) + rol PM; Slack solo a supervisores con email. `uniqueKey` `bache-acc:<person>:<date>` → una alerta por persona/día.
+- Worker: corre cada 15 min dentro de la ventana laboral (throttle propio) y loguea `[bache-acc] … candidatos/notificados`; `detectSheetGaps` dejó de ser mudo (`[sheet-gaps] … notificados`).
+
+**Reglas**:
+- El umbral in-app sigue en 10 min; entre 10 y 15 solo campanita.
+- El acumulado no recalcula nada: usa el overview canónico (bache + exceso, justificados y switches ya descontados).
+- "Acumulado en una iniciativa" queda cubierto por el total del día: si una sola alcanza 40, el total también, y el desglose lo muestra primero.
+- Diagnóstico 2026-10-30 (snapshot `data/tracker.db`): el pipeline persistió 4.488 avisos `gap` (3.722 planilla + 766 plataforma) con routing correcto y `slack_email` cargado. El snapshot ya tenía gaps ≥20 min apuntando a supervisores con email (1682 s, 1519 s) que debían haber mandado DM: **bajar el umbral a 15 no es el diagnóstico del silencio**, solo mejora la cobertura. La BD no registra entregas de Slack; para encontrar la causa real usar `GET /health` (`notifications.slack/supabase/inWorkWindow`) y los logs `[bache-acc]` / `[sheet-gaps]` / `[supa-gaps]` (token del worker, scope `users.lookupByEmail`, worker caído).
+
+---
+
+## Apercibimientos: registro disciplinario propio, no `time_off` (2026-10-30)
+
+**Qué**: un **apercibimiento** es un escalón por debajo de la sanción y se guarda como **registro propio** (`reprimands`, migration 117): una sola fecha, motivo y autor. **No** es una ausencia: no descuenta vacaciones, no bloquea la asignación de tareas y no pinta badges de sanción en guardias ni daily-tasks.
+
+**Cómo**:
+- `reprimands (id, person_id, date, note, created_by, created_at, updated_at, deleted_at, deleted_by)` — **person-scoped** (`people.id`), igual que el fan-out de sanciones: el registro sigue a la persona en todas sus células.
+- `lib/domain/reprimands.ts` valida puro (`parseReprimandFields`): fecha ISO obligatoria, motivo obligatorio ≤500, mensajes en español.
+- Carga: el **supervisor** desde `/calendar` (elige miembro) y desde la vista dinámica del miembro (`/members/[id]`, server action `createReprimandAction`); el **PM** solo desde la vista dinámica del matcheador (`/pm/matcheadores/[personId]`, `POST /api/pm/apercibimientos`, validación antes de la auth).
+- **Edición y baja lógica** (migration 118): se corrige fecha/motivo (`updated_at` avanza, `created_at` no se toca) y la baja marca `deleted_at`/`deleted_by` — la fila **nunca se borra** y desaparece de las listas. Super: server actions con scope de miembro/tenant; PM: `PATCH`/`DELETE /api/pm/apercibimientos/[id]` por id (es global).
+- Lectura: `ReprimandList` en ambas vistas dinámicas, con creado/editado visibles; el ledger del matcheador suma la fila "Apercibimientos".
+
+**Reglas**:
+- Un apercibimiento **nunca** entra a `time_off`: si necesita consecuencias operativas, se carga una sanción aparte.
+- Sin fecha de fin: se emite en un día, no cubre un rango.
+- El registro es de la persona, no del vínculo: supervisor y PM ven el mismo histórico.
+- Nada se borra físicamente: edición y baja son auditables (`created_at` inmutable, `updated_at`/`deleted_at`/`deleted_by`).
+
+---
+
+## Analytics: el bache diario ahora descuenta la rotación (2026-10-28)
+
+**Qué**: `initiative_daily_gap_stats` —el agregado que leen `/analytics` y `GET /api/analytics/daily` (API de RRHH)— se calculaba **por iniciativa y sin cobertura**, así que contaba como bache el tiempo que la persona había trabajado en OTRA iniciativa. Caso real: Daniel Camargo, 2026-10-21, 1P Legacy → **3 h 4 m** en analytics contra **28 min** en el modal de la iniciativa (ese día hizo 97 tareas en M6 y 63 en Tag KMI).
+
+**Cómo**:
+- `foldDeliveryGapStats(rows, coverage)` acepta la cobertura. `buildGapCoverageByUserDay(rows)` la arma agrupando por (día, usuario) y schema. `buildNetGaps` ya descarta los spans idle de la cobertura.
+- `recomputeInitiativeGapStatsForDates(dates)`: UNA query por rango trae las entregas de todas las iniciativas, calcula por día y reescribe la partición en un batch (DELETE + INSERT).
+- `syncAllInitiatives` corre el pase una vez por tick (throttle 10 min) con los días que tocó; el sync manual lo corre al vuelo (`force: true`). Después refresca `initiative_user_metrics`.
+- `scripts/recompute-gap-stats.ts`: backfill por rango (`--from/--to` o `--days`), dry-run por default, `--apply` para escribir.
+
+**Reglas**:
+- La cobertura es **la misma regla que el modal**: la persona trabajó en otra iniciativa → no es bache. Ahora los dos números coinciden.
+- Sólo se descuentan OTRAS iniciativas: una iniciativa nunca se auto-cubre.
+- `initiative_user_metrics` se refresca después del pase (se deriva de estos stats).
+
+**Costo**: el pase lee el día entero (todas las iniciativas) una vez y escribe ~3.600 filas. Con throttle de 10 min son ~32 pasadas/día; el número es de reporte, no de dashboard en vivo.
+
+**Pendiente**: los días históricos no se recalculan solos — hay que correr el script una vez. Y `sum_duration`/`sum_valid_duration` siguen inflados por las filas que quedaron abiertas (deuda anotada en la entrada de envolventes).
+
+---
+
+## Baches: las filas "envolventes" ya no emiten bache (2026-10-28)
+
+**Qué**: una fila de plataforma que quedó abierta mientras el agente hacía otras tareas ya no genera un bache que tapa trabajo real. Caso que lo disparó: `carla.boari` en 1P-1IF el 28/10 mostraba **1 h 7 min "En tarea" (11:48→14:01)** cuando en ese rango hizo **30 tareas**.
+
+**Cómo**: `trimEnvelopeIntervals()` en `lib/domain/seguimiento.ts`, aplicado al inicio de `buildNetGaps`. A todo intervalo que contiene **estrictamente** a otro se le restan los tramos cubiertos por los contenidos; lo que sobra son los pedazos no cubiertos, con la misma metadata (key/nombre/source). La **unión se preserva exacta**: ningún hueco real aparece ni desaparece, sólo cambia la atribución por tarea (y por lo tanto los self-baches).
+
+**Por qué pasaba**: con la RPC nueva, `duration = completed_at − captured_at`, y `captured_at` es **cuándo la plataforma le entrega la fila**, no cuándo empieza a trabajarla. La plataforma le entregó **dos filas en el mismo instante** (11:48:29); trabajó una y la otra quedó abierta hasta el cierre en bloque de las 14:01. Esa fila de 2 h 13 min contiene a las 30 reales; `isSelfIdx` le emitía un self-bache por neto ≥10 min.
+
+**Reglas**:
+- Sólo se recortan contenedores estrictos. Duplicados exactos y solapamientos parciales no se tocan.
+- El pedazo no cubierto de un contenedor **sí** cuenta como bache (ahí no hay trabajo registrado).
+- Es idempotente y vale para planilla y plataforma (el motor es compartido; las ventanas de planilla no emiten self-baches, así que su comportamiento no cambia).
+
+**Alcance**: corrige baches y `initiative_daily_gap_stats` en el próximo recompute de cada partición. **No** corrige `sum_duration` / `sum_valid_duration`: la fila de 2 h 13 min sigue sumando como "bruto trabajado" en analytics. Eso es otra decisión (recortar la duración al trabajo real), pendiente.
+
+---
+
+## Wordle: ranking partido en usuarios y supervisores (2026-10-28)
+
+**Qué**: el ranking dejó de ser una sola tabla. Ahora hay **dos**: usuarios (empleados) y supervisores (cuentas internas: `role` supervisor **y PM**). Una persona ve sólo la de usuarios; una cuenta interna ve la suya y, con una **flechita** debajo, despliega la de usuarios.
+
+**Cómo**:
+- `lib/wordle/ranking.ts`: `staffLeagueEmails()` resuelve los emails de liga de las cuentas internas contra la base principal (el wordle vive en `wordle.db`, no hay JOIN posible) y `splitRankingByStaff()` parte las filas. Compara normalizado y conserva el orden.
+- `app/api/wordle/ranking/route.ts`: el corte se hace en el **server**. A un empleado le viaja `supervisors: null` — no puede verla ni inspeccionando el JSON. `total` queda como la tabla por defecto del viewer para que el podio y el share sigan leyendo un solo campo.
+- `components/wordle-real/Ranking.tsx`: título "Supervisores" + disclosure con `ChevronRight` ("Ranking de usuarios (N)") sólo cuando `supervisors` viene como array.
+
+**Reglas**:
+- El corte es por **pertenencia a `users`** (supervisor o pm), no por el rol del viewer: un empleado con cuenta interna cuenta como interno, igual que `getWordleViewer`.
+- **El podio de fin de día y el texto de compartir heredan el corte** sin cambios de código: los dos leen `total`, que ya viene filtrado por categoría.
+- Los jugadores de test (`WORDLE_RANKING_HIDDEN_EMAILS`) se filtran antes del split: no aparecen en ninguna de las dos.
+
+**Ojo al liberar**: `WORDLE_SUPERVISORS_ONLY` sin setear = cerrado (sólo cuentas internas). Mientras siga así, el ranking de usuarios está vacío por diseño, no por bug.
+
+**Performance (regla 2026-10-27)**: una query extra por render del ranking (`SELECT role, slack_email, username FROM users`), sobre una tabla de decenas de filas y en paralelo con `getTotals`. Sin índice ni caché: no lo necesita.
+
+---
+
+## Justificaciones de baches sin frontera de célula (2026-10-28)
+
+**Qué**: cualquier supervisor puede justificar —y ve habilitado el botón para— baches de **cualquier célula**, en planilla y plataforma, ventana y exceso. Antes el server exigía pertenecer a la célula del member (`listSupervisorsByCelula`) o compartir al menos una célula con la persona.
+
+**Cómo**:
+- `lib/actions/gap-justifications-core.ts`: se eliminaron `isSupervisorOwnerOfMember` / `isSupervisorOwnerOfPerson` y sus 5 puntos de uso. El gate quedó en `role === "supervisor"`, que ya estaba al principio de `createGapJustificationCore` / `voidGapJustificationCore`.
+- `lib/actions/pm-dashboard-core.ts`: `ownsCell` (2 sitios) pasó a `isSupervisorViewer = viewer?.role === "supervisor"`; `buildExcessWindows` recibe ese flag.
+- La UI no cambió: los diálogos ya leían `canJustify` / `canVoid` del server, así que el cambio de gate se propaga solo.
+
+**Reglas que quedan**:
+- **PM**: read-only, sigue rechazada sin efecto en BD.
+- **Anular**: solo el AUTOR (`voidJustificationById`), sin importar rol ni célula. Se abrió justificar; la inmutabilidad no se tocó.
+- **Visibilidad**: el overview sigue scopeado por célula. Lo liberado es la ESCRITURA cuando ya estás en el bache (auditoría por `/seguimiento`, que sí permite abrir otras células).
+
+**Performance (regla 2026-10-27)**: el gate de célula hacía 2-3 queries por acción y por apertura de diálogo (user + member rows + `listSupervisorsByCelula`). Ahora es 1 query en create/void y **cero** en el diálogo (`viewer.role` ya viene en la sesión). El mismo resultado con menos round-trips.
+
+---
+
+## Regla permanente: medir antes de escribir (2026-10-27)
+
+**Regla**: ninguna implementación arranca sin haber mirado primero el costo. No es "optimizamos después": es decidir con números antes de escribir la primera línea. Si no sabés cuántas filas va a leer, todavía no estás listo para escribirla.
+
+Checklist mínimo antes de dar algo por terminado:
+
+1. **¿Cuántas filas lee?** Una query que puede tocar más de ~10K filas por request necesita índice o una tabla agregada. Las fuentes son `EXPLAIN QUERY PLAN` y el panel Top Queries de Turso (ordenado por rows read), no la intuición.
+2. **¿El índice cubre lo que la query PIDE, no sólo lo que filtra?** `(rpc_username, art_date)` no resuelve `MAX(rpc_full_name)`: SQLite escanea la tabla igual.
+3. **¿Hay N+1?** Un loop que consulta por elemento se convierte en un `IN` batcheado o en un preload único por render.
+4. **¿Se puede leer el agregado en vez del crudo?** `initiative_delivery_daily` (3,6K filas/mes) existe justamente para no escanear `initiative_deliveries` (620K).
+5. **¿La latencia son filas o round-trips?** 700 filas en 184 ms no es un problema de índice: es transferencia o un `SELECT` de más por render. La solución ahí es batchear, no indexar.
+6. **¿El WHERE es sargable?** Una función sobre la columna (`occurred_at AT TIME ZONE …`) anula el índice. El filtro va sobre la columna pelada, nunca sobre la expresión.
+7. **¿El dato ya está calculado en algún lado?** Antes de agregar una query, buscar si el agregado, la proyección o el caché ya tienen el número.
+
+**Por qué**: la auditoría del 2026-10-27 encontró tres queries que juntas leían ~730K filas por día de más, y el fix fueron dos `CREATE INDEX` (ver entrada siguiente). Ninguna era un error de lógica: eran decisiones tomadas sin medir.
+
+## Índices faltantes en el read path: −730K filas/día (2026-10-27)
+
+**Qué**: migración `115_read_path_indexes.sql` con tres índices. No se tocó una sola query: el planner los toma solo.
+
+| Query | Antes | Después | Índice |
+|---|---|---|---|
+| `preloadRpcMatches` (nombre real del usuario) | 368K filas · 3,56 s | ~5K · ms | `initiative_deliveries(rpc_username, rpc_full_name)` |
+| `employee_login_days WHERE login_log_id = ?` | 1,17K filas × 306/día | 1 fila × 306 | `employee_login_days(login_log_id)` |
+| `captcha_tasks` por `art_date` + `ORDER BY completed_at` | 745 queries ordenando el rango | sin sort | `captcha_tasks(art_date, completed_at)` |
+
+**Regla que deja**: los índices son parte del diseño de la query, no un afterthought. `(rpc_username, art_date)` parecía suficiente porque el WHERE estaba cubierto; el SELECT no.
+
+**Lo que se decidió NO optimizar** (y por qué), para que no se re-litigue:
+
+- `SELECT event_id FROM initiative_deliveries WHERE schema_id = ?` (117K filas × 2/día): ya es index-only por el PK `(schema_id, event_id)`. Esas 117K son las filas que devuelve, no un scan. El 1,7 s es transferencia.
+- `listDeliveryActorUsernames` (76,9K × 22): ya usa `idx_initiative_deliveries_range_cover` (covering). Lee el rango entero, no puede leer menos. Apuntarla a `initiative_delivery_daily` lo bajaría ~20×, pero esa función está documentada como "el raw es la fuente de verdad, no depende de particiones dirty": cambiarla por 9 s/día mete un acoplamiento que hoy no existe.
+- La proyección (552 queries × 184 ms): 705 filas por query. La latencia es transferencia de `events_json`. Se mejora batcheando, no indexando.
+
+---
+
+## Fix: timestamp de la carga manual en la zona de la hoja (2026-10-22)
+
+**Qué**: la columna A de la hoja `Events` se escribía en ART (UTC-3) mientras la planilla está configurada en **GMT-05:00 Bogotá**; las filas nuestras quedaban 2 h adelantadas respecto del insumo original (`17:20:23` vs `15:29:34`). El instante real era el mismo: `17:20:23 ART` = `15:20:23 Bogotá`, a ~9 min del insumo.
+
+**Cómo**: `formatSheetTimestamp` y `buildSheetRow` (`lib/domain/manual-loads.ts`) aceptan `timeZone`; el default es `DEFAULT_SHEET_TIME_ZONE = "America/Bogota"` para la hoja `Events`. `sheetConfig` (`lib/services/manual-loads-sheet.ts`) toma `GOOGLE_SHEETS_TIMEZONE` (default Bogotá) y valida que sea una zona IANA; `pushLoadToSheet` pasa esa zona a la fila. `created_at` sigue guardado en UTC y `work_date` sigue siendo el día ART (día laboral).
+
+**Reglas**: una columna de fecha/hora compartida con otro sistema se escribe en la zona de la hoja, no en la zona de la app. `GOOGLE_SHEETS_TIMEZONE` debe coincidir con `Archivo → Configuración → Zona horaria` de la planilla. Test: `tests/manual-loads.test.ts` (default Bogotá, override explícito y push con la zona de la config).
+
+---
+
+## Fix: el modal de seguimiento no colapsaba las sesiones con el mismo arranque (2026-10-22)
+
+**Qué**: el modal de `/seguimiento` ("Baches del día") seguía mostrando DOS self-baches "En tarea" idénticos para una misma sesión de plataforma, aunque el resto de las superficies ya la contaba una sola vez. Caso real (snapshot de producción 2026-10-22, M6 `5c4394e4`, Maximiliano Ferrioli): `14:47→15:07` y `15:07→15:23` duplicados, `7 gaps · 2h 7min` en el header y las dos filas matcheando la misma justificación "Bache repetido". Los pares del snapshot (`event 669675/669677` y `671272/671287`) tienen `task_id` distinto y arranques derivados dentro de ±1 s: es el artefacto upstream de la RPC documentado el 2026-10-15, no trabajo paralelo.
+
+**Cómo**: `buildSingleModalGaps` (`components/feature/seguimiento/member-dialog.tsx`) arma sus intervalos desde las entregas crudas; ahora aplica `dedupeDeliveries` ANTES de construirlos. Ese helper ya incluye `collapseSameStartSessions`, igual que `toTaskViews`, el overview, las ventanas del server y analytics. Con el colapso, el día pasa de 7 gaps / 7644 s a 5 gaps / 5509 s (1h 32m). Test de regresión: `tests/baches-modal-same-start.test.ts` (pares reales + guard de arranques separados por más del épsilon).
+
+**Reglas**: la lista de baches del drill-down usa la MISMA fuente canónica deduplicada que el header y las ventanas justificables; ninguna superficie de display vuelve a armar intervalos desde filas crudas. La causa raíz upstream (la "condición de corte" de la plataforma que no filtra la segunda tarea) sigue pendiente de corrección del lado Supabase.
+
+---
+
+## Fix: colapso de sesiones con el MISMO arranque — doble bache "En tarea" en plataforma (2026-10-15)
+
+**Qué**: una iniciativa de plataforma (5c4394e4) mostraba DOS self-baches "En tarea" superpuestos para una misma sesión de trabajo: 11 min [09:40→09:51] + 18 min [09:40→09:57] (caso ext_reynoale, 2026-10-15). La RPC `get_initiative_task_times` emite DOS entregas con **task_id distinto** para la MISMA sesión: la duración de cada fila se mide desde el mismo arranque `S = submitted_at − duration_seconds` (durB − durA = delta exacto entre submits; 1058 − 672 = 386 s = 09:57:45 − 09:51:19). En la ventana 09:30–11:00 de ese día: 48 pares del mismo arranque (±2 s) sobre 33 usuarios, 9 con ambas tareas ≥ 10 min. El dedupe canónico por `(schema_id, task_id)` no podía colapsarlos (ids distintos) y `buildNetGaps` emite un self por cada tarea ≥ 10 min net (tarea-y-espera).
+
+**Cómo**: fuente única `collapseSameStartSessions` (`lib/domain/seguimiento.ts`): filas de PLATAFORMA (schema_id no vacío, nunca `sheets:*`) del mismo `(schema_id, username normalizado)` con arranques dentro de ±2 s (`SAME_START_SESSION_EPSILON_MS`) son UNA sesión: sobrevive la de mayor `submitted_at` (el envelope — su intervalo contiene a las demás) y el resto se descarta. Se aplica DENTRO de `dedupeDeliveries` (después del dedupe por `(schema, task)`): lo heredan folds diarios (077/082/084/106), drill-downs, timelines unificadas, analytics v1 y user-day-time; y explícita en los dos caminos que arman intervalos por fuera: `buildSupabaseBaches` (`baches-overview`, overview PM) y `getSupabaseBacheWindows` (`pm-dashboard-core`). El adapt client-side del drill-down (`member-dialog.toTaskViews`) ahora propaga `schema_id`/`rpc_username` para que el colapso pueda agrupar ahí también.
+
+**Reglas**: dos tareas del mismo usuario arrancando en el mismo instante SON una sesión (artefacto de la emisión, no trabajo paralelo). Planilla (schema vacío / `sheets:*`) y la rotación entre iniciativas (schemas distintos) NUNCA colapsan. El colapso también corrige el conteo de tareas (cuenta 1 — el número real). Tests: `tests/same-start-sessions.test.ts` (caso real 672/1058 → un self de 1058 s + guards de alcance/épsilon/idempotencia). Suite completa (2163 tests) sin regresiones nuevas — 6 fallos pre-existentes verificados contra baseline. Pendientes: (1) las fechas ya persistidas con el artefacto se corrigen cuando su fold se recompute (las recientes se recomputan solas en el próximo sync); (2) causa raíz upstream — la "condición de corte" de la plataforma no filtra la segunda tarea (reportar al equipo Supabase; su fix no limpia el histórico por sí solo).
+
+---
+
 ## Auditoría de promedios y badges de baches: el INTRA entra al reporte y el switch sale del promedio (2026-09-30)
 
 **Qué** (auditoría de badges/promedios contra el modelo de arriba, mismo día):
@@ -1639,7 +1818,7 @@ Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`)
 
 **Tarea 3 — IMPLEMENTADA (2026-09-16, hacia adelante)**: las 2 superficies de PLANILLA sin cobertura cross-task/cross-source (`task-sheet-detail` y cards/KPI "Min. inactivos" del dashboard PM) leían `task_daily_stats`/`gap_windows_json`, que no aplicaban cobertura. Ahora la cobertura se aplica **en el writer** (`recomputeTaskSheetDates`), solo sobre las fechas afectadas:
 
-1. **Cobertura por (miembro, fecha)**: `loadSheetCoverageByMemberDate` junta (a) filas de OTRA tarea de planilla de esos miembros/fechas (`listSheetRowsByMembersAndDate`, 1 query por fecha afectada) y (b) entregas Supabase de esas personas/fechas (`loadSupabaseWorkByPersonByDates`, 1 query por fecha + 1 pasada de matches). La regla de solape es la MISMA del dominio (`externalCoverNames` → `isCoveredByWindows`): overlap estricto de interiores (el borde no cubre), sin prorrateo, nombres deduplicados.
+1. **Cobertura por (miembro, fecha)**: `loadSheetCoverageByMemberDate` junta (a) filas de OTRA tarea de planilla de esos miembros/fechas (`listSheetRowsByMembersAndDate`, 1 query por fecha afectada) y (b) entregas Supabase de esas personas/fechas (`loadSupabaseWorkByPersonByDates`, 1 query por fecha + 1 pasada de matches). La regla de solape es la MISMA del dominio (`externalCoverNames` → `isCoveredByWindows`): overlap estricto de interiores (el borde no cubre), sin prorrateo, nombres deduplicados. **Ojo (2026-10-20)**: el overview de baches prorratea por encima de estos tramos; el writer persistido de stats y `task-sheet-detail` siguen con la marca por ventana entera (pendiente de writer + backfill).
 2. **Orden cobertura → flex**: `markCoveredGaps` separa los tramos cubiertos de los sobrevivientes; `total_gap_seconds`/`max_gap_seconds`/`gap_count` persistidos SOLO suman sobrevivientes y el permitido flexible (`flexAutoSecondsOfDayGaps`) se consume únicamente con sobrevivientes — idéntico al overview. Un tramo cubierto no consume permitido (test dedicado).
 3. **Marcado para la UI**: el payload derivado guarda esos tramos en `gapDetails` con `coveredBy: string[]` (segundos intactos, sin prorrateo). `task-sheet-detail.tsx` los pinta gris neutro (`COVERED_BAR_COLOR`) y la card dice "Cambio de iniciativa · trabajó en X" en lugar de Descanso/Descanso largo (nunca ámbar/rojo); la barra y las cards siguen sincronizadas por `from|to`.
 4. **Idle-spans excluidos**: `loadSupabaseWorkByPersonByDates` descarta los bloques que `isIdleSpan` marca como inactividad probada (≥60 min cubriendo el almuerzo sin heartbeat). Sin esto, un bloque fantasma de 4 h tapaba huecos reales de planilla y el stat decía 0 mientras el front mostraba el bache (encontrado en la parity sobre copia de prod).
@@ -1655,7 +1834,7 @@ Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`)
 **Qué resuelve** (decisión del usuario, reemplaza al "Timelines por iniciativa intactas" de la entrada anterior): en `/seguimiento`, al abrir una iniciativa, el hueco en el que la persona estaba **trabajando en otra iniciativa** se pintaba rojo (descanso/descanso-largo) porque `buildDayTimeline` solo ve las filas de SU schema. Ahora ese tramo se pinta neutro y se marca el cambio de iniciativa.
 
 **Qué se implementó** (opt-in, blast radius cero por defecto):
-1. **`lib/domain/seguimiento.ts`**: `buildDayTimeline` acepta `externalWork?: Array<{ startMs, endMs, initiativeName }>` (`TimelineOptions`, opcional). Cada gap que solapa trabajo externo (overlap estricto de interiores — el borde NO cubre — y **sin prorrateo**: cualquier solape marca el hueco entero, espejo del overview de baches) lleva `coveredByInitiative` (nombres display deduplicados, fallback `"otra iniciativa"`), sale de `totals.gapSeconds` y suma a `totals.coveredGapSeconds` (mismo bucket que la timeline unificada). Sin la opción (o sin solapes) el resultado es EXACTAMENTE el de siempre: mismos gaps, severidades, `activePct` y shape de `totals`.
+1. **`lib/domain/seguimiento.ts`**: `buildDayTimeline` acepta `externalWork?: Array<{ startMs, endMs, initiativeName }>` (`TimelineOptions`, opcional). Cada gap que solapa trabajo externo (overlap estricto de interiores — el borde NO cubre) se parte con la primitiva de cobertura: el tramo realmente solapado viaja como un gap propio con `coveredByInitiative` (nombres display deduplicados, fallback `"otra iniciativa"`) y el remanente queda como bache con sus `seconds`/`pieces` reducidos. **Prorrateo por solape real** (decisión usuario 2026-10-20; supersede el "sin prorrateo" de 2026-09-16/28): una sesión de 15 min dentro de un bache de 92 min resta 15 min, no 92. Los tramos cubiertos salen de `totals.gapSeconds` y suman a `totals.coveredGapSeconds` por sus segundos reales. Sin la opción (o sin solapes) el resultado es EXACTAMENTE el de siempre: mismos gaps, severidades, `activePct` y shape de `totals`.
 2. **`lib/services/seguimiento.ts`**: `loadExternalWorkByPerson` carga las entregas de la MISMA persona/fecha en OTROS schemas con **UNA query** (`listDeliveriesByDate`, que ya trae `initiative_name` del JOIN) + `preloadRpcMatches` solo para usernames no resueltos (0 si el caller ya los pasó). Se usa en `buildDailyReport` (roster completo) y en `getMemberDayTimeline` (drill-down); con `schemaId` null **no consulta nada** (la vista ya incluye todas las iniciativas). El reporte de rango agrega 1 query por día con movimiento (mismo orden que su query de justificados por día, nunca por miembro).
 3. **UI** (`member-timeline.tsx` + `seguimiento-view.tsx`): `timelineGapPaint` devuelve el gris "Cambio de iniciativa" (nunca rojo/ámbar) también para `coveredByInitiative`; el tooltip dice "Cambio de iniciativa: trabajó en X (no es inactividad)"; la card agrega el badge "Trabajó en X" y NO muestra "En tarea"/"Entre tareas" en tramos cubiertos; el header muestra "N en otra iniciativa"; `timelineGapSplit` y los `gapBuckets` del donut excluyen los tramos cubiertos (el tiempo cubierto no es descanso). Sirve igual para el timeline completo y el compacto (misma decisión de pintado, barra ↔ cards).
 4. **Drill-down del miembro (2026-09-16, segunda pasada)**: las filas por tarea (`toTaskViews`) también reciben la cobertura (`getMemberDayExternalWork`, misma fuente/regla que el timeline vía `externalCoverNames`): la fila y/o el tramo posterior cubiertos se rotulan "Cambio de iniciativa · trabajó en X", NO dicen `(bache)` ni "En tarea"/"Entre tareas", y salen del neto pendiente (contador aparte en el header). La cobertura se aplica por ÁTOMO (fila self / tramo ≥10 min) antes del flex, igual que el overview ⇒ drill-down, overview y timeline dan los mismos segundos/conteos (test de consistencia con literales).
@@ -1678,6 +1857,21 @@ Detalle Sheets scoped ≤7 días (`listSheetRowsByMembers` + `listStatsByDates`)
 
 - **Histórico de planilla**: la cobertura del writer es **hacia adelante** — una fecha que no se re-sincroniza conserva los `total_gap_seconds`/`gap_count` que ya tenía (no se reescribe pasado). El overview, que recalcula siempre, puede mostrar menos baches que el stat de un día viejo.
 - **Diálogo de justificación con path planilla** (`getBacheWindowsCore`): recomputa crudo a propósito (no lee cobertura cross-task) — es el flujo de justificar baches, no un agregado de totales.
+
+---
+
+## Paridad baches PM ↔ supervisor: cobertura prorrateada + CAPTCHA (2026-10-20)
+
+**Qué resuelve** (caso reportado, Search 1P Legacy / Maria del Carmen Nicole Fernandez): el PM listaba un self-bache de 92′ (15:25→17:12) mientras el supervisor lo mostraba como "1 h 32 min en otra iniciativa · Captcha", con 0 baches y 100% activo. Causa doble: (1) captcha se inyectaba solo en `lib/services/seguimiento.ts` (`loadExternalWorkByPerson*`), nunca en `lib/services/baches-overview.ts`; (2) `unionCoverNames` descartaba la ventana PADRE entera por cualquier solape, así que 14.5′ de captcha borraban 92′ (incluido el tramo 16:15→17:12, sin captcha).
+
+**Qué se implementó**:
+1. **`lib/domain/coverage.ts`** (nuevo, puro): `splitRangeByCoverage` / `coverageSecondsOf` / `splitDaySecondsRangeByCoverage`. Recorta cobertura al rango, une solapes antes de restar (no descuenta dos veces), respeta el borde (solo interiores) y devuelve tramos cubiertos + no cubiertos.
+2. **`lib/domain/seguimiento.ts`**: `unionCoverage` (nombres + segundos + partes) es la fuente única; `unionCoverNames` queda como wrapper de nombres. `buildNetGaps` acepta `coverage` y prorratea por pieza: `seconds`/`pieces` = remanente NO cubierto, `coverageHits` = tramos cubiertos. `buildDayTimeline` y `buildUnifiedDayTimeline` emiten esos tramos como gaps `coveredByInitiative` propios (mismo render gris) y calculan `coveredGapSeconds`/`gapSeconds` por segundos reales. `buildSingleModalGaps` usa los switches del server + `externalWork` como cobertura (ya no dropea el hueco entero).
+3. **PM overview** (`baches-overview.ts`): captcha entra como fuente de primer nivel (`loadCaptchaWorkByPersonByDate`, sesiones ≥10 min, puente ≤120 s) SOLO al mapa de cobertura de PLATAFORMA (el path de planilla conserva su paridad tarea↔modal). Los baches de plataforma y planilla se prorratean; el resto de la ventana sigue como bache con la MISMA identidad `date|from|to` (justificaciones intactas). Los tramos cubiertos van a `switches`.
+4. **Supervisor server** (`pm-dashboard-core.ts`): captcha + otros schemas como cobertura del canónico; switches y baches prorrateados en ambos paths (plataforma y planilla).
+5. **Reporte canónico** (`bache-summary.ts`): `splitByCoverage` recibe `{names, coveredSeconds}` y resta solo el solape; `seguimiento.ts` cablea `unionCoverage`.
+
+**Invariante**: misma persona+día+iniciativa → mismos minutos de bache y mismos switches en PM, supervisor, diálogo y reporte. El remanente de un bache parcial ≥10 min sigue justificable; el `<10 min` no se lista. Regresión: `tests/baches-captcha-parity.test.ts` (caso 2026-10-20: 77′ bache + 14.5′ captcha en ambas superficies) y `tests/coverage-prorating.test.ts`.
 
 ---
 
@@ -1984,7 +2178,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - **Solo `active` descuenta**; `voided` sigue como bache normal (nunca llega al índice).
 - **Descontar ≠ borrar**: lo justificado resta tiempo y conteo pendientes pero la fila/motivo quedan visibles en todas las vistas y roles.
-- **Permisos intactos**: solo el supervisor crea/anula (dueño de célula + autor); la PM es read-only.
+- **Permisos intactos**: solo el supervisor crea/anula (dueño de célula + autor); la PM es read-only. **(SUPERADO 2026-10-28: el gate de célula se eliminó; anular sigue siendo solo del autor — ver entrada superior.)**
 - **Crudos intactos para display**: `totalSeconds`/`bacheCount`/`minutes` no cambian; el neto (`netSeconds`/`netCount`/`unjustifiedMinutes`) es lo que ordena y totaliza.
 
 ### Pendientes conocidos
@@ -2122,7 +2316,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 2. **Repo `lib/db/repos/gap-justifications.ts`**: anclaje dual — sheets por (task, member) con person_id NULL, Supabase por (task, person) con member_id "" (`isSupabaseTaskId`, `gapJustificationKey(..., personId?)`, `listActiveForTaskPerson`). `getActiveForRange` trae ambas variantes; `listHistoryGrouped` hace JOIN a `initiatives` para el título Supabase y agrupa super → persona (personName/personId + primera célula del roster).
 3. **Service `lib/services/pm-dashboard.ts`**: `TopBacheRow` y `GapMemberLeader` ganan `personId?: string`; las filas Supabase lo propagan (general top-10 y top-personas) y el split `justifiedMinutes`/`unjustifiedMinutes` resta activas por persona con el mismo tope al total crudo que sheets (`bacheTone()` sin cambios).
 4. **Core + actions**: `getBacheWindowsCore(taskId, memberId, desde, hasta, viewer, personId?)` — si `taskId` empieza con `supabase:`, computa ventanas desde `listDeliveriesByRangeAndSchema` + `preloadRpcMatches` + `buildDayTimeline` con el mismo filtro `>= BACHE_MIN_SECONDS` del servicio (threshold 10 min) y adjunta justificaciones por persona con `canJustify`/`canVoid`. Wrapper `getBacheWindowsAction(..., personId?)` y `BachePersonDialog({personId})` lo propagan; `clickable()` exige memberId O personId.
-5. **Permiso (`lib/actions/gap-justifications-core.ts`)**: `isSupervisorOwnerOfPerson` (≥1 member row con ese person_id en una célula del supervisor, vía `listSupervisorsByCelula`; fallback al owner sin célula). Crear/anular Supabase solo ese supervisor; PM siempre read-only; void además solo autor + status active; motivo/link inmutables.
+5. **Permiso (`lib/actions/gap-justifications-core.ts`)**: `isSupervisorOwnerOfPerson` (≥1 member row con ese person_id en una célula del supervisor, vía `listSupervisorsByCelula`; fallback al owner sin célula). Crear/anular Supabase solo ese supervisor; PM siempre read-only; void además solo autor + status active; motivo/link inmutables. **(SUPERADO 2026-10-28: cualquier supervisor justifica cualquier célula — ver entrada superior.)**
 6. **UI**: claves de lista con personId (sin colisiones por member ""), historial con key por persona.
 7. **Tests `tests/gap-justifications-supabase.test.ts`**: repo por persona, permiso (otra célula y PM rechazados), core con ventana 07:00→07:18 justificada y split del dashboard.
 
@@ -2147,7 +2341,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 **Qué se implementó**:
 1. **Migración `065_gap_justifications.sql`**: tabla `gap_justifications` (id, task_id, member_id, gap_date, window_from/window_to "HH:MM", minutes, motive NOT NULL, link NULL, author_user_id, status 'active'|'voided', created_at, voided_at NULL) + índice (task_id, member_id, gap_date). Row type en `lib/db/schema.ts`.
 2. **Repo `lib/db/repos/gap-justifications.ts`** (patrón login-logs): `createJustification` (valida motivo no vacío, link solo http(s)), `voidJustificationById` (idempotente; solo el autor), `getActiveForRange` (join del dashboard, UNA query), `listActiveForTaskMember` (diálogo, con nombre del autor) y `listHistoryGrouped` (super → usuario con tasks/members/users en UNA query, incluye anuladas). Clave de anclaje `task|member|fecha|desde|hasta`.
-3. **Core + actions** (`lib/actions/gap-justifications-core.ts` testeable + wrappers `gap-justifications.ts`): `createGapJustificationCore` / `voidGapJustificationCore` con permiso autoritativo (supervisor dueño de la célula vía `listSupervisorsByCelula`; PM rechazada sin efecto en BD). `getBacheWindowsCore` ahora acepta viewer y cada ventana trae `justification` + `canJustify`/`canVoid` (el wrapper `pm-dashboard.ts` resuelve la sesión).
+3. **Core + actions** (`lib/actions/gap-justifications-core.ts` testeable + wrappers `gap-justifications.ts`): `createGapJustificationCore` / `voidGapJustificationCore` con permiso autoritativo (supervisor dueño de la célula vía `listSupervisorsByCelula`; PM rechazada sin efecto en BD). **(SUPERADO 2026-10-28: el gate de célula se eliminó — ver entrada superior.)** `getBacheWindowsCore` ahora acepta viewer y cada ventana trae `justification` + `canJustify`/`canVoid` (el wrapper `pm-dashboard.ts` resuelve la sesión).
 4. **Service `lib/services/pm-dashboard.ts`**: `TopBacheRow` y `GapMemberLeader` con split `justifiedMinutes`/`unjustifiedMinutes` (UNA query extra de activas, match en memoria por (task, member[, fecha]) con tope en el total crudo). Tono en `bacheTone()` (`lib/domain/baches.ts`, compartido con la UI).
 5. **UI**: ranking general y top-personas muestran ambos números inline (rojo sin justificar + azul justificado, chip "Justificado" si todo); `BachePersonDialog` ancla justificadas arriba (motivo + "Ver link justificado" en pestaña nueva + autor/fecha + Anular del autor) y formulario motivo/link en las sin justificar (PM: solo lectura). Nueva sección "Justificaciones" en `/pm/actividad` (mismos filtros desde/hasta). Botón "Justificar" por bache en `task-sheet-detail` (solo supervisor, solo su célula; PM readOnly sin botón).
 6. **Azul**: `PM_SEMANTIC.justified` (`#3b82f6`) + clases `text-blue-600 dark:text-blue-400` / `bg-blue-500/10` (mismo patrón que amber/destructive; dark mode OK).
@@ -2471,7 +2665,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - **Misma clave en lectura y escritura**: Supabase ancla por persona (`supabase:<schema>|personId|fecha|desde|hasta` HH:MM exacto); sheets por member. Solo `active` descuenta; `voided` nunca.
 - **Se descuenta el aporte, no la ventana**: card/día, overview, PM y diálogo usan `min(wall, net)` por ventana con tope al total; el crudo y el badge/contéo no cambian.
-- **Permisos intactos**: solo el supervisor dueño de la célula justifica/anula (PM read-only); el diálogo resuelve `canJustify`/`canVoid` en el server.
+- **Permisos intactos**: solo el supervisor dueño de la célula justifica/anula (PM read-only); el diálogo resuelve `canJustify`/`canVoid` en el server. **(SUPERADO 2026-10-28: cualquier supervisor, cualquier célula — ver entrada superior.)**
 
 ### Pendientes conocidos
 
@@ -2493,7 +2687,7 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 
 - **Misma clave y mismo diálogo**: Supabase ancla por persona (`supabase:<schema>|personId|fecha|desde|hasta` HH:MM); sheets por member — el diálogo y el clamp/validación no se duplican.
 - **Se descuenta el aporte, no la ventana**: listado minutes-aware (`min(seconds, justified)`, tope al total); el crudo y el conteo no cambian; con cruce el gap suma contenidas.
-- **Permisos intactos**: solo supervisor dueño justifica/anula (server `canJustify`/`canVoid`); PM read-only ve badges sin botones.
+- **Permisos intactos**: solo supervisor dueño justifica/anula (server `canJustify`/`canVoid`); PM read-only ve badges sin botones. **(SUPERADO 2026-10-28: cualquier supervisor, cualquier célula — ver entrada superior.)**
 
 ### Pendientes conocidos
 
@@ -2505,6 +2699,42 @@ Headers baches a ≤2 líneas ("Tarea ≥10′ o espera ≥10′ · sin almuerzo
 ## Fix: timeline-justificado-azul (2026-09-15)
 
 **Qué resuelve**: el bache justificado (Benjamin Aranda 10:06→10:21 15', badge Justificado, 0 pendientes) seguía ámbar/rojo en `MemberTimeline`; ahora `DayTimelineGap` lleva `justified/justifiedBy/justifiedDate` (match exacto `fecha|desde|hasta` HH:MM ART como el diálogo, vía `TimelineJustifiedOptions` en `buildDayTimeline`/`buildUnifiedDayTimeline` + `buildDailyReport`/`getMemberDayTimeline` con UNA query con autor) y el render pinta azul barra/cards/tooltips ("Justificado por X · fecha") en compact y full con split pendiente/justificado en el header y leyenda azul — severidad y totales intactos. Tests `tests/timeline-justified-blue.test.ts` (Supabase + Sheets, full + compact, regresión pendiente); `tsc`/`eslint` limpios.
+
+---
+
+## Fix: tiempo-efectivo-cruce-iniciativas (2026-10-29)
+
+**Qué resuelve**: una entrega deriva su inicio como `submitted_at − duration_seconds`; si la tarea quedó abierta mientras la persona entregaba en otra iniciativa, el mismo minuto se contaba dos veces (`initiative_user_time_days.net_seconds` por iniciativa). Caso auditado 20/10 `ext_gusalced`: 26.842 s netos contra 19.869 s reales.
+
+**Qué se implementó**:
+1. Migración **116**: columnas `effective_union_seconds`, `effective_intervals_json`, `net_effective_seconds`, `net_effective_intervals_json` en `initiative_user_time_days`. Las crudas (`union_seconds`, `net_seconds`, `intervals_json`, `net_intervals_json`) NO cambian de semántica.
+2. Puro `foldEffectiveUserDayUnion` (`lib/domain/user-day-time.ts`): barrido por (persona, día) ordenado por fin; cada entrega **reclama los segundos que ninguna entrega anterior ya reclamó**, así una tarea anidada conserva su prefijo libre y la franja disputada queda para la que la cerró primero. Los tramos se fusionan en ms y los huecos de hasta 1 s se absorben (resolución del payload); los escalares se calculan en ms, no sumando tramos redondeados.
+3. Writer `recomputeEffectiveUserDays` (`lib/db/repos/initiatives.ts`): UNA lectura por rango con TODAS las iniciativas y `replaceEffectiveUserDayTime`; invalida las filas de las otras iniciativas del mismo (persona, día). Se dispara en `upsertDelivery`/`upsertDeliveriesBatch` (best-effort, limpiando a NULL si falla), `deleteInitiative`, `repairDirtyDeliveryProjection` y `backfillDeliveryDaily`.
+4. `/analytics` por iniciativa (`getInitiativeTimes`) usa el efectivo con fallback a la cruda cuando la columna es NULL (`rowEffectiveSeconds`).
+5. Backfill `scripts/backfill-user-day-effective.ts` (`npm run backfill:user-day-effective`), idempotente y reanudable desde 2026-09-01.
+
+### Reglas de negocio
+
+- Una persona no trabaja dos tareas a la vez: los segundos que ya reclamó una entrega anterior no se atribuyen a una tarea abierta. Si la tarea abierta contiene a otra, conserva las partes que nadie cubrió.
+- El alcance es plataforma (`source = 'supabase'`): la planilla registra `timestamp_start` real y sus claves son `memberId`.
+- Los escalares efectivos se calculan en milisegundos (una cadena densa de entregas perdería minutos si se sumaran los tramos redondeados); el payload queda en segundos y puede diferir del escalar en decenas de segundos. Los totales se leen del escalar, nunca sumando el payload.
+- La suma entre iniciativas de un día es la unión real: ningún minuto se cuenta dos veces.
+
+---
+
+## Feature: renombrar-iniciativas (2026-10-29)
+
+**Qué resuelve**: las iniciativas de plataforma se mostraban con el `table_name` crudo (`iniciativas_1p_3if_1793276612181`) y no había forma de editarlo. El sync solo usa ese nombre al CREAR una iniciativa desconocida; después conserva `initiatives.name` (`supabase-sync.ts`, `resolvedName`), así que el rename persiste.
+
+**Qué se implementó**:
+1. `renameSupabaseInitiativeAction` (solo supervisor) con validación pura `normalizeInitiativeName` (`lib/domain/initiative-name.ts`): trim, espacios colapsados, 1–80 caracteres.
+2. `updateInitiativeConfig` acepta `name` (misma vía que tolerancia/archivado; no pisa las otras columnas).
+3. La fila de configuración de `/seguimiento` suma el campo **Nombre visible** al formulario que ya editaba el máximo tolerable.
+
+### Reglas de negocio
+
+- El nombre es solo de presentación: `schema_id` sigue siendo la identidad (APIs y joins).
+- El rename aplica a `/seguimiento`, `/analytics` y `/pm/seguimiento` (se revalidan las tres).
 
 ---
 

@@ -170,29 +170,29 @@ describe("exceso de plataforma — justificación end-to-end (F6.5)", () => {
     assert.equal(after.data.excess[0].canJustify, false, "el período quedó cerrado")
   })
 
-  it("un supervisor de OTRA célula no puede crear ni anular", async () => {
+  it("un supervisor de OTRA célula también justifica (cualquier célula)", async () => {
     await seedSupervisor(SUP, "Alfa")
     await seedSupervisor(OTHER, "Beta")
     await seedPersonAndMember(SUP)
     await seedCanonical()
 
-    const rejected = await createGapJustificationCore(OTHER, {
+    const foreign = await createGapJustificationCore(OTHER, {
       taskId: TASK_ID,
       memberId: "",
       personId: PERSON,
       gapDate: DATE,
       minutes: 30,
-      motive: "intento ajeno",
+      motive: "justifica otra célula",
 
       anchorKind: "excess",
       excessPeriod: "morning",
     })
-    assert.equal(rejected.ok, false)
+    assert.equal(foreign.ok, true)
 
-    // El diálogo del ajeno tampoco habilita la acción.
+    // El diálogo del viewer ajeno también habilita la acción (queda pendiente).
     const otherView = await getBacheWindowsCore(TASK_ID, "", FROM, TO, { userId: OTHER, role: "supervisor" }, PERSON)
     assert.ok(otherView.ok)
-    assert.equal(otherView.data.excess[0].canJustify, false)
+    assert.equal(otherView.data.excess[0].canJustify, true)
   })
 
   it("sin exceso pendiente el create se rechaza con mensaje claro", async () => {

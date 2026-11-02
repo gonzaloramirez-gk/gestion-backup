@@ -12,11 +12,13 @@ import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
 import {
+  detectIpIntel,
   detectLocationChange,
   detectLoginSignals,
   isLateLogin,
   type LoginSignalsInput,
 } from "@/lib/services/notifications"
+import type { IpIntel } from "@/lib/domain/ip-intel"
 import { insertLog } from "@/lib/db/repos/login-logs"
 import { resetDb, testDb } from "./helpers/db"
 
@@ -229,5 +231,59 @@ describe("detectLocationChange — segunda pasada del geolocate", () => {
     )
     await detectLocationChange({ logId: "log-current", personId: "juan.perez", location: "Buenos Aires, Buenos Aires" })
     assert.equal((await allNotifications()).filter((n) => n.type === "location-change").length, 0)
+  })
+})
+
+describe("detectIpIntel — señal VPN/proxy (migración 108)", () => {
+  function intel(risk: IpIntel["risk"]): IpIntel {
+    return {
+      ipinfo: { country: "AR", asn: "AS7303", org: "Telecom Argentina", location: "Rosario, Santa Fe" },
+      iplogs: {
+        isVpn: risk === "vpn",
+        isProxy: false,
+        verdict: risk === "vpn" ? "vpn_detected" : "clean",
+        score: 0.9,
+        confidence: 0.8,
+        signals: risk === "vpn" ? ["known_vpn_exact"] : [],
+        requestId: "req_1",
+      },
+      risk,
+    }
+  }
+
+  function signal(logId: string, risk: IpIntel["risk"]) {
+    return { logId, personId: "juan.perez", email: "juan.perez@grupokelsoft.com", intel: intel(risk) }
+  }
+
+  it("vpn y suspicious notifican; none no genera fila", async () => {
+    await seedPersonAndLogs(["8.8.8.8"], [null])
+    await detectIpIntel(signal("log-vpn", "vpn"))
+    await detectIpIntel(signal("log-sus", "suspicious"))
+    await detectIpIntel(signal("log-none", "none"))
+
+    const rows = (await allNotifications()).filter((n) => n.type === "vpn-proxy")
+    // Una fila por audiencia (supervisor + PM, igual que late-login): lo que
+    // importa es QUÉ señales se materializaron, no cuántas audiencias tenga hoy.
+    const signalled = [...new Set(rows.map((n) => n.unique_key.split(":")[1]))].sort()
+    assert.deepEqual(signalled, ["log-sus", "log-vpn"])
+  })
+
+  it("idempotente: la misma señal no re-notifica", async () => {
+    await seedPersonAndLogs(["8.8.8.8"], [null])
+    await detectIpIntel(signal("log-vpn", "vpn"))
+    const first = (await allNotifications()).filter((n) => n.type === "vpn-proxy").length
+    assert.ok(first > 0)
+
+    await detectIpIntel(signal("log-vpn", "vpn"))
+    const second = (await allNotifications()).filter((n) => n.type === "vpn-proxy").length
+    assert.equal(second, first)
+  })
+
+  it("flag apagado → cero escrituras", async () => {
+    await seedPersonAndLogs(["8.8.8.8"], [null])
+    await withFlag("false", async () => {
+      await detectIpIntel(signal("log-vpn", "vpn"))
+    })
+    assert.equal(await countNotifications(), 0)
   })
 })

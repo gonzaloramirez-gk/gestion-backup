@@ -395,4 +395,26 @@ describe("initiative-hourly-chart — selector y series", () => {
     assert.equal(hourlyOptionLabel(hourly, "celula:C1"), "Célula C1")
     assert.equal(hourlyOptionLabel(hourly, "member:b"), "Bruno")
   })
+
+  it("Shipping (hideCelulaBreakdown): sin grupo Células y arranca en un usuario", () => {
+    const hourly = fixture()
+    // Grupos: solo Usuarios.
+    assert.deepEqual(hourlyComboGroups(hourly, { includeCelulas: false }), [
+      { value: "Usuarios", items: ["member:a", "member:b"] },
+    ])
+    // Selección inicial: primer usuario, nunca una célula.
+    assert.deepEqual(defaultHourlySelection(hourly, "C2", { includeCelulas: false }), {
+      kind: "member",
+      memberId: "a",
+    })
+    // Default (sin la opción) conserva la célula en vista.
+    assert.deepEqual(defaultHourlySelection(hourly, "C2"), { kind: "celula", celula: "C2" })
+
+    // Render: el selector cambia de copy y no ofrece células.
+    const html = renderToStaticMarkup(
+      createElement(InitiativeHourlyChart, { hourly, celula: null, hideCelulaBreakdown: true }),
+    )
+    assert.match(html, /Comparar usuario/, "aria-label del trigger sin célula")
+    assert.match(html, /Usuario Ana/, "selección etiquetada como usuario")
+  })
 })

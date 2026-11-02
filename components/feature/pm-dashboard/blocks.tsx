@@ -21,9 +21,11 @@ import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AccessDayDialog } from "./detail-dialogs"
+import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 import { PmChart, PM_SEMANTIC } from "./mono-charts"
 import type { PmDashboardData } from "@/lib/services/pm-dashboard"
+import type { IpRisk } from "@/lib/domain/ip-intel"
 
 const PAGE_SIZE = 8
 
@@ -265,6 +267,9 @@ type FirstAccessRow = {
   ip: string | null
   location: string | null
   picture: string | null
+  /** Intel de IP del login (migración 108). */
+  ipRisk: IpRisk | null
+  ipIsProxy: boolean | null
 }
 
 function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
@@ -290,6 +295,8 @@ function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
           ip: entry.ip,
           location: entry.location,
           picture: entry.picture,
+          ipRisk: entry.ipRisk,
+          ipIsProxy: entry.ipIsProxy,
         })
       }
     }
@@ -446,6 +453,7 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
                       {row.location ?? "—"}
                     </span>
                   </span>
+                  <IpRiskBadge risk={row.ipRisk} isProxy={row.ipIsProxy} />
                   <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">
                     {argTime(row.at)}
                   </span>

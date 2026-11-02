@@ -12,6 +12,7 @@ import {
   dedupeDeliveries,
   parseDurationSeconds,
   rankMembers,
+  sortRankedByTasksDesc,
   sumGaps,
   toInterval,
 } from "@/lib/domain/seguimiento"
@@ -209,5 +210,25 @@ describe("rankMembers — peor-primero, ceros primeros con flag", () => {
     )
     assert.equal(ranked[0].sinEntregas, true)
     assert.equal(ranked[1].sinEntregas, false)
+  })
+})
+
+describe("sortRankedByTasksDesc — leaderboard (Shipping): mayor a menor tareas", () => {
+  it("ordena por tareas desc y empata alfabético", () => {
+    const sorted = sortRankedByTasksDesc([
+      { key: "b", stats: { tareas: 3, displayName: "Bruno" } },
+      { key: "a", stats: { tareas: 7, displayName: "Ana" } },
+      { key: "c", stats: { tareas: 3, displayName: "Carla" } },
+      { key: "z", stats: { tareas: 0, displayName: "Zoe" } },
+    ])
+    assert.deepEqual(
+      sorted.map((r) => r.key),
+      ["a", "b", "c", "z"],
+    )
+    // No muta el array original.
+    const original = [{ key: "x", stats: { tareas: 1, displayName: "X" } }]
+    const copy = [...original]
+    sortRankedByTasksDesc(original)
+    assert.deepEqual(original, copy)
   })
 })

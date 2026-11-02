@@ -7,7 +7,14 @@ import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
 import { halfHourCaptchaCompleted } from "@/lib/domain/captcha";
-import type { CaptchaUserTask } from "@/app/captchas/actions";
+import type { CaptchaUserTask } from "@/lib/domain/captcha";
+
+/** Loader del detalle: supervisor (/captchas) o persona (mis-tareas). */
+export type CaptchaUserTasksLoader = (
+  email: string,
+  desde: string,
+  hasta: string,
+) => Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }>;
 
 function artHM(iso: string | null): string {
   if (!iso) return "—";
@@ -21,18 +28,30 @@ function artHM(iso: string | null): string {
   }).format(date);
 }
 
-/** Fila clickeable que abre el modal de actividad del día del usuario. */
+/** Fila clickeable que abre el modal de actividad del usuario (un día o un rango). */
 export function CaptchaUserDialog({
   email,
   displayName,
   fecha,
+  desde,
+  hasta,
+  loadTasks,
   children,
 }: {
   email: string;
   displayName: string;
+  /** Compat un día (se ignora si vienen desde/hasta). */
   fecha: string;
+  desde?: string;
+  hasta?: string;
+  /** Default: acción supervisor de /captchas. mis-tareas pasa la de persona. */
+  loadTasks?: CaptchaUserTasksLoader;
   children: React.ReactNode;
 }) {
+  const from = desde ?? fecha;
+  const to = hasta ?? fecha;
+  const isRange = from !== to;
+  const rangeLabel = isRange ? `${from} → ${to}` : from;
   const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<CaptchaUserTask[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -42,8 +61,11 @@ export function CaptchaUserDialog({
     if (!next || tasks !== null || loading) return;
     setLoading(true);
     try {
-      const { getCaptchaUserDayAction } = await import("@/app/captchas/actions");
-      const result = await getCaptchaUserDayAction(email, fecha);
+      const result = loadTasks
+        ? await loadTasks(email, from, to)
+        : await import("@/app/captchas/actions").then(({ getCaptchaUserRangeAction }) =>
+            getCaptchaUserRangeAction(email, from, to),
+          );
       if (result.ok) setTasks(result.tasks);
       else toast.error(result.error);
     } catch {
@@ -92,13 +114,15 @@ export function CaptchaUserDialog({
       <DialogContent className="max-h-[85vh] max-w-6xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
-            {displayName} · {fecha}
+            {displayName} · {rangeLabel}
           </DialogTitle>
         </DialogHeader>
         {loading || tasks === null ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando actividad…</p>
         ) : tasks.length === 0 ? (
-          <p className="py-6 text-center text-sm text-muted-foreground">Sin tareas este día.</p>
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            {isRange ? "Sin tareas en el rango." : "Sin tareas este día."}
+          </p>
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -115,7 +139,9 @@ export function CaptchaUserDialog({
               ))}
             </div>
             <div>
-              <p className="mb-1 text-xs font-medium text-muted-foreground">Ritmo del día (completed por bloque de 30 min)</p>
+              <p className="mb-1 text-xs font-medium text-muted-foreground">
+                {isRange ? "Ritmo del rango (completed por bloque de 30 min)" : "Ritmo del día (completed por bloque de 30 min)"}
+              </p>
               {hourly.length === 0 ? (
                 <p className="py-4 text-center text-sm text-muted-foreground">Sin horarios válidos.</p>
               ) : (

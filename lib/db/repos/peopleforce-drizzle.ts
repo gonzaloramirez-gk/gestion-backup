@@ -9,8 +9,15 @@
 import { and, asc, eq, inArray, lte, gte, notInArray, or, lt, gt } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
-import { people, peopleforceLeaves, peopleforceSyncMeta, peopleforceUnmatched } from "../drizzle-schema";
+import {
+  people,
+  peopleforceLeaveCancellations,
+  peopleforceLeaves,
+  peopleforceSyncMeta,
+  peopleforceUnmatched,
+} from "../drizzle-schema";
 import type { OfficialOnDateRow, PeopleForceLeaveInput } from "./peopleforce";
+import type { PeopleForceLeaveRow } from "../schema";
 
 type LeaveRow = typeof peopleforceLeaves.$inferSelect;
 type UnmatchedRow = typeof peopleforceUnmatched.$inferSelect;
@@ -221,4 +228,75 @@ export async function listOfficialOnDateDrizzle(
     leaveType: row.leaveType,
     halfDay: row.halfDay as OfficialOnDateRow["halfDay"],
   }));
+}
+
+/** Row shape of the libsql repo (snake_case), built from the Drizzle row. */
+function toPeopleForceLeaveRow(row: LeaveRow): PeopleForceLeaveRow {
+  return {
+    id: row.id,
+    person_id: row.personId,
+    member_id: row.memberId,
+    leave_type: row.leaveType,
+    starts_on: row.startsOn,
+    ends_on: row.endsOn,
+    half_day: row.halfDay as PeopleForceLeaveRow["half_day"],
+    official: row.official,
+    employee_email: row.employeeEmail,
+    employee_name: row.employeeName,
+    comment: row.comment,
+    approvals_json: row.approvalsJson,
+    attachments_json: row.attachmentsJson,
+    created_at: row.createdAt,
+    updated_at: row.updatedAt,
+  };
+}
+
+/** One mirrored leave by its PF id, or undefined (migration 107 consumer). */
+export async function getPeopleForceLeaveByIdDrizzle(id: string): Promise<PeopleForceLeaveRow | undefined> {
+  const db = getDrizzleDb();
+  const rows = await db.select().from(peopleforceLeaves).where(eq(peopleforceLeaves.id, id));
+  const row = rows[0];
+  return row ? toPeopleForceLeaveRow(row) : undefined;
+}
+
+/** PF ids whose validation was manually deactivated (migration 107). */
+export async function listCancelledPfLeaveIdsDrizzle(): Promise<string[]> {
+  const db = getDrizzleDb();
+  const rows = await db.select({ pfId: peopleforceLeaveCancellations.pfId }).from(peopleforceLeaveCancellations);
+  return rows.map((row) => row.pfId);
+}
+
+/**
+ * Deactivates a leave's validation, idempotently: the mirror row stays intact
+ * (the sync must not re-enable it). Same ON CONFLICT DO UPDATE as libsql.
+ */
+export async function cancelPeopleForceLeaveDrizzle(input: {
+  pfId: string;
+  cancelledBy?: string | null;
+  reason?: string | null;
+}): Promise<void> {
+  const db = getDrizzleDb();
+  const values = {
+    pfId: input.pfId,
+    cancelledBy: input.cancelledBy ?? null,
+    cancelledAt: new Date().toISOString(),
+    reason: input.reason ?? null,
+  };
+  await db
+    .insert(peopleforceLeaveCancellations)
+    .values(values)
+    .onConflictDoUpdate({
+      target: peopleforceLeaveCancellations.pfId,
+      set: {
+        cancelledBy: values.cancelledBy,
+        cancelledAt: values.cancelledAt,
+        reason: values.reason,
+      },
+    });
+}
+
+/** Reactivates the validation: deleting the row is the whole operation. */
+export async function reactivatePeopleForceLeaveDrizzle(pfId: string): Promise<void> {
+  const db = getDrizzleDb();
+  await db.delete(peopleforceLeaveCancellations).where(eq(peopleforceLeaveCancellations.pfId, pfId));
 }

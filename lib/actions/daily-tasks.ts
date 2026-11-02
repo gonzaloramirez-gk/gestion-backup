@@ -21,6 +21,7 @@ import type { GroupWithMembers } from "@/lib/db/repos/task-groups-switch"
 import { mutate, query, queryOne } from "@/lib/db/query-switch"
 import type { PersonRow } from "@/lib/db/schema"
 import { addDays, isISODate } from "@/lib/domain/date"
+import type { IpRisk } from "@/lib/domain/ip-intel"
 import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch"
 import { listMembersByPersonIds } from "@/lib/db/repos/members-switch"
@@ -312,7 +313,15 @@ export async function getPmUserDayAction(
   ActionResult<{
     personName: string
     attendance: Array<{ memberId: string; memberName: string; markedAt: string | null }>
-    accessLogs: Array<{ loggedInAt: string; location: string | null; ip: string | null; matched: boolean }>
+    accessLogs: Array<{
+      loggedInAt: string
+      location: string | null
+      ip: string | null
+      matched: boolean
+      /** Intel de IP del login (migración 108). */
+      ipRisk: IpRisk | null
+      ipIsProxy: boolean | null
+    }>
   }>
 > {
   const userId = await getCurrentUserId()
@@ -334,8 +343,15 @@ export async function getPmUserDayAction(
     )
     // Logs de acceso del día ART (11:00 UTC = 08:00 ART boundary).
     const nextDay = addDays(date, 1)
-    const accessLogs = await query<{ logged_in_at: string; location: string | null; ip: string | null; matched: number }>(
-      `SELECT logged_in_at, location, ip, matched FROM login_logs
+    const accessLogs = await query<{
+      logged_in_at: string
+      location: string | null
+      ip: string | null
+      matched: number
+      ip_risk: string | null
+      ip_is_proxy: number | null
+    }>(
+      `SELECT logged_in_at, location, ip, matched, ip_risk, ip_is_proxy FROM login_logs
        WHERE person_id = ? AND logged_in_at >= ? AND logged_in_at < ?
        ORDER BY logged_in_at ASC`,
       [personId, `${date}T11:00:00.000Z`, `${nextDay}T11:00:00.000Z`],
@@ -353,6 +369,8 @@ export async function getPmUserDayAction(
         location: l.location,
         ip: l.ip,
         matched: l.matched === 1,
+        ipRisk: l.ip_risk === "vpn" || l.ip_risk === "suspicious" ? l.ip_risk : null,
+        ipIsProxy: l.ip_is_proxy === null ? null : l.ip_is_proxy === 1,
       })),
     }
   })

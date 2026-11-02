@@ -14,7 +14,12 @@
     "seed:guaridas-dev": "tsx scripts/seed-guaridas-dev.ts",
     "verify:drizzle": "tsx scripts/verify-drizzle-repos.ts",
     "verify:driver": "tsx scripts/verify-driver-switch.ts",
-    "migrate:supabase": "tsx scripts/migrate-data-to-supabase.ts"
+    "migrate:supabase": "tsx scripts/migrate-data-to-supabase.ts",
+    "seed:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/seed-manual-loads.ts",
+    "sync:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts",
+    "sync:manual-loads:watch": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts --watch",
+    "backfill:user-day-net": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-user-day-net.ts",
+    "backfill:user-day-effective": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-user-day-effective.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",
@@ -29,6 +34,7 @@
     "@tiptap/pm": "^3.29.2",
     "@tiptap/react": "^3.29.2",
     "@tiptap/starter-kit": "^3.29.2",
+    "canvas-confetti": "^1.9.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",

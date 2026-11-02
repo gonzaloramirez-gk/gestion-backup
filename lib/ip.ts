@@ -28,6 +28,30 @@ export function normalizeIp(ip: string | null | undefined): string | null {
 }
 
 /**
+ * RFC 1918 / loopback / link-local: direcciones sin utilidad para geolocalizar
+ * o para consultar a un proveedor de inteligencia de IP.
+ *
+ * Vive acá y NO en `lib/domain/` a propósito: `lib/domain/*` es cero-deps y
+ * client-safe por contrato (REQ-CC-001), y esto necesita `node:net`.
+ */
+export function isPrivateIp(ip: string): boolean {
+  if (ip === "::1" || ip === "127.0.0.1") return true
+  const version = isIP(ip)
+  if (version === 4) {
+    const [a, b] = ip.split(".").map(Number)
+    if (a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    return false
+  }
+  if (version === 6) {
+    // fc00::/7 (ULA) and fe80::/10 (link-local).
+    return /^f[cd]/i.test(ip) || /^fe[89ab]/i.test(ip)
+  }
+  return true
+}
+
+/**
  * One canonical IPv6 string: lowercase hex, no leading zeros per group, the
  * longest zero run (leftmost on a tie) recompressed with "::". IPv4-mapped
  * forms ("::ffff:1.2.3.4") collapse to plain IPv4 so an IPv4 connection and

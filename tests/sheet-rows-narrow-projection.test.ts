@@ -248,13 +248,15 @@ describe("narrow projection — overview semantic equivalence (gap windows, seco
       d1.map((bache) => `${bache.from.slice(11)}→${bache.to.slice(11)} ${bache.seconds}`),
       [`09:00:00→09:40:00 2280`, `09:10:00→09:40:00 1800`],
     )
-    assert.equal(loteTask.bacheCount, 4, "D1 y D3 aportan inter + intra bache (D2 cubierto)")
-    // Mailén shape: the D2 09:05→09:35 gap is covered by Planilla Cover → switch.
-    assert.deepEqual(loteTask.switches.map((sw) => `${sw.from.slice(11)}→${sw.to.slice(11)}`), [
-      "09:05:00→09:35:00",
-    ])
+    assert.equal(loteTask.bacheCount, 5, "D1/D3 inter+intra y D2 remanente de 10′")
+    // Mailén shape: el D2 09:05→09:35 pierde los 20′ de Planilla Cover → queda
+    // 10′ de bache y el tramo real viaja como switch.
+    assert.deepEqual(
+      loteTask.switches.map((sw) => `${sw.from.length > 10 ? sw.from.slice(11) : sw.from}→${sw.to.length > 10 ? sw.to.slice(11) : sw.to}`),
+      ["09:10→09:30"],
+    )
     assert.deepEqual(loteTask.switches[0]!.coveredBy, ["Planilla Cover"])
     assert.equal(personM6.switchCount, 1)
-    assert.equal(personM6.switchSeconds, 1800)
+    assert.equal(personM6.switchSeconds, 1200)
   })
 })

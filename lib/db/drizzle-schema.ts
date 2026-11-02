@@ -1198,6 +1198,16 @@ export const peopleforceUnmatched = tracker.table("peopleforce_unmatched", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
 });
 
+// peopleforce_leave_cancellations (107): manual deactivation of a leave's
+// validation. The mirror row stays intact so the sync never re-enables it;
+// reactivating = deleting the row.
+export const peopleforceLeaveCancellations = tracker.table("peopleforce_leave_cancellations", {
+  pfId: text("pf_id").primaryKey(),
+  cancelledBy: text("cancelled_by"),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true, mode: "string" }).notNull(),
+  reason: text("reason"),
+});
+
 // ---------------------------------------------------------------------------
 // Weekend guardias
 // ---------------------------------------------------------------------------
@@ -1637,6 +1647,19 @@ export const loginLogs = tracker.table(
     location: text("location"),
     userAgent: text("user_agent"),
     matched: integer("matched").notNull(),
+    // IP intel (migración 108): null = sin dato. 0/1 flags stay INTEGER to
+    // preserve the libsql number semantics; ip_signals is the JSON array text.
+    ipCountry: text("ip_country"),
+    ipAsn: text("ip_asn"),
+    ipOrg: text("ip_org"),
+    ipIsVpn: integer("ip_is_vpn"),
+    ipIsProxy: integer("ip_is_proxy"),
+    ipVerdict: text("ip_verdict"),
+    ipScore: doublePrecision("ip_score"),
+    ipConfidence: doublePrecision("ip_confidence"),
+    ipSignals: text("ip_signals"),
+    ipRequestId: text("ip_request_id"),
+    ipRisk: text("ip_risk"),
   },
   (t) => [
     index("idx_login_person").on(t.personId, t.loggedInAt),
@@ -1972,6 +1995,7 @@ export const TABLE_NAMES = [
   "peopleforce_leaves",
   "peopleforce_sync_meta",
   "peopleforce_unmatched",
+  "peopleforce_leave_cancellations",
   "weekend_polls",
   "weekend_poll_reactions",
   "weekend_assignments",

@@ -44,6 +44,7 @@ import {
   rankMembers,
   SHEETS_INITIATIVE_PREFIX,
   toInterval,
+  unionCoverage,
   unionCoverNames,
   type DayTimeline,
   type DayTimelineGap,
@@ -311,6 +312,7 @@ function externalWorkFromDeliveries(
         startMs: interval.startMs,
         endMs: interval.endMs,
         initiativeName: row.initiative_name ?? row.schema_id,
+        schemaId: row.schema_id,
       })
     }
     if (intervals.length > 0) out.set(match.personId, intervals)
@@ -461,6 +463,64 @@ async function loadExternalWorkByPerson(
 }
 
 /**
+ * Cobertura externa de TODO un rango, por (fecha → persona), SIN excluir ningún
+ * schema: devuelve los intervalos etiquetados con `schemaId`. La usa el overview
+ * de baches para aplicar la MISMA fuente que la timeline/modal (otros schemas +
+ * planilla + captcha) y excluir la propia iniciativa por `taskId` en memoria.
+ */
+export async function loadAllExternalWorkByPersonByDate(
+  desde: string,
+  hasta: string,
+  personIds: ReadonlySet<string>,
+  knownMatches?: Map<string, RpcMatch>,
+  preloadedRange?: InitiativeDeliveryRow[],
+  membersRoster?: ReadonlyArray<{ id: string; personId: string | null }>,
+): Promise<Map<string, Map<string, ExternalWorkInterval[]>>> {
+  const out = new Map<string, Map<string, ExternalWorkInterval[]>>()
+  if (personIds.size === 0) return out
+  const rangeDeliveries = preloadedRange ?? (await listDeliveriesByRange(desde, hasta))
+  if (rangeDeliveries.length > 0) {
+    const matches = await matchesForUsernames(rangeDeliveries, knownMatches)
+    for (const [date, rows] of groupBy(rangeDeliveries, (d) => d.art_date)) {
+      const byPerson = externalWorkFromDeliveries(rows, personIds, matches)
+      if (byPerson.size > 0) out.set(date, byPerson)
+    }
+  }
+  const sheetByDate = await loadSheetWorkByPersonByDate(
+    desde,
+    hasta,
+    personIds,
+    await memberPersonPairs(membersRoster),
+  )
+  for (const [date, byPerson] of sheetByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
+  }
+  const captchaByDate = await loadCaptchaWorkByPersonByDate(desde, hasta, personIds)
+  for (const [date, byPerson] of captchaByDate) {
+    const existing = out.get(date)
+    if (!existing) {
+      out.set(date, new Map(byPerson))
+      continue
+    }
+    for (const [personId, intervals] of byPerson) {
+      const list = existing.get(personId)
+      if (list) list.push(...intervals)
+      else existing.set(personId, [...intervals])
+    }
+  }
+  return out
+}
+
+/**
  * Cobertura externa de TODO un rango, por (fecha → persona): UNA sola query de
  * entregas (`listDeliveriesByRange`) + UNA sola query cross-task de planilla
  * (`listSheetRowsByMembersAndDates`) + UNA pasada de matches para el rango
@@ -468,7 +528,7 @@ async function loadExternalWorkByPerson(
  * versión por día (mismo núcleo `externalWorkFromDeliveries` + la misma
  * cobertura de planilla, capa 1).
  */
-async function loadExternalWorkByPersonByDate(
+export async function loadExternalWorkByPersonByDate(
   desde: string,
   hasta: string,
   schemaId: string | null,
@@ -811,22 +871,31 @@ export async function buildDailyReport(
       if (!interval) continue
       rawOwnMs.push({ startMs: interval.startMs, endMs: interval.endMs })
     }
-    const coverNamesOf = (fromSec: number, toSec: number): string[] => {
+    const coverOf = (fromSec: number, toSec: number): { names: string[]; coveredSeconds: number } => {
       const ext = externalWork ?? []
-      if (ext.length === 0) return []
+      if (ext.length === 0) return { names: [], coveredSeconds: 0 }
       const midnight = artDateMidnightMs(artDate)
       if (midnight === null) {
         const names: string[] = []
+        let coveredSeconds = 0
         for (const work of ext) {
           const startSec = msToArtDaySeconds(work.startMs)
           const endSec = msToArtDaySeconds(work.endMs)
-          if (!(startSec < toSec && endSec > fromSec)) continue
+          const overlap = Math.max(0, Math.min(toSec, endSec) - Math.max(fromSec, startSec))
+          if (overlap <= 0) continue
+          coveredSeconds += overlap
           const label = work.initiativeName?.trim() ? work.initiativeName : EXTERNAL_WORK_FALLBACK_LABEL
           if (!names.includes(label)) names.push(label)
         }
-        return names
+        return { names, coveredSeconds }
       }
-      return unionCoverNames(midnight + fromSec * 1000, midnight + toSec * 1000, ext, rawOwnMs)
+      const split = unionCoverage(
+        midnight + fromSec * 1000,
+        midnight + toSec * 1000,
+        ext,
+        rawOwnMs,
+      )
+      return { names: split.names, coveredSeconds: split.coveredSeconds }
     }
     const day = summarizeInitiativeDay({
       date: artDate,
@@ -846,15 +915,16 @@ export async function buildDailyReport(
       ...(busy.length > 0 ? { busy } : null),
       maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
     })
-    // Cobertura cross-iniciativa: el hueco que pisa trabajo de la persona en
-    // OTRA iniciativa es un cambio, no bache (R1.2) — ni exceso.
-    const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverNamesOf)
+    // Cobertura cross-iniciativa PRORRATEADA (2026-10-20): el hueco que pisa
+    // trabajo de la persona en OTRA iniciativa resta solo el solape real; el
+    // remanente sigue siendo bache (y exceso).
+    const { baches: uncoveredBaches } = splitByCoverage(day.baches, coverOf)
     const excessBuckets = schemaId
       ? accumulateCortitoBucketsByMemberDate(
           new Map([[personKey, new Map([[artDate, day.excessGaps]])]]),
           {
             maxToleranceSeconds: supabaseToleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
-            isCovered: (_key, _date, fromSec, toSec) => coverNamesOf(fromSec, toSec).length > 0,
+            isCovered: (_key, _date, fromSec, toSec) => coverOf(fromSec, toSec).coveredSeconds > 0,
           },
         )
           .get(personKey)
@@ -1704,7 +1774,7 @@ export async function getLiveCellStatusUnified(
  * de la célula del miembro + la PM — espejo worker-side de detectSheetGaps
  * (mismo type "gap", severity warning y copy "Bache largo detectado" de la
  * bell; mismos umbrales: in-app `NOTIFICATION_GAP_THRESHOLD_SECONDS` = 10 min y
- * DM de Slack `SLACK_BACHE_MIN_SECONDS` = 20 min, para los DOS tipos — los
+ * DM de Slack `SLACK_BACHE_MIN_SECONDS` = 15 min, para los DOS tipos — los
  * gaps `kind: "self"` de la plataforma son el intra).
  * Watermark `supa-gap:{celula}:{memberId}:{date}:{fromIso}` con fromIso del
  * gap: estable entre corridas porque las entregas son inmutables → dedupe
@@ -1897,7 +1967,7 @@ export async function detectSupabaseLongGaps(
           })
           if (created === 0) continue
           notified += 1
-          // Slack: bache CERRADO > 25 min al supervisor de la célula (solo
+          // Slack: bache CERRADO ≥ 15 min al supervisor de la célula (solo
           // cuando la señal es nueva). "Entre tareas" = hueco entre
           // entregas de la plataforma. Solo supervisores con email en
           // /profile; el PM no recibe DMs.
@@ -1930,6 +2000,7 @@ export async function detectSupabaseLongGaps(
     return 0
   }
 }
+
 
 /**
  * Entregas crudas del día de UN miembro (para el drill-down de

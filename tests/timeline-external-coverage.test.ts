@@ -74,14 +74,20 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     const withExternal = buildDayTimeline(rowsA, {
       externalWork: [work(9, 10, 9, 30, "Iniciativa B")],
     })
-    assert.equal(withExternal.gaps.length, 1)
-    // El hueco se marca entero (sin prorrateo), con el nombre de la que cubre.
-    assert.deepEqual(withExternal.gaps[0].coveredByInitiative, ["Iniciativa B"])
+    // El remanente de 5′ queda bajo el piso y no se lista: 1 tramo cubierto +
+    // 1 bache de 20′.
+    assert.equal(withExternal.gaps.length, 2)
+    // Prorrateo: el tramo 09:10–09:30 viaja cubierto; el resto sigue como bache.
+    const covered = withExternal.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
+    assert.ok(covered)
+    assert.deepEqual(covered.coveredByInitiative, ["Iniciativa B"])
+    assert.equal(covered.seconds, 20 * 60)
     // La severidad se sigue calculando igual (el render decide por el flag).
-    assert.equal(withExternal.gaps[0].severity, "descanso-largo")
-    // NO cuenta como inactividad: sale de gapSeconds y queda en coveredGapSeconds.
-    assert.equal(withExternal.totals.gapSeconds, 0)
-    assert.equal(withExternal.totals.coveredGapSeconds, 45 * 60)
+    assert.equal(covered.severity, "descanso")
+    // NO cuenta como inactividad: el remanente neto no cubierto queda en
+    // gapSeconds (incluye el micro de 5′ crudo del borde, igual que siempre).
+    assert.equal(withExternal.totals.gapSeconds, 25 * 60)
+    assert.equal(withExternal.totals.coveredGapSeconds, 20 * 60)
     // Invariante: sum(gaps.seconds) = gapSeconds + coveredGapSeconds.
     assert.equal(
       withExternal.gaps.reduce((sum, gap) => sum + gap.seconds, 0),
@@ -106,11 +112,15 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     // Con solape SÍ cambia (los mismos gaps, pero marcados y fuera del neto).
     const covered = buildDayTimeline(rowsA, { externalWork: [work(9, 10, 9, 30, "Iniciativa B")] })
     assert.notDeepEqual(covered, base)
-    assert.equal(covered.gaps.length, base.gaps.length)
-    assert.deepEqual(
-      covered.gaps.map((gap) => gap.seconds),
-      base.gaps.map((gap) => gap.seconds),
+    // El hueco se parte: 1 tramo no cubierto (20′) + 1 cubierto (20′); el
+    // remanente de 5′ queda bajo el piso. Nada se pierde ni se duplica en los
+    // tramos que sí cuentan.
+    assert.equal(covered.gaps.length, 2)
+    assert.equal(
+      covered.gaps.reduce((sum, gap) => sum + gap.seconds, 0),
+      45 * 60,
     )
+    assert.equal(covered.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) > 0).length, 1)
   })
 
   it("día en A sin trabajo en B: sigue naranja/bache como siempre (nunca rojo por severidad)", () => {
@@ -135,7 +145,9 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
         work(9, 40, 9, 50, "Iniciativa C"),
       ],
     })
-    assert.deepEqual(timeline.gaps[0].coveredByInitiative, ["Iniciativa B", "Iniciativa C"])
+    const names = timeline.gaps.flatMap((gap) => gap.coveredByInitiative ?? [])
+    assert.deepEqual([...new Set(names)], ["Iniciativa B", "Iniciativa C"])
+    assert.equal(timeline.gaps.filter((gap) => (gap.coveredByInitiative?.length ?? 0) === 0).length, 0)
     assert.equal(timeline.totals.gapSeconds, 0)
   })
 
@@ -148,27 +160,32 @@ describe("buildDayTimeline — cobertura externa (puro)", () => {
     assert.equal(touching.gaps[0].coveredByInitiative, undefined)
     assert.equal(touching.totals.gapSeconds, 45 * 60)
 
-    // 1 minuto de solape (09:49→09:50) sobre 45 min: el hueco ENTERO se marca
-    // (sin prorrateo — mismo criterio que el overview de baches).
+    // 1 minuto de solape (09:49→09:50) sobre 45 min: prorrateo → quedan 44′
+    // de bache y 1′ de switch (el borde no cubre, el interior sí).
     const partial = buildDayTimeline(rowsA, { externalWork: [work(9, 49, 10, 0, "Iniciativa B")] })
-    assert.deepEqual(partial.gaps[0].coveredByInitiative, ["Iniciativa B"])
-    assert.equal(partial.gaps[0].seconds, 45 * 60)
-    assert.equal(partial.totals.gapSeconds, 0)
-    assert.equal(partial.totals.coveredGapSeconds, 45 * 60)
+    const coveredPart = partial.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
+    assert.deepEqual(coveredPart?.coveredByInitiative, ["Iniciativa B"])
+    assert.equal(coveredPart?.seconds, 60)
+    assert.equal(partial.totals.gapSeconds, 44 * 60)
+    assert.equal(partial.totals.coveredGapSeconds, 60)
   })
 
   it("iniciativa externa sin nombre → label de fallback (nunca se pierde la cobertura)", () => {
     const timeline = buildDayTimeline(rowsA, {
       externalWork: [{ startMs: new Date(artIso(9, 10)).getTime(), endMs: new Date(artIso(9, 30)).getTime(), initiativeName: null }],
     })
-    assert.deepEqual(timeline.gaps[0].coveredByInitiative, ["otra iniciativa"])
-    assert.equal(timeline.totals.gapSeconds, 0)
+    const coveredPart = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
+    assert.deepEqual(coveredPart?.coveredByInitiative, ["otra iniciativa"])
+    assert.equal(timeline.totals.gapSeconds, 25 * 60)
   })
 })
 
 describe("render (helpers) — el cambio de iniciativa nunca es rojo", () => {
   const rowsA = [delivery("t1", 9, 5, 60), delivery("t2", 9, 51, 60)]
-  const covered = () => buildDayTimeline(rowsA, { externalWork: [work(9, 10, 9, 30, "Iniciativa B")] }).gaps[0]
+  const covered = () =>
+    buildDayTimeline(rowsA, { externalWork: [work(9, 10, 9, 30, "Iniciativa B")] }).gaps.find(
+      (gap) => (gap.coveredByInitiative?.length ?? 0) > 0,
+    )!
 
   it("paint (barra + card, compact y full) es neutro, no rojo ni ámbar", () => {
     const gap = covered()
@@ -198,7 +215,7 @@ describe("render (helpers) — el cambio de iniciativa nunca es rojo", () => {
     const split = timelineGapSplit({ ...timeline, gaps: [timeline] } as never)
     assert.equal(split.gapSeconds, 0)
     assert.equal(split.pendingSeconds, 0)
-    assert.equal(split.coveredSeconds, 45 * 60)
+    assert.equal(split.coveredSeconds, 20 * 60)
     assert.equal(split.coveredCount, 1)
     // Y una timeline SIN cobertura externa mantiene los números de siempre.
     const plain = buildDayTimeline(rowsA)
@@ -215,7 +232,8 @@ describe("render (helpers) — el cambio de iniciativa nunca es rojo", () => {
     const bucketOf = (gaps: typeof plain.gaps) =>
       gaps.reduce((sum, gap) => sum + ((gap.coveredByInitiative?.length ?? 0) > 0 ? 0 : gap.seconds), 0)
     assert.equal(bucketOf(plain.gaps), 45 * 60)
-    assert.equal(bucketOf(external.gaps), 0)
+    // Prorrateo: el remanente no cubierto (25′) sigue siendo descanso.
+    assert.equal(bucketOf(external.gaps), 25 * 60)
   })
 })
 
@@ -290,10 +308,11 @@ describe("servicio con BD — cobertura externa real (otra iniciativa del día)"
     )
     const timeline = report.timelines[memberId]
     assert.ok(timeline)
-    assert.equal(timeline.gaps.length, 1)
-    assert.deepEqual(timeline.gaps[0].coveredByInitiative, ["Iniciativa B"])
-    assert.equal(timeline.totals.gapSeconds, 0)
-    assert.equal(timeline.totals.coveredGapSeconds, 45 * 60)
+    assert.equal(timeline.gaps.length, 2)
+    const covered = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
+    assert.deepEqual(covered?.coveredByInitiative, ["Iniciativa B"])
+    assert.equal(timeline.totals.gapSeconds, 25 * 60)
+    assert.equal(timeline.totals.coveredGapSeconds, 20 * 60)
   })
 
   it("buildDailyReport sin trabajo en B: el hueco sigue siendo descanso (mismos números que antes)", async () => {
@@ -319,10 +338,11 @@ describe("servicio con BD — cobertura externa real (otra iniciativa del día)"
   it("getMemberDayTimeline (drill-down): misma cobertura externa", async () => {
     const { memberId } = await seedRotation(true)
     const timeline = await getMemberDayTimeline("user-sup", DAY, "sch-a", memberId)
-    assert.equal(timeline.gaps.length, 1)
-    assert.deepEqual(timeline.gaps[0].coveredByInitiative, ["Iniciativa B"])
-    assert.equal(timeline.totals.gapSeconds, 0)
-    assert.equal(timeline.totals.coveredGapSeconds, 45 * 60)
+    assert.equal(timeline.gaps.length, 2)
+    const covered = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)
+    assert.deepEqual(covered?.coveredByInitiative, ["Iniciativa B"])
+    assert.equal(timeline.totals.gapSeconds, 25 * 60)
+    assert.equal(timeline.totals.coveredGapSeconds, 20 * 60)
   })
 
   it("getMemberDayTimeline sin trabajo externo: sin marca y con los totales de siempre", async () => {

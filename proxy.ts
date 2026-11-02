@@ -28,6 +28,12 @@ import { getAppUrl } from "@/lib/app-url"
  *   shared secret header (no cookies), so a cookie-based 307 to /login
  *   would break the API contract (UrlFetchApp follows it and gets the
  *   HTML login page with 200). The route itself returns 401/403 JSON.
+ * - /api/analytics/* (solo lectura) y /api/feedback (server-to-server)
+ *   pasan sin cookie: autentican con token propio (Bearer / x-api-token) y
+ *   responden JSON (401/200) — el redirect por cookie rompería el contrato
+ *   (incidente 2026-10-14: el token nunca llegaba al handler).
+ * - GET /api/public/captcha (dashboard externo) pasa sin cookie: secreto
+ *   compartido en `CAPTCHA_PUBLIC_SECRET`, responde 401/403 JSON.
  * - Supervisor area: unchanged — session cookie or /login.
  */
 
@@ -80,14 +86,30 @@ export function proxy(request: NextRequest) {
   const isSessionStatus = pathname === "/api/session-status"
   // Google OAuth endpoints authenticate via PKCE + state cookies.
   const isOAuth = pathname.startsWith("/api/auth/")
+  // Analytics API (solo lectura): token Bearer de la casa, sin cookies.
+  const isAnalyticsApi = pathname.startsWith("/api/analytics/")
+  // Feedback externo (server-to-server): token del supervisor, sin cookies.
+  const isFeedbackApi = pathname === "/api/feedback"
+  // Dashboard público de captcha (solo lectura): secreto compartido, sin
+  // cookies. El handler responde 401/403 JSON; un 307 a /login rompería el
+  // contrato del consumidor externo.
+  const isPublicCaptchaApi = pathname === "/api/public/captcha"
   // Person-area API (open tracking): the route re-validates the person
   // session itself and 303s to /mis-tareas/login when expired.
   const isPersonApi = pathname.startsWith("/api/mis-tareas/")
+  // Wordle API: la usan DOS sesiones distintas (persona empleado y supervisor
+  // desde /wordle). El proxy solo exige que haya alguna; el handler resuelve
+  // la autorizacion real (flag de solo-supervisores incluida).
+  const isWordleApi = pathname.startsWith("/api/wordle/")
   const isMisTareasLogin = pathname === "/mis-tareas/login"
   const isMisTareas = pathname.startsWith("/mis-tareas")
   // Person area: login page public; the rest needs a person session.
   if (isMisTareasLogin) {
     return NextResponse.next()
+  }
+  if (isWordleApi) {
+    if (personSession || session) return NextResponse.next()
+    return NextResponse.redirect(new URL("/login", getAppUrl() ?? request.url))
   }
   if (isMisTareas || isPersonApi) {
     // Con person_session válida la ruta de persona pasa directo; sin ella,
@@ -98,7 +120,16 @@ export function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
-  if (!session && !isLogin && !isCron && !isOAuth && !isSessionStatus) {
+  if (
+    !session &&
+    !isLogin &&
+    !isCron &&
+    !isOAuth &&
+    !isSessionStatus &&
+    !isAnalyticsApi &&
+    !isFeedbackApi &&
+    !isPublicCaptchaApi
+  ) {
     return NextResponse.redirect(new URL("/login", getAppUrl() ?? request.url))
   }
 

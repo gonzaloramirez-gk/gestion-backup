@@ -35,6 +35,11 @@ import {
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
 import { toArgDate } from "@/lib/domain/date";
 import { parseDurationSeconds } from "@/lib/domain/seguimiento";
+import {
+  buildGapCoverageByUserDay,
+  foldDeliveryGapStats,
+  type DeliveryDailyRawRow,
+} from "@/lib/domain/delivery-daily";
 import type { InitiativeDailyGapStatsRow, InitiativeDeliveryDailyRow } from "../schema";
 import type { DeliveryInput, DeliveryReadOptions, InitiativeInput } from "./initiatives";
 
@@ -651,4 +656,86 @@ export async function updateInitiativeConfigDrizzle(
   }
   const rows = await db.select().from(initiatives).where(eq(initiatives.schemaId, schemaId));
   return rows[0] ? toInitiative(rows[0]) : undefined;
+}
+
+/**
+ * Recomputes `initiative_daily_gap_stats` for a set of ART days ACROSS schemas
+ * — the cross-schema twin of `initiatives.ts::recomputeInitiativeGapStatsForDates`.
+ *
+ * Why cross-schema: the coverage that decides a gap subtracts what the same
+ * person did in the OTHER schemas that day, so a per-schema recompute would
+ * count the same window twice. `buildGapCoverageByUserDay` folds all schemas
+ * into one coverage per (day, user) and `foldDeliveryGapStats` then reports the
+ * gap of each (day, schema, user) group — the same two pure steps as libsql.
+ *
+ * One transaction for the whole set: each day's partition is deleted and
+ * re-inserted atomically, so a reader never sees a half-written day (libsql
+ * does it day by day in a batch).
+ */
+export async function recomputeInitiativeGapStatsForDatesDrizzle(
+  artDates: Array<string | null | undefined>,
+): Promise<{ dates: number; rows: number; schemas: string[] }> {
+  const dates = [
+    ...new Set(artDates.filter((date): date is string => typeof date === "string" && date.length > 0)),
+  ];
+  if (dates.length === 0) return { dates: 0, rows: 0, schemas: [] };
+
+  const db = getDrizzleDb();
+  const rows = await db
+    .select({
+      artDate: initiativeDeliveries.artDate,
+      schemaId: initiativeDeliveries.schemaId,
+      rpcUsername: initiativeDeliveries.rpcUsername,
+      taskId: initiativeDeliveries.taskId,
+      rpcFullName: initiativeDeliveries.rpcFullName,
+      submittedAt: initiativeDeliveries.submittedAt,
+      durationSeconds: initiativeDeliveries.durationSeconds,
+      attemptNumber: initiativeDeliveries.attemptNumber,
+    })
+    .from(initiativeDeliveries)
+    .where(inArray(initiativeDeliveries.artDate, dates));
+
+  // Same snake_case raw shape the pure fold expects (mirrors initiatives.ts).
+  const raw: DeliveryDailyRawRow[] = rows.map((row) =>
+    normalizeRowTimestamps({
+      art_date: row.artDate,
+      schema_id: row.schemaId,
+      rpc_username: row.rpcUsername,
+      task_id: row.taskId,
+      rpc_full_name: row.rpcFullName,
+      submitted_at: row.submittedAt,
+      duration_seconds: Number(row.durationSeconds),
+      attempt_number: Number(row.attemptNumber),
+    }),
+  );
+
+  const coverage = buildGapCoverageByUserDay(raw);
+  const schemas = [...new Set(raw.map((row) => row.schema_id))];
+  const computedAt = new Date().toISOString();
+  let written = 0;
+
+  await db.transaction(async (tx) => {
+    for (const date of dates) {
+      const stats = foldDeliveryGapStats(
+        raw.filter((row) => row.art_date === date),
+        coverage,
+      );
+      await tx.delete(initiativeDailyGapStats).where(eq(initiativeDailyGapStats.artDate, date));
+      if (stats.length > 0) {
+        await tx.insert(initiativeDailyGapStats).values(
+          stats.map((row) => ({
+            artDate: row.art_date,
+            schemaId: row.schema_id,
+            rpcUsername: row.rpc_username,
+            bacheSeconds: row.bache_seconds,
+            bacheCount: row.bache_count,
+            computedAt,
+          })),
+        );
+      }
+      written += stats.length;
+    }
+  });
+
+  return { dates: dates.length, rows: written, schemas };
 }

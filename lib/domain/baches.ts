@@ -101,11 +101,12 @@ export const INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS = 180
 
 /**
  * Umbral de Slack para baches CERRADOS (los que llegan con el sync, cuando la
- * fila aterriza en el server): cualquier tipo ≥ 20 min → DM al supervisor
- * (spec 2026-09-30: 25 → 20). El copy distingue el tipo: "en una misma tarea"
- * (intra, `net − M`) vs "entre tareas" (inter). Los baches que quedan entre el
- * umbral in-app (`NOTIFICATION_GAP_THRESHOLD_SECONDS`, 10 min) y este siguen
- * SOLO en la campanita (ej.: un bache de 12 min alerta in-app, no manda DM).
+ * fila aterriza en el server): cualquier tipo ≥ 15 min → DM al supervisor
+ * (2026-10-30: 20 → 15; antes 25). El copy distingue el tipo: "en una misma
+ * tarea" (intra, `net − M`) vs "entre tareas" (inter). Los baches que quedan
+ * entre el umbral in-app (`NOTIFICATION_GAP_THRESHOLD_SECONDS`, 10 min) y este
+ * siguen SOLO en la campanita (ej.: un bache de 12 min alerta in-app, no manda
+ * DM).
  *
  * NOTA (spec 2026-09): NO existe aviso en tiempo real ni re-aviso cada 5 min
  * — con timestamps de inicio/fin por fila, la "tarea abierta" es invisible
@@ -113,7 +114,19 @@ export const INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS = 180
  * computa y notifica UNA vez, al sync. El modelo de re-avisos en vivo se
  * retiró: no era medible con el origen de datos.
  */
-export const SLACK_BACHE_MIN_SECONDS = 20 * 60
+export const SLACK_BACHE_MIN_SECONDS = 15 * 60
+
+/**
+ * Umbral del aviso de bache ACUMULADO del día (2026-10-30): cuando la suma de
+ * los baches canónicos de una persona en el día —todas las iniciativas, sin los
+ * tramos cubiertos por un cambio de iniciativa y con el piso
+ * `BACHE_MIN_SECONDS`— llega a 40 min, se avisa por in-app + Slack. Si el
+ * acumulado se concentra en UNA iniciativa, ese mismo umbral se alcanza dentro
+ * de ella y el copy lo muestra primero. El total NUNCA se recalcula acá: sale
+ * de `buildUnifiedDayTimeline` (mismo motor que toda la app).
+ */
+export const ACCUMULATED_BACHE_MIN_SECONDS = 40 * 60
+
 
 /** "1500" → "25 minutos"; "5400" → "1 h 30 min". */
 export function formatAbsenceDuration(seconds: number): string {
@@ -140,6 +153,26 @@ export function buildClosedBacheMessage(
   const where = kind === "intra" ? "en una misma tarea" : "entre tareas"
   return `${name} tuvo un bache de ${formatAbsenceDuration(seconds)} ${where}, en ${taskLabel} (de ${fromHHMM} a ${toHHMM})`
 }
+
+/**
+ * Mensaje de bache ACUMULADO del día por Slack (2026-10-30): total canónico +
+ * desglose por iniciativa (mayor primero). Si el acumulado está concentrado en
+ * una sola iniciativa, el desglose lo deja evidente.
+ *
+ *   "Juan Perez acumuló 45 minutos de bache hoy (Precios 30 min · Tag 15 min)"
+ */
+export function buildAccumulatedBacheMessage(
+  name: string,
+  totalSeconds: number,
+  byInitiative: ReadonlyArray<{ initiative: string; seconds: number }>,
+): string {
+  const parts = byInitiative
+    .filter((bucket) => bucket.seconds > 0)
+    .map((bucket) => `${bucket.initiative} ${formatBacheMinutes(bucket.seconds)}`)
+  const detail = parts.length > 0 ? ` (${parts.join(" · ")})` : ""
+  return `${name} acumuló ${formatAbsenceDuration(totalSeconds)} de bache hoy${detail}`
+}
+
 
 /**
  * Tono de una fila de bache con justificaciones (spec V1 2026-09-10): AZUL

@@ -134,3 +134,35 @@ export async function listOfficialOnDate(...args: Parameters<typeof live.listOff
   }
   return live.listOfficialOnDate(...args);
 }
+
+export async function getPeopleForceLeaveById(...args: Parameters<typeof live.getPeopleForceLeaveById>): ReturnType<typeof live.getPeopleForceLeaveById> {
+  if (useSupabase()) {
+    const mod = await import("./peopleforce-drizzle");
+    return mod.getPeopleForceLeaveByIdDrizzle(...args);
+  }
+  return live.getPeopleForceLeaveById(...args);
+}
+
+export async function listCancelledPfLeaveIds(...args: Parameters<typeof live.listCancelledPfLeaveIds>): ReturnType<typeof live.listCancelledPfLeaveIds> {
+  if (useSupabase()) {
+    const mod = await import("./peopleforce-drizzle");
+    return mod.listCancelledPfLeaveIdsDrizzle(...args);
+  }
+  return live.listCancelledPfLeaveIds(...args);
+}
+
+export async function cancelPeopleForceLeave(...args: Parameters<typeof live.cancelPeopleForceLeave>): ReturnType<typeof live.cancelPeopleForceLeave> {
+  if (useSupabase()) {
+    const mod = await import("./peopleforce-drizzle");
+    return mod.cancelPeopleForceLeaveDrizzle(...args);
+  }
+  return live.cancelPeopleForceLeave(...args);
+}
+
+export async function reactivatePeopleForceLeave(...args: Parameters<typeof live.reactivatePeopleForceLeave>): ReturnType<typeof live.reactivatePeopleForceLeave> {
+  if (useSupabase()) {
+    const mod = await import("./peopleforce-drizzle");
+    return mod.reactivatePeopleForceLeaveDrizzle(...args);
+  }
+  return live.reactivatePeopleForceLeave(...args);
+}

@@ -1074,6 +1074,36 @@ export async function listDoneStatsByMemberRange(
   }))
 }
 
+/**
+ * Agregados 'done' de TODOS los miembros en el rango — insumo del bache por
+ * (tarea, miembro, día) del contrato de tiempos exclusivos (una lectura
+ * indexada por (result, date); sin N+1 por miembro).
+ */
+export async function listDoneStatsInRange(
+  desde: string,
+  hasta: string,
+): Promise<TaskDoneStatByMemberRow[]> {
+  const rows = await query<TaskDoneStatByMemberRow>(
+    `SELECT task_id, member_id, date, count, avg_elapsed_seconds, rows_with_elapsed, total_gap_seconds
+     FROM task_daily_stats
+     WHERE result = 'done' AND date >= ? AND date <= ?
+     ORDER BY date ASC, task_id ASC, member_id ASC`,
+    [desde, hasta],
+  )
+  return rows.map((row) => ({
+    task_id: row.task_id,
+    member_id: row.member_id,
+    date: row.date,
+    count: Number(row.count),
+    avg_elapsed_seconds:
+      row.avg_elapsed_seconds === null || row.avg_elapsed_seconds === undefined
+        ? null
+        : Number(row.avg_elapsed_seconds),
+    rows_with_elapsed: Number(row.rows_with_elapsed ?? 0),
+    total_gap_seconds: Number(row.total_gap_seconds ?? 0),
+  }))
+}
+
 /** Intervalos crudos de filas de planilla (unión de tiempos; vistas por usuario e iniciativa). */
 export type TaskSheetRowIntervalRow = {
   task_id: string

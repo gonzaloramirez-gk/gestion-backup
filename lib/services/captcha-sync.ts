@@ -9,7 +9,12 @@ const IPHONE_UA =
 
 export type CaptchaTickResult =
   | { ticked: true; artDate: string; fetched: number; inserted: number }
-  | { ticked: false; artDate: string; reason: "no_token" | "expired" | "fetch_error"; detail?: string };
+  | {
+      ticked: false;
+      artDate: string;
+      reason: "no_token" | "expired" | "rate_limited" | "fetch_error";
+      detail?: string;
+    };
 
 /**
  * Un tick del worker: lee los cookies del día, trae el JSON y hace upsert
@@ -53,7 +58,7 @@ export async function runCaptchaTick(now = new Date(), artDate?: string): Promis
   }
   if (response.status === 429) {
     await recordCaptchaTick(day, "rate_limited", 0, 0);
-    return { ticked: false, artDate: day, reason: "fetch_error", detail: "HTTP 429" };
+    return { ticked: false, artDate: day, reason: "rate_limited", detail: "HTTP 429" };
   }
   if (!response.ok) {
     await recordCaptchaTick(day, "fetch_error", 0, 0);

@@ -1,5 +1,5 @@
 /**
- * Tick manual de captcha (forzar desde la VPS sin esperar los 10 min).
+ * Tick manual de captcha (forzar desde la VPS sin esperar los 2 min).
  *
  * Uso en el contenedor del worker (ya tiene TURSO_* y el resto del env):
  *   npx tsx scripts/captcha-tick.ts

@@ -348,6 +348,46 @@ export type ExcessBucketAuditGap = {
  * (`bacheMinutes(excessSeconds) <= 0`) no se listan. El total en minutos no
  * cambia (sumaban 0), la lista queda limpia.
  */
+/**
+ * Piezas de audit servidas por el server (una por tramo) listas para agrupar
+ * con `groupTimelineGapsByExcessBucket`. Es la vía AUTORITATIVA cuando la
+ * superficie no tiene timeline cargada (o su fetch falló): mismas piezas con
+ * las que el server armó los buckets.
+ */
+export type AuditPieceInput = {
+  date: string
+  fromIso: string
+  toIso: string
+  seconds: number
+  kind: "self" | "gap"
+  alreadyNetted?: boolean
+  parentNetSeconds?: number
+  justified?: boolean
+}
+
+/**
+ * Agrupa piezas del server por bucket (multi-fecha): cada fecha se agrupa con
+ * la MISMA función de la timeline, así las dos vías no pueden divergir.
+ */
+export function auditPiecesByBucket(
+  pieces: readonly AuditPieceInput[],
+  toleranceSeconds: number,
+): Map<string, ExcessBucketAuditGap[]> {
+  const byDate = new Map<string, AuditPieceInput[]>()
+  for (const piece of pieces) {
+    const list = byDate.get(piece.date) ?? []
+    list.push(piece)
+    byDate.set(piece.date, list)
+  }
+  const merged = new Map<string, ExcessBucketAuditGap[]>()
+  for (const [date, list] of byDate) {
+    for (const [key, gaps] of groupTimelineGapsByExcessBucket(list, date, toleranceSeconds)) {
+      merged.set(key, gaps)
+    }
+  }
+  return merged
+}
+
 export function groupTimelineGapsByExcessBucket(
   gaps: ReadonlyArray<{
     fromIso: string;
@@ -379,9 +419,18 @@ export function groupTimelineGapsByExcessBucket(
   for (const gap of gaps) {
     if (!gap || (gap.coveredByInitiative?.length ?? 0) > 0 || gap.coveredBySwitch === true) continue;
     const netted = gap.alreadyNetted === true;
-    if (!netted && (gap.parentNetSeconds ?? gap.seconds) >= BACHE_MIN_SECONDS) continue;
-    const contribution = excessContributionSeconds(gap.seconds, netted ? 0 : toleranceSeconds);
-    if (contribution <= 0) continue;
+    // El piso M se evalúa sobre el hueco PADRE (`parentNetSeconds`), no sobre
+    // cada tramo: un hueco cortito (M < G < 600) aporta sus tramos COMPLETOS,
+    // aunque alguno quede por debajo de M por haberlo partido una reunión o el
+    // almuerzo. Mismo criterio que `cortitoRangesOfGap` (fuente de los buckets):
+    // sin esto, el bucket mostraba minutos y la lista de cortitos quedaba vacía.
+    const gateSeconds = gap.parentNetSeconds ?? gap.seconds;
+    if (!netted && gateSeconds >= BACHE_MIN_SECONDS) continue;
+    const qualifies = netted
+      ? gap.seconds > 0
+      : excessContributionSeconds(gateSeconds, toleranceSeconds) > 0;
+    if (!qualifies) continue;
+    const contribution = Math.max(0, gap.seconds);
     if (bacheMinutes(contribution) <= 0) continue;
     const startMs = new Date(gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;

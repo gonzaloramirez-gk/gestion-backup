@@ -190,6 +190,22 @@ export type LoginLogRow = {
   user_agent: string | null
   /** 1 = matched to a person (email or normalized name); 0 = unmatched alert. */
   matched: number
+  // ─── Inteligencia de IP (migración 108) — todo nullable y best-effort ────
+  /** IPinfo: país/ASN/organización de la IP. */
+  ip_country: string | null
+  ip_asn: string | null
+  ip_org: string | null
+  /** IPLogs: veredicto de VPN/proxy + traza de la consulta. */
+  ip_is_vpn: number | null
+  ip_is_proxy: number | null
+  ip_verdict: string | null
+  ip_score: number | null
+  ip_confidence: number | null
+  /** JSON array con los `type` de las señales MATCHED de IPLogs. */
+  ip_signals: string | null
+  ip_request_id: string | null
+  /** Clasificación final combinada: 'none' | 'suspicious' | 'vpn'. */
+  ip_risk: string | null
 }
 
 export const GAP_JUSTIFICATION_STATUSES = ["active", "voided"] as const
@@ -254,7 +270,9 @@ export const NOTIFICATION_TYPES = [
   "unmatched",
   "ip-change",
   "location-change",
+  "vpn-proxy",
   "gap",
+  "bache-accumulated",
   "sync-error",
   "meeting-new",
   "meeting-now",
@@ -366,6 +384,29 @@ export type TimeOffRow = {
   created_at: string
 }
 
+/**
+ * Apercibimiento (migrations 117/118) — registro disciplinario person-scoped,
+ * un escalón por debajo de la sanción. NO es una ausencia: vive en su propia
+ * tabla y no participa de `time_off` ni de sus guards.
+ *
+ * Baja lógica: `deleted_at`/`deleted_by` conservan la fila para auditoría y
+ * la sacan de las listas. `created_at` es inmutable; `updated_at` se mueve en
+ * cada edición y en la baja.
+ */
+export type ReprimandRow = {
+  id: string
+  person_id: string
+  /** ISO date (YYYY-MM-DD) del día en que se emitió. Sin fecha de fin. */
+  date: string
+  note: string
+  /** users.id de quien lo cargó (supervisor o PM), si se conoce. */
+  created_by: string | null
+  created_at: string
+  updated_at: string | null
+  deleted_at: string | null
+  deleted_by: string | null
+}
+
 /** Licencia oficial de PeopleForce (migrations 058/059) — espejo person-scoped, solo lectura. */
 export type PeopleForceLeaveRow = {
   /** PF leave_requests.id (external, string). */
@@ -390,6 +431,16 @@ export type PeopleForceLeaveRow = {
   attachments_json: string
   created_at: string
   updated_at: string
+}
+
+/** Desactivación manual de una licencia PeopleForce (migration 107). */
+export type PeopleForceLeaveCancellationRow = {
+  /** PF leave_requests.id (FK lógica a peopleforce_leaves.id). */
+  pf_id: string
+  /** users.id que la desactivó (supervisor o PM). */
+  cancelled_by: string | null
+  cancelled_at: string
+  reason: string | null
 }
 
 /** Empleado de PF sin match a persona/member (migration 058) — reporte PM-only. */
@@ -473,6 +524,37 @@ export type AttendanceRow = {
   /** Wall-clock time (HH:MM) when the mark was made; null for pre-migration rows. */
   marked_at: string | null
   created_at: string
+}
+
+export const ATTENDANCE_JUSTIFICATION_STATUSES = ["active", "voided"] as const
+export type AttendanceJustificationStatus = (typeof ATTENDANCE_JUSTIFICATION_STATUSES)[number]
+
+/**
+ * Justificación de inasistencia (migration 109) — una fila por (member,
+ * fecha): la persona NO ingresó y el supervisor/PM deja constancia. Tipo
+ * predefinido (reusa los tipos de time-off) + texto libre inmutable: anular
+ * solo marca status='voided' con voided_at; re-justificar es fila NUEVA.
+ */
+export type AttendanceJustificationRow = {
+  id: string
+  user_id: string
+  member_id: string
+  /** Jornada justificada (YYYY-MM-DD). */
+  date: string
+  /** 'absence' (no ingresó) | 'late' (primer ingreso tardío) — migration 110. */
+  kind: string
+  /**
+   * Uno de TIME_OFF_TYPES (vacation/license/sickness/holiday/sanction).
+   * NULL en las justificaciones de tardío, que llevan solo motivo
+   * (migration 111).
+   */
+  justification_type: string | null
+  motive: string
+  /** users.id del autor (supervisor dueño o PM). */
+  author_user_id: string
+  status: AttendanceJustificationStatus
+  created_at: string
+  voided_at: string | null
 }
 
 export type MigrationRow = {

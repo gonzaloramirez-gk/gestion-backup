@@ -81,3 +81,19 @@ export async function listEmployeeWarnings(...args: Parameters<typeof live.listE
   }
   return live.listEmployeeWarnings(...args);
 }
+
+export async function excludeEmployeeLateDayForJustification(...args: Parameters<typeof live.excludeEmployeeLateDayForJustification>): ReturnType<typeof live.excludeEmployeeLateDayForJustification> {
+  if (useSupabase()) {
+    const mod = await import("./employee-late-warnings-drizzle");
+    return mod.excludeEmployeeLateDayForJustificationDrizzle(...args);
+  }
+  return live.excludeEmployeeLateDayForJustification(...args);
+}
+
+export async function restoreEmployeeLateDayForJustification(...args: Parameters<typeof live.restoreEmployeeLateDayForJustification>): ReturnType<typeof live.restoreEmployeeLateDayForJustification> {
+  if (useSupabase()) {
+    const mod = await import("./employee-late-warnings-drizzle");
+    return mod.restoreEmployeeLateDayForJustificationDrizzle(...args);
+  }
+  return live.restoreEmployeeLateDayForJustification(...args);
+}

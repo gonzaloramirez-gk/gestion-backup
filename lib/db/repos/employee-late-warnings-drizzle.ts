@@ -407,3 +407,50 @@ export async function listEmployeeWarningsDrizzle(filters: {
       : row,
   );
 }
+
+/**
+ * Excludes a day from the weekly late-day count because the absence was
+ * justified. Same CAS as libsql: only a day still `counted` flips, and the
+ * return value is the number of rows that changed.
+ */
+export async function excludeEmployeeLateDayForJustificationDrizzle(
+  personId: string,
+  localDate: string,
+): Promise<number> {
+  const rows = await getDrizzleDb()
+    .update(employeeLoginDays)
+    .set({ state: "excluded", reason: "justified-late" })
+    .where(
+      and(
+        eq(employeeLoginDays.personId, personId),
+        eq(employeeLoginDays.localDate, localDate),
+        eq(employeeLoginDays.state, "counted"),
+      ),
+    )
+    .returning({ personId: employeeLoginDays.personId });
+  return rows.length;
+}
+
+/**
+ * Reverts the justification exclusion when it is voided: the day counts again.
+ * Same CAS as libsql, including the `reason='justified-late'` guard so a manual
+ * exclusion is never undone by voiding a justification.
+ */
+export async function restoreEmployeeLateDayForJustificationDrizzle(
+  personId: string,
+  localDate: string,
+): Promise<number> {
+  const rows = await getDrizzleDb()
+    .update(employeeLoginDays)
+    .set({ state: "counted", reason: null })
+    .where(
+      and(
+        eq(employeeLoginDays.personId, personId),
+        eq(employeeLoginDays.localDate, localDate),
+        eq(employeeLoginDays.state, "excluded"),
+        eq(employeeLoginDays.reason, "justified-late"),
+      ),
+    )
+    .returning({ personId: employeeLoginDays.personId });
+  return rows.length;
+}

@@ -21,6 +21,7 @@ import { TaskSourceChips, type TaskSource } from "@/components/feature/task-item
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { normalizeInitiativeName } from "@/lib/domain/initiative-name"
 import { formatArgTime } from "./format"
 
 export type SupabaseInitiativeRowProps = {
@@ -78,6 +79,7 @@ export function SupabaseInitiativeRow({
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const [editing, setEditing] = useState(false)
+  const [displayName, setDisplayName] = useState(name)
   const [tolerance, setTolerance] = useState(() =>
     typeof maxGapToleranceSeconds === "number" ? String(maxGapToleranceSeconds) : "",
   )
@@ -116,17 +118,35 @@ export function SupabaseInitiativeRow({
     })
   }
 
-  function saveTolerance() {
+  function saveEdits() {
+    const parsed = normalizeInitiativeName(displayName)
+    if (!parsed.ok) {
+      toast.error(parsed.error)
+      return
+    }
     const value = Number(tolerance)
     if (!Number.isInteger(value) || value < 1) {
       toast.error("El máximo tolerable debe ser un entero positivo en segundos (mínimo 1).")
       return
     }
     startTransition(async () => {
-      const { updateSupabaseInitiativeAction } = await import("@/app/seguimiento/actions")
+      const { renameSupabaseInitiativeAction, updateSupabaseInitiativeAction } = await import(
+        "@/app/seguimiento/actions"
+      )
+      if (parsed.name !== name) {
+        const renamed = await renameSupabaseInitiativeAction(schemaId, parsed.name)
+        if (!renamed.ok) {
+          toast.error(renamed.error)
+          return
+        }
+      }
       const result = await updateSupabaseInitiativeAction(schemaId, value)
       if (result.ok) {
-        toast.success(`"${name}": tolerancia ${result.data.maxGapToleranceSeconds}s`)
+        toast.success(
+          parsed.name !== name
+            ? `Renombrada a "${parsed.name}" (tolerancia ${result.data.maxGapToleranceSeconds}s)`
+            : `"${parsed.name}": tolerancia ${result.data.maxGapToleranceSeconds}s`,
+        )
         setEditing(false)
       } else {
         toast.error(result.error)
@@ -184,8 +204,9 @@ export function SupabaseInitiativeRow({
                 variant="ghost"
                 size="icon"
                 aria-label={`Editar ${name}`}
-                title="Editar máximo tolerable"
+                title="Editar nombre y máximo tolerable"
                 onClick={() => {
+                  setDisplayName(name)
                   setTolerance(
                     typeof maxGapToleranceSeconds === "number" ? String(maxGapToleranceSeconds) : "",
                   )
@@ -228,9 +249,23 @@ export function SupabaseInitiativeRow({
           className="mt-2 flex flex-wrap items-end gap-2 border-t border-foreground/5 pt-2"
           onSubmit={(event) => {
             event.preventDefault()
-            saveTolerance()
+            saveEdits()
           }}
         >
+          <div className="min-w-0 flex-1 space-y-1">
+            <Label htmlFor={`nombre-${schemaId}`} className="text-xs text-muted-foreground">
+              Nombre visible
+            </Label>
+            <Input
+              id={`nombre-${schemaId}`}
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+              placeholder="Ej. Search 1P 3IF"
+              maxLength={80}
+              className="h-8"
+              spellCheck={false}
+            />
+          </div>
           <div className="space-y-1">
             <Label htmlFor={`tolerancia-${schemaId}`} className="text-xs text-muted-foreground">
               Máximo tolerable (segundos)

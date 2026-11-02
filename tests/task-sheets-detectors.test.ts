@@ -295,7 +295,7 @@ describe("detectSheetGaps — routing por célula + watermark estable", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Canales y umbrales (spec 2026-09-30): in-app a los 10 min, Slack a los 20.
+// Canales y umbrales: in-app a los 10 min, Slack a los 15.
 // Inter e intra usan los MISMOS umbrales; una ventana nunca notifica dos veces
 // por el mismo canal (watermark in-app; Slack solo cuando el in-app creó fila).
 // ---------------------------------------------------------------------------
@@ -321,6 +321,13 @@ function slackPosts(calls: readonly SlackCall[]): Array<{ channel: string; text:
     .map((c) => JSON.parse(c.body) as { channel: string; text: string })
 }
 
+/** Emails resueltos con users.lookupByEmail (a quién se le intentó mandar DM). */
+function slackLookups(calls: readonly SlackCall[]): string[] {
+  return calls
+    .filter((c) => c.url.endsWith("/users.lookupByEmail"))
+    .map((c) => decodeURIComponent((c.body.split("email=")[1] ?? "").replace(/\+/g, " ")))
+}
+
 async function seedSupervisorWithSlack(id: string, username: string, celula: string, slackEmail: string): Promise<void> {
   await db.execute({
     sql: "INSERT INTO users (id, username, password_hash, role, celula, slack_email, created_at) VALUES (?, ?, 'hash', 'supervisor', ?, ?, ?)",
@@ -328,7 +335,7 @@ async function seedSupervisorWithSlack(id: string, username: string, celula: str
   })
 }
 
-describe("canales inter/intra: in-app 10 min, Slack 20 min", () => {
+describe("canales inter/intra: in-app 10 min, Slack 15 min", () => {
   const today = todayISO()
 
   async function seedRowTask(
@@ -361,7 +368,7 @@ describe("canales inter/intra: in-app 10 min, Slack 20 min", () => {
     process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
     // Una sola fila 10:00→10:12 = 720 s netos; M = 120 (insertTask default)
     // → remanente 720 − 120 = 600 = 10 min = borde EXACTO del umbral in-app y
-    // por debajo del Slack (20 min = 1200).
+    // por debajo del Slack (15 min = 900).
     const { taskId, task } = await seedRowTask([["10:00:00", "10:12:00"]], 120)
     const slack = stubSlack()
 
@@ -373,7 +380,7 @@ describe("canales inter/intra: in-app 10 min, Slack 20 min", () => {
     ) as { seconds: number; kind: string }
     assert.equal(meta.seconds, 600, "el valor es el remanente net − M")
     assert.equal(meta.kind, "intra")
-    assert.equal(slackPosts(slack).length, 0, "10 min no manda DM (el piso de Slack es 20)")
+    assert.equal(slackPosts(slack).length, 0, "10 min no manda DM (el piso de Slack es 15)")
   })
 
   it("INTRA de 20 min (remanente 1200): in-app + UN DM, una sola vez por canal", async () => {
@@ -412,7 +419,7 @@ describe("canales inter/intra: in-app 10 min, Slack 20 min", () => {
     assert.match(posts[0]!.text, /bache de 25 minutos entre tareas/, "copy inter")
   })
 
-  it("INTER de 12 min: solo in-app (banda 10 < x < 20)", async () => {
+  it("INTER de 12 min: solo in-app (banda 10 < x < 15)", async () => {
     await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
     process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
     // 09:00→09:05 y 09:17→09:22 → hueco 720 s = 12 min.
@@ -422,7 +429,42 @@ describe("canales inter/intra: in-app 10 min, Slack 20 min", () => {
     await detectSheetGaps(task, await listAllSheetRows(taskId))
 
     assert.equal(await countNotifications(), 2, "alerta in-app")
-    assert.equal(slackPosts(slack).length, 0, "sin DM por debajo de los 20 min")
+    assert.equal(slackPosts(slack).length, 0, "sin DM por debajo de los 15 min")
+  })
+
+  it("INTER de 15 min exactos: in-app + DM (borde del umbral de Slack)", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    // 09:00→09:05 y 09:20→09:25 → hueco 900 s = 15 min exactos.
+    const { taskId, task } = await seedRowTask([["09:00:00", "09:05:00"], ["09:20:00", "09:25:00"]])
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "in-app supervisor + PM")
+    const posts = slackPosts(slack)
+    assert.equal(posts.length, 1, "el borde de 15 min ya manda DM")
+    assert.match(posts[0]!.text, /bache de 15 minutos entre tareas/)
+  })
+
+  it("la PM de la célula no recibe DM aunque tenga email cargado", async () => {
+    await seedSupervisorWithSlack("user-m6", "m6", "M6", "sup@grupokelsoft.com")
+    await db.execute({
+      sql: "INSERT INTO users (id, username, password_hash, role, celula, slack_email, created_at) VALUES ('pm-1','pm@grupokelsoft.com','hash','pm','M6','pm@grupokelsoft.com',?)",
+      args: [new Date().toISOString()],
+    })
+    process.env.SLACK_BOT_TOKEN = "xoxb-test-token"
+    const { taskId, task } = await seedRowTask([["09:00:00", "09:05:00"], ["09:20:00", "09:25:00"]])
+    const slack = stubSlack()
+
+    await detectSheetGaps(task, await listAllSheetRows(taskId))
+
+    assert.equal(await countNotifications(), 2, "in-app: supervisor + rol PM")
+    assert.deepEqual(
+      slackLookups(slack),
+      ["sup@grupokelsoft.com"],
+      "el mail sale SOLO a supervisores con email; la PM no recibe DM",
+    )
   })
 })
 

@@ -34,7 +34,6 @@ import {
   netTaskSeconds,
   splitGapByWindows,
   toInterval,
-  unionCoverNames,
   type DayTimeline,
   type ExternalWorkInterval,
   type GapTransition,
@@ -46,6 +45,7 @@ import type { InitiativeDeliveryRow } from "@/lib/db/schema"
 import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
 import {
   getBacheWindowsAction,
+  type BacheAuditGapPiece,
   type BacheExcessWindow,
   type BacheSwitchWindow,
   type JustifiedBacheWindow,
@@ -59,7 +59,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import { formatArgTime } from "./format"
 import { MemberTimeline, timelinePauseReconcile } from "./member-timeline"
-import { ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
+import { auditPiecesByBucket, ExcessJustifyList, groupTimelineGapsByExcessBucket } from "@/components/feature/baches/excess-by-period"
 
 export type MemberDrilldownProps = {
   open: boolean
@@ -210,12 +210,19 @@ export function buildSingleModalGaps(
     breakSeconds: 0,
     switchCount,
   })
-  if (rows.length === 0) {
+  // Colapso canónico ANTES de armar intervalos (2026-10-22): la plataforma
+  // puede emitir DOS task_id para la MISMA sesión de trabajo (mismo arranque
+  // derivado ±2 s). Sin esto, la lista del modal emite un self-bache "En tarea"
+  // por cada fila y muestra la franja duplicada con la misma ventana HH:MM
+  // (caso Ferrioli 2026-10-22), mientras el resto de las superficies —server,
+  // overview y `toTaskViews`— ya la cuenta UNA vez.
+  const uniqueRows = dedupeDeliveries(rows)
+  if (uniqueRows.length === 0) {
     return { gaps: [], switches: [], totals: emptyTotals(0) }
   }
   type BuiltInterval = { startMs: number; endMs: number; key: string | null; source: string; initiativeName: string | null; taskId: string }
   const intervals: BuiltInterval[] = []
-  for (const row of rows) {
+  for (const row of uniqueRows) {
     const iv = toInterval(row.submitted_at, row.duration_seconds)
     if (!iv) continue
     intervals.push({
@@ -230,48 +237,48 @@ export function buildSingleModalGaps(
     return { gaps: [], switches: [], totals: emptyTotals(0) }
   }
   intervals.sort((a, b) => a.startMs - b.startMs)
-  const net = buildNetGaps(intervals, { thresholdSeconds: BACHE_MIN_SECONDS })
-  // Unified UNION coverage on ms ranges (switch-vs-bache fix 2026-09-28): a
-  // gap drops when the preloaded server switch list OR the local externalWork
-  // sees it, through the shared predicates. Both inputs are
-  // already scoped to the same rpc-match personKey (the overview groups by
-  // person the same way), so no per-gap re-resolution. Matching runs on
-  // stable ms ranges instead of minute-truncated HH:MM view keys, which lose
-  // seconds and miss once busy/idle shifts a boundary. Display keys
-  // (toArgTime / justifiedGapViewKey below) stay untouched.
-  // Local check = `unionCoverNames` (exact ms range OR server-verdict display
-  // window with idle-spans excluded — same exclusion as the server and the
-  // overview, evaluated over the full day context of raw own rows plus
-  // external work).
-  const ownMs = intervals.map(({ startMs, endMs }) => ({ startMs, endMs }))
-  // Server switches projected to ms on artDate (00:00 ART == 03:00Z, no DST).
-  // They already carry the server-side meeting/idle exclusions; the dialog
-  // only re-projects the HH:MM window for overlap comparison.
+  // Cobertura externa PRORRATEADA (decisión usuario 2026-10-20): el server
+  // manda los switches ya prorrateados (sus tramos cubiertos, meeting-aware);
+  // `externalWork` local los complementa. Ambos se pasan como cobertura al
+  // canónico, que resta el solape real y devuelve los tramos cubiertos en
+  // `coverageHits`. Ya NO se descarta el hueco entero por cualquier solape.
   const artMidnightMs = artDateMidnightMs(artDate)
-  const serverRanges: Array<{ fromMs: number; toMs: number }> =
+  const switchCoverage: ExternalWorkInterval[] =
     preloadedSwitches === undefined || artMidnightMs === null
       ? []
       : preloadedSwitches.flatMap((item) => {
+          // `parts` = tramos exactos (prorrateo): la cobertura NO debe usar la
+          // envolvente del switch, que incluye huecos intermedios.
+          if (item.parts && item.parts.length > 0) {
+            return item.parts.flatMap((part) => {
+              const fromSec = parseBacheDaySeconds(part.from)
+              const toSec = parseBacheDaySeconds(part.to)
+              if (fromSec === null || toSec === null) return []
+              const fromMs = artMidnightMs + fromSec * 1000
+              const toMs = artMidnightMs + toSec * 1000
+              if (!(toMs > fromMs)) return []
+              return [{ startMs: fromMs, endMs: toMs, initiativeName: item.coveredBy.join(" / ") }]
+            })
+          }
           const fromSec = parseBacheDaySeconds(item.from)
           const toSec = parseBacheDaySeconds(item.to)
           if (fromSec === null || toSec === null) return []
           const fromMs = artMidnightMs + fromSec * 1000
           const toMs = artMidnightMs + toSec * 1000
-          return toMs > fromMs ? [{ fromMs, toMs }] : []
+          if (!(toMs > fromMs)) return []
+          return [{ startMs: fromMs, endMs: toMs, initiativeName: item.coveredBy.join(" / ") }]
         })
+  const net = buildNetGaps(intervals, {
+    thresholdSeconds: BACHE_MIN_SECONDS,
+    ...(externalWork.length > 0 || switchCoverage.length > 0
+      ? { coverage: [...externalWork, ...switchCoverage] }
+      : null),
+  })
   // Switches: con `preloadedSwitches` definido la lista del server viaja tal
-  // cual al display (R4/D4, 0 recomputación); la cobertura local solo AGREGA
-  // entradas que el server no trae (UNION, nunca quita). Sin él se deriva del
-  // `externalWork` local como siempre.
+  // cual al display (R4/D4, 0 recomputación); los tramos prorrateados del
+  // canónico AGREGAN los que el server no trae (UNION, nunca quita). Sin él se
+  // derivan solo de `externalWork` local, igual que antes.
   const legacySwitches = preloadedSwitches === undefined
-  const preloadedByKey: Map<string, BacheSwitchWindow> | null = legacySwitches
-    ? null
-    : new Map(
-        preloadedSwitches.map((item): [string, BacheSwitchWindow] => [
-          `${item.date}|${item.from}|${item.to}`,
-          item,
-        ]),
-      )
   const switches: SingleModalSwitch[] = legacySwitches
     ? []
     : preloadedSwitches
@@ -286,28 +293,27 @@ export function buildSingleModalGaps(
         // Orden cronológico ASC, igual que el resto del día (la lista del
         // server llega DESC): misma lectura que la derivación legacy.
         .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
-  const seenSwitches = new Set<string>(legacySwitches ? [] : switches.map((item) => item.key))
+  const seenSwitches = new Set<string>(switches.map((item) => item.key))
+  // Los tramos exactos que YA viajan dentro de un switch del server no se
+  // duplican en el display (el envelope del server ya los resume).
+  const preloadedPartKeys = new Set<string>(
+    (preloadedSwitches ?? []).flatMap((item) =>
+      (item.parts ?? []).map((part) => `${item.date}|${part.from}|${part.to}`),
+    ),
+  )
+  for (const hit of net.coverageHits) {
+    const from = toArgTime(new Date(hit.fromMs))
+    const to = toArgTime(new Date(hit.toMs))
+    const key = `${artDate}|${from}|${to}`
+    if (seenSwitches.has(key) || preloadedPartKeys.has(key)) continue
+    seenSwitches.add(key)
+    switches.push({ key, date: artDate, from, to, seconds: hit.seconds, coveredBy: [...hit.names] })
+  }
+  switches.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))
   const survivors: Array<{ gap: (typeof net.counted)[number]; from: string; to: string }> = []
   for (const gap of net.counted) {
     const from = toArgTime(new Date(gap.fromMs))
     const to = toArgTime(new Date(gap.toMs))
-    const key = `${artDate}|${from}|${to}`
-    // Server hit: exact view key (minute-exact windows) OR ms interior
-    // overlap (boundaries shifted by busy/idle or carrying seconds offsets).
-    // The server entry already travels in `switches`, so the gap just drops.
-    if (preloadedByKey?.has(key) === true) continue
-    if (serverRanges.some((range) => range.fromMs < gap.toMs && range.toMs > gap.fromMs)) continue
-    // Local hit on ms ranges via the shared UNION helper (whole gap, no
-    // prorate — same predicate as the overview merge, plus the server-verdict
-    // display window).
-    const coveredBy = unionCoverNames(gap.fromMs, gap.toMs, externalWork, ownMs)
-    if (coveredBy.length > 0) {
-      if (!seenSwitches.has(key)) {
-        seenSwitches.add(key)
-        switches.push({ key, date: artDate, from, to, seconds: gap.seconds, coveredBy })
-      }
-      continue
-    }
     survivors.push({ gap, from, to })
   }
   // Breaks fijos: sin permitido extra (el splitter ya excluye lunch+breaks).
@@ -572,6 +578,13 @@ export function MemberDayDialog({
   // derivación legacy por externalWork.
   const [switchWindows, setSwitchWindows] = useState<BacheSwitchWindow[] | null>(null)
   const [excessBuckets, setExcessBuckets] = useState<BacheExcessWindow[]>([])
+  // Audit de cortitos SERVIDO por getBacheWindowsAction (mismas piezas con las
+  // que el server armó los buckets): vía autoritativa. La timeline es
+  // best-effort; si su fetch falla o no trae los tramos, este cae de respaldo.
+  const [serverAudit, setServerAudit] = useState<{
+    pieces: BacheAuditGapPiece[]
+    toleranceSeconds: number
+  } | null>(null)
   const [derivedTitle, setDerivedTitle] = useState<string>(initiativeTitle ?? schemaId.slice(0, 8))
   // Form inline por fila (modal único, sin encadenado): una sola fila abierta
   // por vez, mismo payload/reglas que el día completo del PM.
@@ -597,6 +610,7 @@ export function MemberDayDialog({
         setJustifyWindows(result.data.windows)
         setSwitchWindows(result.data.switches)
         setExcessBuckets(result.data.excess)
+        setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
       }
     })
   }, [open, cleanPersonId, justifyTaskId, artDate])
@@ -663,6 +677,7 @@ export function MemberDayDialog({
           setJustifyWindows(result.data.windows)
           setSwitchWindows(result.data.switches)
           setExcessBuckets(result.data.excess)
+          setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
         }
       },
       () => {},
@@ -684,6 +699,7 @@ export function MemberDayDialog({
       setJustifyWindows(null)
       setSwitchWindows(null)
       setExcessBuckets([])
+      setServerAudit(null)
       setFormKey(null)
       setFormError(null)
       setSelMinutes(null)
@@ -715,13 +731,18 @@ export function MemberDayDialog({
   // queries: la timeline YA cargada del diálogo, misma clasificación que el
   // donut y que `excessAuditGroups` — no recalcular con otra lógica — más la
   // sección fuera de período para que el header cierre gap por gap).
-  const excessAuditByBucket = useMemo(
-    () =>
-      timeline
-        ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
-        : new Map(),
-    [timeline, artDate, toleranceSeconds],
-  )
+  const excessAuditByBucket = useMemo(() => {
+    // 1) Piezas del server (autoritativas: mismas que arman los buckets y la
+    //    misma tolerancia). Si traen filas, mandan.
+    if (serverAudit) {
+      const fromServer = auditPiecesByBucket(serverAudit.pieces, serverAudit.toleranceSeconds)
+      if ([...fromServer.values()].some((rows) => rows.length > 0)) return fromServer
+    }
+    // 2) Respaldo: timeline ya cargada del diálogo (0 queries).
+    return timeline
+      ? groupTimelineGapsByExcessBucket(timeline.gaps, artDate, toleranceSeconds)
+      : new Map()
+  }, [serverAudit, timeline, artDate, toleranceSeconds])
 
   // Exceso justificado por período (anclaje 083) del día: mismo valor que el
   // header resta vía `justifiedExcessSeconds`. Fuente: `excessBuckets` ya
@@ -1288,6 +1309,10 @@ export function toTaskViews(
     submitted_at: row.submitted_at,
     duration_seconds: row.duration_seconds,
     attempt_number: row.attempt_number,
+    // El colapso de sesiones con mismo arranque (2026-10-15) agrupa por
+    // (schema, username); sin estos dos campos la fila no colapsa.
+    schema_id: row.schema_id,
+    rpc_username: row.rpc_username,
     row,
   }))
   const unique = dedupeDeliveries(adapted)

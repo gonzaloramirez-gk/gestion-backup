@@ -259,7 +259,8 @@ describe("scope pushdown — ON vs OFF con el MISMO scope", () => {
     const shared = c1.find((g) => g.celula === C1)?.persons.find((p) => p.key === PERSON_SHARED)
     assert.ok(shared, "la persona compartida aparece en C1")
     assert.ok(shared.tasks.some((t) => t.switches.length > 0), "el hueco compartido del D1 es un switch")
-    assert.equal(shared.tasks.flatMap((t) => t.baches).filter((b) => b.date === D1).length, 0)
+    // Prorrateo: la cobertura 09:10–09:20 deja 15′ de bache real en el hueco.
+    assert.equal(shared.tasks.flatMap((t) => t.baches).filter((b) => b.date === D1).length, 1)
   })
 })
 

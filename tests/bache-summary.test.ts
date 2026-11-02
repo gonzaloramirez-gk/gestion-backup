@@ -127,8 +127,11 @@ describe("splitByCoverage — cobertura inyectada", () => {
     }
   }
 
-  it("ventana cubierta → switch con nombres; sin prorrateo", () => {
-    const { baches, switches } = splitByCoverage([window(9 * 60 + 5, 9 * 60 + 40)], () => ["Otra iniciativa"])
+  it("ventana cubierta → switch con nombres; prorrateo por solape real", () => {
+    const { baches, switches } = splitByCoverage([window(9 * 60 + 5, 9 * 60 + 40)], () => ({
+      names: ["Otra iniciativa"],
+      coveredSeconds: 35 * 60,
+    }))
     assert.equal(baches.length, 0)
     assert.equal(switches.length, 1)
     assert.equal(switches[0]?.seconds, 35 * 60)
@@ -136,8 +139,22 @@ describe("splitByCoverage — cobertura inyectada", () => {
     assert.equal(switches[0]?.date, DATE)
   })
 
+  it("cobertura PARCIAL → resta solo el solape y deja el remanente", () => {
+    const { baches, switches } = splitByCoverage([window(9 * 60 + 5, 9 * 60 + 40)], () => ({
+      names: ["Captcha"],
+      coveredSeconds: 15 * 60,
+    }))
+    assert.equal(switches.length, 1)
+    assert.equal(switches[0]?.seconds, 15 * 60)
+    assert.equal(baches.length, 1)
+    assert.equal(baches[0]?.seconds, 20 * 60)
+  })
+
   it("ventana sin cobertura → bache intacto", () => {
-    const { baches, switches } = splitByCoverage([window(9 * 60 + 5, 9 * 60 + 40)], () => [])
+    const { baches, switches } = splitByCoverage([window(9 * 60 + 5, 9 * 60 + 40)], () => ({
+      names: [],
+      coveredSeconds: 0,
+    }))
     assert.equal(baches.length, 1)
     assert.equal(baches[0]?.seconds, 35 * 60)
     assert.equal(switches.length, 0)

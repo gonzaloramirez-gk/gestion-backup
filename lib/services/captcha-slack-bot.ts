@@ -21,7 +21,7 @@ import {
   aggregateCaptchaUserDay,
   captchaSupervisorSets,
   joinCaptchaWithRoster,
-  rankCaptchaCompleted,
+  rankCaptchaCompletedPlusBanned,
   splitCaptchaSupervisors,
 } from "@/lib/domain/captcha"
 import {
@@ -112,8 +112,8 @@ export async function fetchTurkerStatus(
 }
 
 /**
- * Top 10 de workers por completed del día ART. Reusa el pipeline de /captchas:
- * agrega, joinea con el roster y saca a los supervisores y a los no
+ * Top 10 de workers por completed + baneos del día ART. Reusa el pipeline de
+ * /captchas: agrega, joinea con el roster y saca a los supervisores y a los no
  * matcheables ("Sin célula"). Global (sin filtro de célula).
  */
 export async function buildCaptchaRanking(
@@ -148,9 +148,9 @@ export async function buildCaptchaRanking(
   const preloadedSupervisors = await listGuardiasPreloadedUsers()
   const { personIds: supervisorPersonIds, emails: supervisorEmails } = captchaSupervisorSets(preloadedSupervisors)
   const split = splitCaptchaSupervisors(ranked, unmapped, supervisorPersonIds, supervisorEmails)
-  return rankCaptchaCompleted(split.workers, null).map((row) => ({
+  return rankCaptchaCompletedPlusBanned(split.workers, null).map((row) => ({
     displayName: row.displayName,
-    completed: row.completed,
+    completed: row.completed + row.banned,
   }))
 }
 

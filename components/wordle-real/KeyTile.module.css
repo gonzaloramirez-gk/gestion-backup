@@ -1,0 +1,74 @@
+.tile {
+  &[data-animation='pop'] {
+    animation-duration: 100ms;
+    animation-name: PopIn;
+  }
+
+  &[data-animation='flip-in'] {
+    animation-duration: 300ms;
+    animation-timing-function: ease-in;
+    animation-name: FlipIn;
+    will-change: transform;
+  }
+
+  &[data-animation='flip-out'] {
+    animation-duration: 300ms;
+    animation-timing-function: ease-out;
+    animation-name: FlipOut;
+    will-change: transform;
+  }
+
+  &[data-animation='win'] {
+    animation-duration: 1000ms;
+    animation-iteration-count: 1;
+    animation-name: WinBounce;
+  }
+}
+
+@keyframes PopIn {
+  from {
+    transform: scale(0.8);
+    opacity: 0;
+  }
+  40% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+@keyframes FlipIn {
+  0% {
+    transform: rotateX(0);
+  }
+  100% {
+    transform: rotateX(-90deg);
+  }
+}
+@keyframes FlipOut {
+  0% {
+    transform: rotateX(-90deg);
+  }
+  100% {
+    transform: rotateX(0);
+  }
+}
+@keyframes WinBounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  20% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-25px);
+  }
+  50% {
+    transform: translateY(5px);
+  }
+  60% {
+    transform: translateY(-12px);
+  }
+  80% {
+    transform: translateY(0);
+  }
+}

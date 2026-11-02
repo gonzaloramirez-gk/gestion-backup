@@ -2,23 +2,15 @@ import { LogOutIcon } from "lucide-react"
 
 import { getPersonSession } from "@/lib/auth"
 import { getPersonById } from "@/lib/db/repos/people-switch"
+import { hasActiveProfile } from "@/lib/db/repos/manual-loads"
 import { signOutPersonAction } from "@/lib/actions/person"
-import { toArgHour } from "@/lib/domain/date"
-import { MisTareasNav } from "@/components/feature/mis-tareas-nav"
+import { MisTareasChrome } from "@/components/feature/mis-tareas-chrome"
 import { PersonAvatar } from "@/components/feature/person-avatar"
-
-/** "Buenos días / Buenas tardes / Buenas noches" según la hora ART. */
-function greeting(): string {
-  const hour = toArgHour(new Date())
-  if (hour < 12) return "Buenos días"
-  if (hour < 19) return "Buenas tardes"
-  return "Buenas noches"
-}
+import { isSupervisorsOnly } from "@/lib/wordle/access"
 
 /**
- * Person area shell — Apple-sobrio, dark first: greeting header with the
- * logged-in person + sign-out, left sidebar with breathing room, footer.
- * The root layout skips the supervisor chrome for person sessions.
+ * Person area shell — Apple-sobrio, dark first.
+ * /mis-tareas/wordle es vista única (sin chrome) idéntica al clon; el resto usa greeting + sidebar + footer.
  */
 export default async function MisTareasLayout({ children }: { children: React.ReactNode }) {
   const session = await getPersonSession()
@@ -29,50 +21,32 @@ export default async function MisTareasLayout({ children }: { children: React.Re
   const person = session.personId ? await getPersonById(session.personId) : undefined
   const avatar = person?.picture ?? null
   const displayName = person?.displayName ?? "Usuario"
+  // Flag de testeo en produccion: con el modo solo-supervisores activo el
+  // ítem Wordle desaparece del sidebar de empleados.
+  const showWordle = !isSupervisorsOnly()
+  // Carga manual: solo para quien tiene perfil (migración 113). El permiso no
+  // es un flag aparte — tener fila en manual_load_profiles ES el permiso.
+  const showManualLoad = person ? await hasActiveProfile(person.id) : false
 
   return (
-    <div className="flex min-h-screen flex-col bg-background">
-      {/* Header — greeting + user + sign out */}
-      <header className="sticky top-0 z-40 border-b border-foreground/5 bg-background/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
-          <h1 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">
-            {greeting()}
-            <span className="text-muted-foreground">, {displayName.split(" ").slice(0, 2).join(" ")}</span>
-          </h1>
-
-          <div className="flex items-center gap-2">
-            <PersonAvatar
-              name={displayName}
-              picture={avatar}
-              className="size-8 text-xs"
-            />
-            <form action={signOutPersonAction}>
-              <button
-                type="submit"
-                aria-label="Cerrar sesión"
-                className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-              >
-                <LogOutIcon className="size-4" aria-hidden />
-              </button>
-            </form>
-          </div>
-        </div>
-      </header>
-
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 py-8 sm:px-6 md:flex-row">
-        {/* Sidebar */}
-        <aside className="shrink-0 md:w-52">
-          <MisTareasNav />
-        </aside>
-
-        {/* Main content — separated from the sidebar */}
-        <main className="min-w-0 flex-1 md:pl-4">{children}</main>
-      </div>
-
-      {/* Footer */}
-      <footer className="border-t border-foreground/5 py-4">
-        <p className="text-center text-xs text-muted-foreground">Grupo Kelsoft · Proyecto Matcheador</p>
-      </footer>
-    </div>
+    <MisTareasChrome
+      displayName={displayName}
+      showWordle={showWordle}
+      showManualLoad={showManualLoad}
+      avatar={<PersonAvatar name={displayName} picture={avatar} className="size-8 text-xs" />}
+      signOut={
+        <form action={signOutPersonAction}>
+          <button
+            type="submit"
+            aria-label="Cerrar sesión"
+            className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+          >
+            <LogOutIcon className="size-4" aria-hidden />
+          </button>
+        </form>
+      }
+    >
+      {children}
+    </MisTareasChrome>
   )
 }

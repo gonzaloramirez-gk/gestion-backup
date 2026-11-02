@@ -660,12 +660,32 @@ function m6Classify_(value) {
   return "other";
 }
 
-/** Any Sheets/CSV day value -> "YYYY-MM-DD" (Date objects, ISO, dd/mm/yyyy). */
+/** Sheets serial (days since 1899-12-30, may carry a time fraction) -> wall parts, or null. */
+function m6SerialParts_(value) {
+  var s = typeof value === "number" ? String(value) : String(value == null ? "" : value).trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  var num = parseFloat(s);
+  if (!isFinite(num) || num <= 0) return null;
+  var days = Math.floor(num);
+  var secs = Math.round((num - days) * 86400);
+  if (secs >= 86400) { days += 1; secs = 0; }
+  var d = new Date(Date.UTC(1899, 11, 30) + days * 86400 * 1000);
+  return {
+    y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(),
+    h: Math.floor(secs / 3600), mi: Math.floor((secs % 3600) / 60), s: secs % 60,
+  };
+}
+
+/** Any Sheets/CSV day value -> "YYYY-MM-DD" (Date objects, serials, ISO, dd/mm/yyyy). */
 function m6FmtDay_(value) {
   if (value == null || value === "") return "";
   if (Object.prototype.toString.call(value) === "[object Date]") {
     if (isNaN(value.getTime())) return "";
     return m6Pad_(value.getFullYear()) + "-" + m6Pad_(value.getMonth() + 1) + "-" + m6Pad_(value.getDate());
+  }
+  var serial = m6SerialParts_(value);
+  if (serial) {
+    return serial.y + "-" + m6Pad_(serial.mo) + "-" + m6Pad_(serial.d);
   }
   var s = String(value).trim();
   var iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
@@ -682,10 +702,18 @@ function m6FmtTs_(value) {
     if (isNaN(value.getTime())) return "";
     return m6FmtDay_(value) + " " + m6Pad_(value.getHours()) + ":" + m6Pad_(value.getMinutes()) + ":" + m6Pad_(value.getSeconds());
   }
+  var serial = m6SerialParts_(value);
+  if (serial) {
+    return serial.y + "-" + m6Pad_(serial.mo) + "-" + m6Pad_(serial.d) + " " + m6Pad_(serial.h) + ":" + m6Pad_(serial.mi) + ":" + m6Pad_(serial.s);
+  }
   var s = String(value).trim();
   var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2})/);
   if (m) {
     return m[1] + "-" + m6Pad_(m[2]) + "-" + m6Pad_(m[3]) + " " + m6Pad_(m[4]) + ":" + m[5] + ":" + m[6];
+  }
+  var eu = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[ T](\d{1,2}):(\d{2}):(\d{2})/);
+  if (eu) {
+    return eu[3] + "-" + m6Pad_(eu[2]) + "-" + m6Pad_(eu[1]) + " " + m6Pad_(eu[4]) + ":" + eu[5] + ":" + eu[6];
   }
   return "";
 }

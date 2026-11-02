@@ -20,6 +20,7 @@ import {
   LogOutIcon,
   LuggageIcon,
   MessageSquareTextIcon,
+  PuzzleIcon,
   ShieldCheckIcon,
   UserIcon,
   UsersIcon,
@@ -36,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { NotificationBell } from "@/components/feature/notifications-bell"
+import { isStaffRole } from "@/lib/wordle/access"
 import type { UserRole } from "@/lib/domain"
 
 /** Célula del PM para el menú del navbar (drilldown /pm/[userId]). */
@@ -85,6 +87,16 @@ const CAPTCHA_ITEM = {
   icon: BotIcon,
 } as const
 
+/**
+ * Wordle: vista de test en produccion. Solo cuentas internas (supervisores y
+ * PM). Mismo formato solo-ícono para no desbordar el rail.
+ */
+const WORDLE_ITEM = {
+  href: "/wordle",
+  label: "Wordle",
+  icon: PuzzleIcon,
+} as const
+
 function isActive(pathname: string, href: string, exact?: boolean) {
   return exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`)
 }
@@ -124,6 +136,9 @@ function PmNavItem({
   return (
     <MotionLink
       href={item.href}
+      // Sin prefetch (auditoría Vercel 2026-10-28): las páginas son
+      // force-dynamic y cada prefetch es una invocación de función.
+      prefetch={false}
       aria-label={item.label}
       aria-current={active ? "page" : undefined}
       title={item.label}
@@ -439,6 +454,8 @@ export function AppNav({
   const GuardiasIcon = GUARDIAS_ITEM.icon
   const captchasActive = isActive(pathname, CAPTCHA_ITEM.href)
   const CaptchaIcon = CAPTCHA_ITEM.icon
+  const wordleActive = isActive(pathname, WORDLE_ITEM.href)
+  const WordleIcon = WORDLE_ITEM.icon
 
   // /guardias gets a slim sheet-style bar instead of the full pill rail:
   // route-scoped here (pathname check), so no other page is affected. The
@@ -527,6 +544,8 @@ export function AppNav({
               <Link
                 key={item.href}
                 href={item.href}
+                // Sin prefetch: ver nota en PmNavItem (coste de invocaciones).
+                prefetch={false}
                 aria-label={item.label}
                 aria-current={active ? "page" : undefined}
                 title={item.label}
@@ -554,6 +573,7 @@ export function AppNav({
           <span className="mx-0.5 hidden h-4 w-px bg-foreground/10 sm:block" aria-hidden />
           <Link
             href={GUARDIAS_ITEM.href}
+            prefetch={false}
             aria-label={GUARDIAS_ITEM.label}
             aria-current={guardiasActive ? "page" : undefined}
             title={GUARDIAS_ITEM.label}
@@ -568,6 +588,7 @@ export function AppNav({
           </Link>
           <Link
             href={CAPTCHA_ITEM.href}
+            prefetch={false}
             aria-label={CAPTCHA_ITEM.label}
             aria-current={captchasActive ? "page" : undefined}
             title={CAPTCHA_ITEM.label}
@@ -580,6 +601,23 @@ export function AppNav({
           >
             <CaptchaIcon className="size-4" aria-hidden="true" />
           </Link>
+          {isStaffRole(role) ? (
+            <Link
+              href={WORDLE_ITEM.href}
+              prefetch={false}
+              aria-label={WORDLE_ITEM.label}
+              aria-current={wordleActive ? "page" : undefined}
+              title={WORDLE_ITEM.label}
+              className={cn(
+                "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+                wordleActive
+                  ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <WordleIcon className="size-4" aria-hidden="true" />
+            </Link>
+          ) : null}
           <NotificationBell />
           <Link
             href="/profile"

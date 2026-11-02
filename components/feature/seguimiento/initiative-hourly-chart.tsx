@@ -62,17 +62,23 @@ export function parseHourlySelection(
 
 /**
  * Selección inicial: la célula en vista si está en los datos, si no la primera
- * célula, si no el primer usuario. null sin opciones.
+ * célula, si no el primer usuario. null sin opciones. Con
+ * `includeCelulas=false` (Shipping: sin desglose por célula) salta directo a
+ * los usuarios.
  */
 export function defaultHourlySelection(
   hourly: InitiativeHourlyTasks,
   celula?: string | null,
+  options?: { includeCelulas?: boolean },
 ): HourlySelection | null {
-  if (celula && hourly.celulas.some((entry) => entry.celula === celula)) {
-    return { kind: "celula", celula }
+  const includeCelulas = options?.includeCelulas ?? true
+  if (includeCelulas) {
+    if (celula && hourly.celulas.some((entry) => entry.celula === celula)) {
+      return { kind: "celula", celula }
+    }
+    const firstCelula = hourly.celulas[0]
+    if (firstCelula) return { kind: "celula", celula: firstCelula.celula }
   }
-  const firstCelula = hourly.celulas[0]
-  if (firstCelula) return { kind: "celula", celula: firstCelula.celula }
   const firstUser = hourly.usuarios[0]
   if (firstUser) return { kind: "member", memberId: firstUser.memberId }
   return null
@@ -90,9 +96,13 @@ export function hourlyOptionLabel(hourly: InitiativeHourlyTasks, value: string):
 }
 
 /** Grupos del selector con buscador: `Células` + `Usuarios` (claves serializadas). */
-export function hourlyComboGroups(hourly: InitiativeHourlyTasks): Array<{ value: string; items: string[] }> {
+export function hourlyComboGroups(
+  hourly: InitiativeHourlyTasks,
+  options?: { includeCelulas?: boolean },
+): Array<{ value: string; items: string[] }> {
+  const includeCelulas = options?.includeCelulas ?? true
   return [
-    ...(hourly.celulas.length > 0
+    ...(includeCelulas && hourly.celulas.length > 0
       ? [{ value: "Células", items: hourly.celulas.map((entry) => `celula:${entry.celula}`) }]
       : []),
     ...(hourly.usuarios.length > 0
@@ -153,10 +163,19 @@ export type InitiativeHourlyChartProps = {
   /** Célula en vista: pre-selección del selector si está en los datos. */
   celula?: string | null
   height?: number
+  /**
+   * Shipping: sin desglose por célula — el selector solo ofrece usuarios y el
+   * promedio de la iniciativa (nada de comparar células).
+   */
+  hideCelulaBreakdown?: boolean
 }
 
-export function InitiativeHourlyChart({ hourly, celula, height = 240 }: InitiativeHourlyChartProps) {
-  const initial = useMemo(() => defaultHourlySelection(hourly, celula), [hourly, celula])
+export function InitiativeHourlyChart({ hourly, celula, height = 240, hideCelulaBreakdown = false }: InitiativeHourlyChartProps) {
+  const includeCelulas = !hideCelulaBreakdown
+  const initial = useMemo(
+    () => defaultHourlySelection(hourly, celula, { includeCelulas }),
+    [hourly, celula, includeCelulas],
+  )
   const [value, setValue] = useState<string | null>(initial ? hourlySelectionValue(initial) : null)
 
   const selection = value ? parseHourlySelection(hourly, value) : null
@@ -167,7 +186,7 @@ export function InitiativeHourlyChart({ hourly, celula, height = 240 }: Initiati
   // Selector con buscador (decisión 2026-09: con ~90 usuarios el Select plano
   // obligaba a scrollear). Grupos estables Células/Usuarios; el filtrado
   // matchea por label visible (nombre), no por la clave serializada.
-  const comboGroups = useMemo(() => hourlyComboGroups(hourly), [hourly])
+  const comboGroups = useMemo(() => hourlyComboGroups(hourly, { includeCelulas }), [hourly, includeCelulas])
   const comboFilter = useMemo(
     () => (itemValue: string, query: string): boolean =>
       hourlyOptionLabel(hourly, itemValue).toLowerCase().includes(query.trim().toLowerCase()),
@@ -207,7 +226,7 @@ export function InitiativeHourlyChart({ hourly, celula, height = 240 }: Initiati
             {/* Trigger = el valor elegido; el BUSCADOR vive DENTRO del dropdown
                 (patrón buscador interno, decisión 2026-09). */}
             <ComboboxTrigger
-              aria-label="Comparar célula o usuario"
+              aria-label={includeCelulas ? "Comparar célula o usuario" : "Comparar usuario"}
               className="flex h-7 w-fit min-w-44 items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent px-2.5 text-sm whitespace-nowrap outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30 dark:hover:bg-input/50"
             >
               {effective ? hourlySelectionLabel(hourly, effective) : "Elegir"}
@@ -215,8 +234,8 @@ export function InitiativeHourlyChart({ hourly, celula, height = 240 }: Initiati
             <ComboboxContent>
               <ComboboxInput
                 autoFocus
-                placeholder="Buscar célula o usuario…"
-                aria-label="Buscar célula o usuario"
+                placeholder={includeCelulas ? "Buscar célula o usuario…" : "Buscar usuario…"}
+                aria-label={includeCelulas ? "Buscar célula o usuario" : "Buscar usuario"}
                 className="w-full"
                 showTrigger={false}
               />

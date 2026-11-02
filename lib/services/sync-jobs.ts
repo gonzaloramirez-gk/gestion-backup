@@ -24,6 +24,7 @@
  */
 import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "./task-sheets"
 import { syncAllInitiatives } from "./supabase-sync"
+import { detectAccumulatedBache } from "./bache-accumulated"
 import { detectSupabaseLongGaps } from "./seguimiento"
 import { notificationsEnabled } from "./notifications"
 import {
@@ -42,6 +43,8 @@ import {
   completeWeekendSyncRequest,
 } from "../db/repos/weekend-switch"
 import { runCaptchaTick } from "./captcha-sync"
+import { drainManualLoadsSync } from "./manual-loads-sync"
+import { captchaBackoffMaxMs, captchaBackoffMs, captchaSyncIntervalMs } from "../domain/captcha"
 import { isDailyGuardiaDue, runDailyGuardiaForDate } from "./daily-guardia"
 import {
   claimNextIngestJobExcluding,
@@ -53,8 +56,10 @@ import { countRecomputeDates } from "../db/repos/task-recompute-queue-switch"
 import { drainIngestLaneFromJob, drainRecomputeQueue } from "./ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../domain/date"
 
-/** Tick de captcha (default 10 min): solo corre si hay token del día cargado. */
-const CAPTCHA_SYNC_MINUTES = Number(process.env.CAPTCHA_SYNC_MINUTES ?? 10)
+/** Tick de captcha (default 2 min): solo corre si hay token del día cargado. */
+const CAPTCHA_SYNC_INTERVAL_MS = captchaSyncIntervalMs(process.env.CAPTCHA_SYNC_MINUTES)
+/** Tope del backoff exponencial ante 429 (default 10 min). */
+const CAPTCHA_BACKOFF_MAX_MS = captchaBackoffMaxMs(process.env.CAPTCHA_BACKOFF_MAX_MINUTES)
 
 /** El rollover corría a las 11:00 UTC en Vercel (08:00 ART). */
 const ROLLOVER_UTC_HOUR = 11
@@ -90,11 +95,21 @@ const supabaseKnownEvents = new Map<string, Set<number>>()
 let lastSupaGapCheckMs = 0
 const SUPA_GAP_CHECK_INTERVAL_MS = 15 * 60 * 1000
 
+/** Throttle de la alerta de acumulado diario de baches: 1x cada 15 min. */
+let lastAccumulatedCheckMs = 0
+const ACCUMULATED_CHECK_INTERVAL_MS = 15 * 60 * 1000
+
 let lastMeetingRefreshMs = 0
 let lastCaptchaSyncMs = 0
+/** Racha de 429 y hasta cuándo no se reintenta: backoff exponencial del tick. */
+let captchaRateLimitStreak = 0
+let captchaBackoffUntilMs = 0
 let lastHolidayRefreshDay = ""
 let lastPeopleForceRefreshDay = ""
 let lastWeekendSyncSlot = ""
+
+/** Single-flight del drain de cargas manuales (el timer corre cada 30 s). */
+let manualLoadsInFlight = false
 
 function weekendSyncSlot(now: Date): string | null {
   if (!isWeekendScanWindow(now)) return null
@@ -214,6 +229,23 @@ export const SYNC_JOBS: readonly SyncJob[] = [
     },
   },
   {
+    name: "bache-acc",
+    // Alerta de acumulado diario: 1x cada 15 min y solo dentro de la ventana
+    // laboral con el kill-switch de notificaciones encendido (misma regla que
+    // supa-gaps).
+    isDue(ctx) {
+      if (!isWorkTime(ctx.now) || !notificationsEnabled()) return false
+      if (ctx.now.getTime() - lastAccumulatedCheckMs < ACCUMULATED_CHECK_INTERVAL_MS) return false
+      lastAccumulatedCheckMs = ctx.now.getTime()
+      return true
+    },
+    async run() {
+      const started = Date.now()
+      const notified = await detectAccumulatedBache()
+      if (notified > 0) log(`bache-acc: ${notified} acumulados notificados (${Date.now() - started}ms)`)
+    },
+  },
+  {
     name: "rollover",
     isDue(ctx) {
       const todayUtc = ctx.now.toISOString().slice(0, 10)
@@ -294,18 +326,30 @@ export const SYNC_JOBS: readonly SyncJob[] = [
     isDue(ctx) {
       // Fuera del horario laboral (lun-vie 9-18, finde 9-13 ART): deshabilitado.
       if (!isWorkTime(ctx.now)) return false
-      const intervalMs =
-        Number.isFinite(CAPTCHA_SYNC_MINUTES) && CAPTCHA_SYNC_MINUTES > 0 ? CAPTCHA_SYNC_MINUTES * 60_000 : 600_000
-      if (ctx.now.getTime() - lastCaptchaSyncMs < intervalMs) return false
-      lastCaptchaSyncMs = ctx.now.getTime()
+      const nowMs = ctx.now.getTime()
+      if (nowMs < captchaBackoffUntilMs) return false
+      if (nowMs - lastCaptchaSyncMs < CAPTCHA_SYNC_INTERVAL_MS) return false
+      lastCaptchaSyncMs = nowMs
       return true
     },
     async run(ctx) {
       const result = await runCaptchaTick(ctx.now)
       if (!result.ticked) {
+        if (result.reason === "rate_limited") {
+          const nowMs = ctx.now.getTime()
+          captchaRateLimitStreak += 1
+          const delayMs = captchaBackoffMs(captchaRateLimitStreak, CAPTCHA_SYNC_INTERVAL_MS, CAPTCHA_BACKOFF_MAX_MS)
+          // Al llegar al tope la próxima racha arranca de nuevo en la base.
+          if (delayMs >= CAPTCHA_BACKOFF_MAX_MS) captchaRateLimitStreak = 0
+          captchaBackoffUntilMs = nowMs + delayMs
+          log(`captcha: rate limited (HTTP 429) — reintento en ${Math.round(delayMs / 60_000)} min`)
+          return
+        }
         if (result.reason !== "no_token") log(`captcha: sin tick (${result.reason}${result.detail ? ` ${result.detail}` : ""})`)
         return
       }
+      captchaRateLimitStreak = 0
+      captchaBackoffUntilMs = 0
       log(`captcha: +${result.inserted}/${result.fetched} (${result.artDate})`)
     },
   },
@@ -563,6 +607,39 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
             ` | pending más viejo ${pendingOldest === null ? "-" : `${pendingOldest}s`}` +
             ` | fechas sucias restantes ${dirtyDates}`,
         )
+      }
+    },
+  },
+  {
+    /**
+     * Drain del outbox de cargas manuales de tareas (ver
+     * lib/services/manual-loads-sync.ts).
+     *
+     * Por qué timer propio y no un paso del tick:
+     *  - La carga se hace en el horario en que la persona NO trackea tareas, y
+     *    el envío a la hoja tiene que salir cerca del cierre de la ventana
+     *    (~18:00 ART), justo cuando `isWorkTime` cierra la ventana: colgarla del
+     *    tick la dejaría pendiente hasta las 09:00 del día siguiente.
+     *  - SIN gate de ventana: si entra 18:05, tiene que salir ya.
+     *  - Single-flight: Google puede tardar más que el intervalo; un drain
+     *    solapado reclamaría otra fila. La reubicación por `client_event_id`
+     *    evita el duplicado en la hoja, pero el solape se evita igual.
+     * Best-effort: nunca rompe el proceso.
+     */
+    name: "manual-loads",
+    isDue() {
+      return true
+    },
+    async run() {
+      if (manualLoadsInFlight) return
+      manualLoadsInFlight = true
+      try {
+        const summary = await drainManualLoadsSync()
+        // Config faltante (deploy sin env) no es un error de datos: no quemamos
+        // reintentos, solo lo dejamos visible en el log.
+        if (summary.error) log("manual-loads CONFIG:", summary.error)
+      } finally {
+        manualLoadsInFlight = false
       }
     },
   },

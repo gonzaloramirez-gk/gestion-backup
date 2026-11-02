@@ -36,6 +36,14 @@ export async function updateLocation(...args: Parameters<typeof live.updateLocat
   return live.updateLocation(...args);
 }
 
+export async function updateIpIntel(...args: Parameters<typeof live.updateIpIntel>): ReturnType<typeof live.updateIpIntel> {
+  if (useSupabase()) {
+    const mod = await import("./login-logs-drizzle");
+    return mod.updateIpIntelDrizzle(...args);
+  }
+  return live.updateIpIntel(...args);
+}
+
 export async function listUnmatched(...args: Parameters<typeof live.listUnmatched>): ReturnType<typeof live.listUnmatched> {
   if (useSupabase()) {
     const mod = await import("./login-logs-drizzle");

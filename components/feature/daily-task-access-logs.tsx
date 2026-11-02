@@ -12,6 +12,7 @@ import { useState } from "react"
 import { CalendarDaysIcon, ChevronRightIcon, GlobeIcon, MonitorIcon, ShieldCheckIcon, UserRoundIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -191,6 +192,7 @@ export function AccessLogsSection({
                     sin emparejar
                   </Badge>
                 ) : null}
+                <IpRiskBadge risk={group.first.ipRisk} isProxy={group.first.ipIsProxy} className="ml-2" />
                 <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <MonitorIcon className="size-3" aria-hidden /> {formatWhen(group.first.loggedInAt)}
@@ -247,6 +249,7 @@ export function AccessLogsSection({
                     <GlobeIcon className="size-3.5" aria-hidden />
                     {entry.location ? `${entry.location} · IP ${entry.ip ?? "—"}` : entry.ip ?? "sin IP"}
                   </span>
+                  <IpRiskBadge risk={entry.ipRisk} isProxy={entry.ipIsProxy} />
                 </li>
               ))}
             </ul>

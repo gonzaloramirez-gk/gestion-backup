@@ -240,11 +240,13 @@ describe("S1 — diálogo de planilla filtra cobertura como el overview", () => 
     const dialog = await getBacheWindowsCore(taskA, memberId, DAY, DAY)
     assert.equal(dialog.ok, true)
     if (!dialog.ok) return
-    assert.deepEqual(dialog.data.windows, [])
+    // Prorrateo: la cobertura de Planilla B (09:30–09:35) deja 50′ de bache.
+    assert.equal(dialog.data.windows.length, 1)
+    assert.equal(dialog.data.windows[0]?.minutes, 50)
     assert.deepEqual(dialog.data.switches, [
-      { date: DAY, from: "09:05", to: "10:00", seconds: 3300, coveredBy: ["Planilla B"] },
+      { date: DAY, from: "09:30", to: "09:35", seconds: 300, coveredBy: ["Planilla B"] },
     ])
-    assert.equal(dialog.data.totalMinutes, 0)
+    assert.equal(dialog.data.totalMinutes, 50)
   })
 })
 
@@ -271,7 +273,7 @@ describe("S3 — top-10 PM Supabase netea cobertura y flex como el detalle", () 
     await upsertDelivery(delivery(eventId, "s-tag", "w-end", "valentin.fazio", 12, 55, 60))
   }
 
-  it("top-10, overview y diálogo dan 33' netos (no 242' crudos)", async () => {
+  it("top-10, overview y diálogo dan 188' netos (no 242' crudos)", async () => {
     await seedValentin()
 
     const pm = await getPmDashboard({ desde: DAY, hasta: DAY, celula: null })
@@ -279,30 +281,30 @@ describe("S3 — top-10 PM Supabase netea cobertura y flex como el detalle", () 
     assert.ok(top, "el top-10 trae la fila de Search 1P Legacy")
     assert.equal(top.personName, "Valentin Fazio")
     assert.equal(top.celula, "Celula 4")
-    // 22' + 11' netos (el hueco de 209' lo cubrió Tag 1p Legacy).
-    assert.equal(top.minutes, 33)
-    assert.equal(top.unjustifiedMinutes, 33)
+    // Prorrateo: el trabajo de Tag (1′ cada 5′) solo cubre 39′ reales; el resto
+    // del hueco grande sigue siendo bache. Los dos huecos chicos se mantienen.
+    assert.equal(top.minutes, 188)
+    assert.equal(top.unjustifiedMinutes, 188)
 
     const groups = await getPmBachesOverview(DAY, DAY)
     const person = groups.flatMap((g) => g.persons).find((p) => p.key === "valentin.fazio")
     assert.ok(person)
     const entry = person.tasks.find((t) => t.taskId === "supabase:s-search")
     assert.ok(entry)
-    assert.equal(entry.baches.length, 2)
-    assert.equal(entry.netSeconds, 33 * 60)
-    assert.equal(entry.netCount, 2)
-    // Fijo: el hueco cubierto 09:25→12:54 se parte por el break 11:00-11:15
-    // en 2 switches (95' + 99' = 194' netos; el break no cuenta).
+    assert.equal(entry.baches.length, 4)
+    assert.equal(entry.netSeconds, 188 * 60)
+    assert.equal(entry.netCount, 4)
+    // Un switch por ventana padre con la suma real de sus tramos cubiertos.
     assert.equal(entry.switches.length, 2)
-    assert.equal(entry.switchSeconds, 194 * 60)
+    assert.equal(entry.switchSeconds, 39 * 60)
     assert.deepEqual(entry.switches[0].coveredBy, ["Tag 1p Legacy"])
     assert.deepEqual(entry.switches[1].coveredBy, ["Tag 1p Legacy"])
 
     const dialog = await getBacheWindowsCore("supabase:s-search", "", DAY, DAY, null, "valentin.fazio")
     assert.equal(dialog.ok, true)
     if (!dialog.ok) return
-    assert.equal(dialog.data.windows.length, 2)
-    assert.equal(dialog.data.totalMinutes, 33)
+    assert.equal(dialog.data.windows.length, 4)
+    assert.equal(dialog.data.totalMinutes, 188)
     assert.equal(dialog.data.switches.length, 2)
   })
 })

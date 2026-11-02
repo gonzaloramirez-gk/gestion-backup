@@ -20,12 +20,53 @@ export function classifyCaptchaReason(reason: string): CaptchaReason {
   const normalized = (reason ?? "").trim().toLowerCase();
   if (normalized === "solved") return "completed";
   if (normalized === "timed_out" || normalized === "timed-out" || normalized === "timeout") return "timed_out";
-  if (normalized === "phone_banned" || normalized === "banned" || normalized === "banned_phone") return "banned";
+  if (normalized.includes("bann")) return "banned";
   return "other";
 }
 
-/** Unix float seconds → ISO string (null when invalid). */
-export function captchaUnixToIso(value: number | null | undefined): string | null {
+/** Cadencia por defecto del tick de captcha en el worker: cada 2 minutos. */
+export const CAPTCHA_SYNC_DEFAULT_MINUTES = 2;
+
+/**
+ * `CAPTCHA_SYNC_MINUTES` → intervalo en ms. Ausente o inválido (0, negativo,
+ * texto) cae al default de 2 minutos; así todo el tracker tickea igual sin
+ * depender de una env por deployment.
+ */
+export function captchaSyncIntervalMs(rawMinutes?: string | null): number {
+  const minutes = Number(rawMinutes ?? CAPTCHA_SYNC_DEFAULT_MINUTES);
+  const safe = Number.isFinite(minutes) && minutes > 0 ? minutes : CAPTCHA_SYNC_DEFAULT_MINUTES;
+  return safe * 60_000;
+}
+
+/** Tope por defecto del backoff exponencial ante 429: 10 minutos. */
+export const CAPTCHA_BACKOFF_DEFAULT_MAX_MINUTES = 10;
+
+/** `CAPTCHA_BACKOFF_MAX_MINUTES` → tope en ms (ausente/inválido → 10 min). */
+export function captchaBackoffMaxMs(rawMinutes?: string | null): number {
+  const minutes = Number(rawMinutes ?? CAPTCHA_BACKOFF_DEFAULT_MAX_MINUTES);
+  const safe =
+    Number.isFinite(minutes) && minutes > 0 ? minutes : CAPTCHA_BACKOFF_DEFAULT_MAX_MINUTES;
+  return safe * 60_000;
+}
+
+/**
+ * Espera tras el 429 número `streak` (1 = primer 429). La secuencia arranca
+ * en la cadencia base y duplica hasta el tope; al llegar al tope vuelve a la
+ * base. Con base 2 min y tope 10 min: 2, 4, 8, 10, 2, 4, 8, 10…
+ */
+export function captchaBackoffMs(streak: number, baseIntervalMs: number, maxMs: number): number {
+  if (!Number.isFinite(streak) || streak <= 0) return 0;
+  const steps: number[] = [];
+  for (let exponent = 0; ; exponent += 1) {
+    const raw = baseIntervalMs * 2 ** exponent;
+    steps.push(Math.min(raw, maxMs));
+    if (raw >= maxMs) break;
+  }
+  const index = (Math.floor(streak) - 1) % steps.length;
+  return steps[index]!;
+}
+
+/** Unix float seconds → ISO string (null when invalid). */export function captchaUnixToIso(value: number | null | undefined): string | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
   const date = new Date(value * 1000);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
@@ -35,6 +76,58 @@ export function captchaUnixToIso(value: number | null | undefined): string | nul
 export function captchaUnixToArtDate(value: number | null | undefined): string | null {
   const iso = captchaUnixToIso(value);
   return iso ? toArgDate(iso) : null;
+}
+
+/** One task as the activity dialog consumes it (times in ISO + seconds). */
+export type CaptchaUserTask = {
+  id: string;
+  phoneId: string | null;
+  host: string | null;
+  reason: string;
+  claimedIso: string | null;
+  completedIso: string | null;
+  waitSeconds: number | null;
+  resolveSeconds: number | null;
+};
+
+/** Minimal raw row shape needed to build the dialog tasks. */
+export type CaptchaUserTaskRow = {
+  id: string;
+  phone_id: string | null;
+  host: string | null;
+  completion_reason: string;
+  created_at: number | null;
+  claimed_at: number | null;
+  completed_at: number | null;
+};
+
+/** Raw captcha rows → activity tasks, ordered by claim time. */
+export function toCaptchaUserTasks(rows: readonly CaptchaUserTaskRow[]): CaptchaUserTask[] {
+  const tasks = rows.map((row) => {
+    const wait =
+      typeof row.created_at === "number" &&
+      typeof row.claimed_at === "number" &&
+      row.claimed_at >= row.created_at
+        ? row.claimed_at - row.created_at
+        : null;
+    const resolve =
+      typeof row.claimed_at === "number" &&
+      typeof row.completed_at === "number" &&
+      row.completed_at >= row.claimed_at
+        ? row.completed_at - row.claimed_at
+        : null;
+    return {
+      id: row.id,
+      phoneId: row.phone_id,
+      host: row.host,
+      reason: row.completion_reason,
+      claimedIso: captchaUnixToIso(row.claimed_at),
+      completedIso: captchaUnixToIso(row.completed_at),
+      waitSeconds: wait,
+      resolveSeconds: resolve,
+    };
+  });
+  return tasks.sort((a, b) => (a.claimedIso ?? "").localeCompare(b.claimedIso ?? ""));
 }
 
 export type CaptchaUserDayStats = {
@@ -230,10 +323,80 @@ export function halfHourCaptchaCompleted(completedIsos: Array<string | null>): A
   }
   return buckets;
 }
+/**
+ * Cuentas de prueba que NUNCA entran al ranking que ve el empleado: no son
+ * personas reales y distorsionan la célula. Mismo criterio (nombre + célula)
+ * que el listado de ausentes del dashboard PM.
+ */
+export const CAPTCHA_EXCLUDED_RANKERS: ReadonlyArray<{ displayName: string; celula: string }> = [
+  { displayName: "test", celula: "Celula 5" },
+];
+
+/** ¿La fila es una cuenta de prueba excluida del ranking? (sin distinguir mayúsculas). */
+export function isExcludedCaptchaRanker(
+  displayName: string | null | undefined,
+  celula: string | null | undefined,
+): boolean {
+  const name = (displayName ?? "").trim().toLowerCase();
+  const cell = (celula ?? "").trim().toLowerCase();
+  if (!name || !cell) return false;
+  return CAPTCHA_EXCLUDED_RANKERS.some(
+    (entry) =>
+      entry.displayName.trim().toLowerCase() === name && entry.celula.trim().toLowerCase() === cell,
+  );
+}
+
+/**
+ * Emails que pueden alimentar el ranking de las células dadas: los del roster
+ * (people.google_email) + los vínculos manuales de esas mismas personas.
+ * Es el límite de acceso de la vista personal: nunca devuelve emails de otra
+ * célula ni de las cuentas de prueba.
+ */
+export function captchaCelulaEmails(
+  roster: readonly CaptchaRosterEntry[],
+  manualLinks: ReadonlyMap<string, string>,
+  celulas: readonly string[],
+): string[] {
+  const targets = new Set(celulas.filter((celula) => celula.trim().length > 0));
+  if (targets.size === 0) return [];
+  const personEntry = new Map<string, CaptchaRosterEntry>();
+  const emails = new Set<string>();
+  for (const entry of roster) {
+    if (entry.personId && !personEntry.has(entry.personId)) personEntry.set(entry.personId, entry);
+    if (!entry.celula || !targets.has(entry.celula)) continue;
+    if (isExcludedCaptchaRanker(entry.displayName, entry.celula)) continue;
+    const email = entry.email?.trim().toLowerCase();
+    if (email) emails.add(email);
+  }
+  for (const [email, personId] of manualLinks) {
+    const key = email.trim().toLowerCase();
+    if (!key) continue;
+    const entry = personEntry.get(personId);
+    // Sin member no hay match manual: `joinCaptchaWithRoster` cae al email
+    // automático, así que el alcance tampoco debe descartarlo.
+    if (!entry) continue;
+    const allowed =
+      !!entry.celula && targets.has(entry.celula) && !isExcludedCaptchaRanker(entry.displayName, entry.celula);
+    // El vínculo manual prevalece sobre el match automático: si apunta a otra
+    // célula, el email del roster deja de estar en alcance.
+    if (allowed) emails.add(key);
+    else emails.delete(key);
+  }
+  return [...emails].sort();
+}
+
 /** Completed ranking, optionally scoped to one celula (null = all). */
 export function rankCaptchaCompleted(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
   const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
   return scoped.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
+}
+
+/** Completed + banned ranking, optionally scoped to one celula (null = all). */
+export function rankCaptchaCompletedPlusBanned(rows: CaptchaRankedRow[], celula: string | null): CaptchaRankedRow[] {
+  const scoped = celula ? rows.filter((row) => row.celula === celula) : [...rows];
+  return scoped.sort(
+    (a, b) => b.completed + b.banned - (a.completed + a.banned) || a.displayName.localeCompare(b.displayName, "es"),
+  );
 }
 
 /** Banned / timed-out ranking, optionally scoped to one celula (null = all). */

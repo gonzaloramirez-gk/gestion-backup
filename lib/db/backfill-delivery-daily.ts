@@ -23,7 +23,7 @@
 import type { Client } from "@libsql/client"
 
 import { foldDeliveryDaily, type DeliveryDailyRawRow } from "@/lib/domain/delivery-daily"
-import { foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
+import { foldEffectiveUserDayUnion, foldDeliveryUserDayUnion } from "@/lib/domain/user-day-time"
 
 /** Completion-marker key in `initiative_delivery_daily_meta` (migration 078). */
 export const DELIVERY_DAILY_BACKFILL_KEY = "backfill-complete"
@@ -61,6 +61,7 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
 
   const aggregates: ReturnType<typeof foldDeliveryDaily> = []
   const userDayUnions: ReturnType<typeof foldDeliveryUserDayUnion> = []
+  const effectiveUnions: ReturnType<typeof foldEffectiveUserDayUnion> = []
   for (const date of dates) {
     const dayResult = await client.execute({
       sql: `SELECT art_date, schema_id, rpc_username, task_id, rpc_full_name,
@@ -71,6 +72,7 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
     const dayRows = dayResult.rows as unknown as DeliveryDailyRawRow[]
     aggregates.push(...foldDeliveryDaily(dayRows))
     userDayUnions.push(...foldDeliveryUserDayUnion(dayRows))
+    effectiveUnions.push(...foldEffectiveUserDayUnion(dayRows))
   }
 
   // Nothing to fold: do NOT write the marker. There is no population to mark
@@ -117,8 +119,8 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
     await client.batch(
       chunk.map((row) => ({
         sql: `INSERT INTO initiative_user_time_days
-                (art_date, source, scope_id, user_key, union_seconds, intervals_json, computed_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                (art_date, source, scope_id, user_key, union_seconds, intervals_json, net_seconds, net_intervals_json, computed_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           row.artDate,
           row.source,
@@ -126,7 +128,35 @@ export async function backfillDeliveryDaily(client: Client): Promise<DeliveryDai
           row.userKey,
           Math.max(0, Math.trunc(row.unionSeconds)),
           row.intervalsJson,
+          Math.max(0, Math.trunc(row.netSeconds)),
+          row.netIntervalsJson,
           new Date().toISOString(),
+        ],
+      })),
+      "write",
+    )
+  }
+
+  // Tiempo efectivo (116): las filas se acaban de recrear, así que las columnas
+  // efectivas arrancan en NULL y este pass las completa. Mismo fold cross-
+  // iniciativa que el write path (`recomputeEffectiveUserDays`).
+  const effectiveSql = `UPDATE initiative_user_time_days
+    SET effective_union_seconds = ?, effective_intervals_json = ?,
+        net_effective_seconds = ?, net_effective_intervals_json = ?
+    WHERE art_date = ? AND source = 'supabase' AND scope_id = ? AND user_key = ?`
+  for (let i = 0; i < effectiveUnions.length; i += 500) {
+    const chunk = effectiveUnions.slice(i, i + 500)
+    await client.batch(
+      chunk.map((row) => ({
+        sql: effectiveSql,
+        args: [
+          Math.max(0, Math.trunc(row.unionSeconds)),
+          row.intervalsJson,
+          Math.max(0, Math.trunc(row.netSeconds)),
+          row.netIntervalsJson,
+          row.artDate,
+          row.scopeId,
+          row.userKey,
         ],
       })),
       "write",

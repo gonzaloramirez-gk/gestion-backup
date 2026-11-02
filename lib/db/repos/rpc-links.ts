@@ -108,6 +108,15 @@ export async function listRpcPersonLinks(): Promise<RpcPersonLink[]> {
  * `users.username` no cambia el resultado, así que el bulk lo omite y el
  * resultado es idéntico con costo constante.
  *
+ * FULL NAMES: el path fila por fila canonicaliza el `rpc_full_name` REAL de la
+ * entrega (seguimiento); los callers bulk no siempre lo tienen a mano y pasan
+ * `null`. Para que la semántica sea IDÉNTICA, los nombres faltantes se
+ * completan acá con UNA query indexada sobre `initiative_deliveries` (el mismo
+ * valor primera-ganadora que expone el reporte). Sin esto, usernames tipo
+ * `ext_malapent` (full name "Martina Lapenta") quedaban SIN VINCULAR solo en
+ * las vistas que usan el bulk (/analytics, baches) mientras seguimiento los
+ * mostraba con nombre y célula (incidente 2026-10-14).
+ *
  * Vive en el repo (no en el service) para que la mantención del agregado
  * (`recomputeDeliveryDaily`, rework-baches F6.5) pueda resolver
  * `person:<id>` sin invertir la capa. `lib/services/seguimiento.ts` lo
@@ -127,6 +136,27 @@ export async function preloadRpcMatches(
   const entries = [...firstByKey.entries()]
   const result = new Map<string, RpcMatch>()
   if (entries.length === 0) return result
+
+  // Nombres reales faltantes (ver doc arriba): se prueban las DOS formas que
+  // pueden estar persistidas — la clave normalizada (agregados 077/106) y el
+  // username original (crudos) — por índice (rpc_username, art_date).
+  const missingNames = entries.filter(([, input]) => !input.rpcFullName)
+  if (missingNames.length > 0) {
+    const lookupNames = [
+      ...new Set(missingNames.flatMap(([key, input]) => [key, input.rpcUsername.trim()]).filter((name) => name.length > 0)),
+    ]
+    const nameRows = await query<{ rpc_username: string; rpc_full_name: string | null }>(
+      `SELECT rpc_username, MAX(rpc_full_name) AS rpc_full_name
+       FROM initiative_deliveries
+       WHERE rpc_username IN (${lookupNames.map(() => "?").join(", ")}) AND rpc_full_name IS NOT NULL
+       GROUP BY rpc_username`,
+      lookupNames,
+    )
+    for (const row of nameRows) {
+      const entry = firstByKey.get(normalizeRpcUsername(row.rpc_username))
+      if (entry && !entry.rpcFullName) entry.rpcFullName = row.rpc_full_name
+    }
+  }
 
   // (0) Vínculos manuales primero: un IN por todas las claves normalizadas.
   const manualByKey = await getRpcPersonLinksMap(entries.map(([key]) => key))

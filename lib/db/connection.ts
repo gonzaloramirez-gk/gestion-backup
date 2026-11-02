@@ -24,16 +24,41 @@ const globalForTracker = globalThis as typeof globalThis & {
   __trackerDatabase?: Promise<Client>
 }
 
-function clientConfig(): { url: string; authToken?: string } {
+/**
+ * Deadline para los HEADERS de cada request a Turso.
+ *
+ * undici espera 300s por headers por defecto, que es exactamente el límite de
+ * una función de Vercel: si Turso acepta la conexión y no responde, la función
+ * queda colgada hasta que la matan (incidente 2026-10-26). Acá cortamos a los
+ * 20s y el handler falla rápido. El timer se limpia cuando llegan los headers,
+ * así una respuesta larga (body grande) no se trunca.
+ *
+ * No se reintenta: un POST de escritura que sí llegó al server duplicaría datos.
+ */
+const DB_HEADERS_TIMEOUT_MS = 20_000
+
+const dbFetch: typeof fetch = async (input, init) => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), DB_HEADERS_TIMEOUT_MS)
+  try {
+    return await fetch(input, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function clientConfig(): { url: string; authToken?: string; fetch?: typeof fetch } {
   if (process.env.TURSO_DATABASE_URL) {
     return {
       url: process.env.TURSO_DATABASE_URL,
       authToken: process.env.TURSO_AUTH_TOKEN,
+      fetch: dbFetch,
     }
   }
   mkdirSync(DB_DIR, { recursive: true })
   return { url: `file:${DB_PATH}` }
 }
+
 
 /** Default supervisor created on an empty users table (production-ready). */
 const DEFAULT_USER = {

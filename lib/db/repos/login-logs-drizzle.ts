@@ -16,6 +16,27 @@ import { loginLogs, people } from "../drizzle-schema";
 import { captureEmployeeArrivalDrizzle } from "./employee-late-warnings-drizzle";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type { AccessLogEntry, AccessLogGroup, LogPage, LoginLog, LoginLogInput } from "./login-logs";
+import { IP_RISK_LEVELS, type IpIntel, type IpRisk } from "@/lib/domain/ip-intel";
+
+function toNullableBool(value: number | null): boolean | null {
+  return value === null ? null : value === 1;
+}
+
+/** Texto libre de la DB → `IpRisk`, o null si no es un nivel conocido. */
+function toRisk(value: string | null): IpRisk | null {
+  return value !== null && (IP_RISK_LEVELS as readonly string[]).includes(value) ? (value as IpRisk) : null;
+}
+
+function parseSignals(value: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    // Un JSON corrupto no debe romper la lectura del log (misma regla libsql).
+    return [];
+  }
+}
 
 function toLoginLog(row: typeof loginLogs.$inferSelect): LoginLog {
   return normalizeRowTimestamps({
@@ -27,6 +48,17 @@ function toLoginLog(row: typeof loginLogs.$inferSelect): LoginLog {
     location: row.location,
     userAgent: row.userAgent,
     matched: row.matched === 1,
+    ipCountry: row.ipCountry,
+    ipAsn: row.ipAsn,
+    ipOrg: row.ipOrg,
+    ipIsVpn: toNullableBool(row.ipIsVpn),
+    ipIsProxy: toNullableBool(row.ipIsProxy),
+    ipVerdict: row.ipVerdict,
+    ipScore: row.ipScore,
+    ipConfidence: row.ipConfidence,
+    ipSignals: parseSignals(row.ipSignals),
+    ipRequestId: row.ipRequestId,
+    ipRisk: toRisk(row.ipRisk),
   });
 }
 
@@ -73,6 +105,31 @@ export async function insertLogDrizzle(input: LoginLogInput): Promise<LoginLog> 
 export async function updateLocationDrizzle(id: string, location: string): Promise<void> {
   const db = getDrizzleDb();
   await db.update(loginLogs).set({ location }).where(eq(loginLogs.id, id));
+}
+
+/**
+ * Persiste la inteligencia de IP del login (migración 108). Espeja el UPDATE
+ * de libsql campo por campo: lo que vino null se escribe null, y las señales
+ * se guardan como el mismo JSON de texto.
+ */
+export async function updateIpIntelDrizzle(id: string, intel: IpIntel): Promise<void> {
+  const db = getDrizzleDb();
+  await db
+    .update(loginLogs)
+    .set({
+      ipCountry: intel.ipinfo?.country ?? null,
+      ipAsn: intel.ipinfo?.asn ?? null,
+      ipOrg: intel.ipinfo?.org ?? null,
+      ipIsVpn: intel.iplogs ? (intel.iplogs.isVpn ? 1 : 0) : null,
+      ipIsProxy: intel.iplogs ? (intel.iplogs.isProxy ? 1 : 0) : null,
+      ipVerdict: intel.iplogs?.verdict ?? null,
+      ipScore: intel.iplogs?.score ?? null,
+      ipConfidence: intel.iplogs?.confidence ?? null,
+      ipSignals: intel.iplogs ? JSON.stringify(intel.iplogs.signals) : null,
+      ipRequestId: intel.iplogs?.requestId ?? null,
+      ipRisk: intel.risk,
+    })
+    .where(eq(loginLogs.id, id));
 }
 
 /** Recent logins that matched no person — the supervisor alert list. */

@@ -67,12 +67,13 @@ function work(startH: number, startM: number, endH: number, endM: number, initia
 const GAP_ROWS = [row("t-a", 10, 10, 60), row("t-b", 11, 1, 60)]
 // Trabajo de la persona en OTRA iniciativa, dentro del hueco.
 const COVERING_WORK = [work(10, 30, 10, 45, "Iniciativa B")]
-// Forma EXACTA que devuelve `getBacheWindowsAction` para ese hueco cubierto.
+// Forma EXACTA que devuelve `getBacheWindowsAction` para ese hueco: el tramo
+// realmente cubierto (prorrateo 2026-10-20), no la ventana padre.
 const SERVER_SWITCH: BacheSwitchWindow = {
   date: DAY,
-  from: "10:10",
-  to: "11:00",
-  seconds: 50 * 60,
+  from: "10:30",
+  to: "10:45",
+  seconds: 15 * 60,
   coveredBy: ["Iniciativa B"],
 }
 
@@ -83,11 +84,12 @@ const SERVER_SWITCH: BacheSwitchWindow = {
 describe("buildSingleModalGaps — switches del fetch (R4/D4)", () => {
   it("legacy (sin 5° arg): deriva la cobertura del externalWork como siempre", () => {
     const legacy = buildSingleModalGaps(GAP_ROWS, DAY, COVERING_WORK, [])
-    assert.equal(legacy.gaps.length, 0)
+    assert.equal(legacy.gaps.length, 1)
+    assert.equal(legacy.gaps[0]!.seconds, 35 * 60, "50′ − 15′ cubiertos")
     assert.equal(legacy.switches.length, 1)
-    assert.equal(legacy.switches[0]!.from, "10:10")
-    assert.equal(legacy.switches[0]!.to, "11:00")
-    assert.equal(legacy.switches[0]!.seconds, 50 * 60)
+    assert.equal(legacy.switches[0]!.from, "10:30")
+    assert.equal(legacy.switches[0]!.to, "10:45")
+    assert.equal(legacy.switches[0]!.seconds, 15 * 60)
     assert.deepEqual(legacy.switches[0]!.coveredBy, ["Iniciativa B"])
     assert.equal(legacy.totals.switchCount, 1)
 
@@ -100,24 +102,45 @@ describe("buildSingleModalGaps — switches del fetch (R4/D4)", () => {
   it("preloaded: consume el switch del server sin re-derivar (externalWork vacío)", () => {
     const consumed = buildSingleModalGaps(GAP_ROWS, DAY, [], [], [SERVER_SWITCH])
     assert.equal(consumed.switches.length, 1)
-    assert.deepEqual(consumed.switches[0], { key: `${DAY}|10:10|11:00`, ...SERVER_SWITCH })
-    // El hueco cubierto NO se cuenta como bache (misma exclusión que el server).
-    assert.equal(consumed.gaps.length, 0)
-    assert.equal(consumed.totals.count, 0)
+    assert.deepEqual(consumed.switches[0], { key: `${DAY}|10:30|10:45`, ...SERVER_SWITCH })
+    // El tramo cubierto NO se cuenta como bache: queda el remanente de 35′.
+    assert.equal(consumed.gaps.length, 1)
+    assert.equal(consumed.gaps[0]!.seconds, 35 * 60)
+    assert.equal(consumed.totals.count, 1)
     assert.equal(consumed.totals.switchCount, 1)
   })
 
   it("preloaded [] NO es autoritativo exclusivo: UNION con el externalWork local (switch-vs-bache 2026-09-28)", () => {
     const consumed = buildSingleModalGaps(GAP_ROWS, DAY, COVERING_WORK, [], [])
-    // El server no trae switches pero el trabajo local sí cubre el hueco: es
-    // cambio de iniciativa, no bache (misma lectura que el overview).
-    assert.equal(consumed.gaps.length, 0)
+    // El server no trae switches pero el trabajo local sí cubre 15′ del hueco:
+    // el resto sigue siendo bache (prorrateo).
+    assert.equal(consumed.gaps.length, 1)
+    assert.equal(consumed.gaps[0]!.seconds, 35 * 60)
     assert.equal(consumed.switches.length, 1)
     assert.deepEqual(consumed.switches[0]!.coveredBy, ["Iniciativa B"])
     // Control: sin cobertura local el mismo hueco sigue siendo bache.
     const plain = buildSingleModalGaps(GAP_ROWS, DAY, [], [], [])
     assert.equal(plain.switches.length, 0)
     assert.equal(plain.gaps.length, 1)
+  })
+
+  it("envelope del server con parts: prorratea con los tramos exactos (no sobre-cubre)", () => {
+    const envelope: BacheSwitchWindow = {
+      date: DAY,
+      from: "10:10",
+      to: "11:00",
+      seconds: 15 * 60,
+      coveredBy: ["Iniciativa B"],
+      parts: [{ from: "10:30", to: "10:45", seconds: 15 * 60 }],
+    }
+    const result = buildSingleModalGaps(GAP_ROWS, DAY, [], [], [envelope])
+    // La cobertura real es 10:30–10:45: quedan 35′ de bache, no 0.
+    assert.equal(result.gaps.length, 1)
+    assert.equal(result.gaps[0]!.seconds, 35 * 60)
+    assert.equal(result.switches.length, 1)
+    assert.equal(result.switches[0]!.seconds, 15 * 60)
+    assert.equal(result.switches[0]!.from, "10:10")
+    assert.equal(result.switches[0]!.to, "11:00")
   })
 
   it("paridad exacta: la lista del server == lo que antes se re-derivaba", () => {
@@ -279,8 +302,8 @@ describe("paridad con el server (BD): switches del fetch == derivación del diá
     assert.equal(result.ok, true)
     if (!result.ok) return
     assert.equal(result.data.switches.length, 1)
-    assert.equal(result.data.switches[0]!.from, "09:36")
-    assert.equal(result.data.switches[0]!.to, "10:00")
+    assert.equal(result.data.switches[0]!.from, "09:40")
+    assert.equal(result.data.switches[0]!.to, "09:55")
     assert.deepEqual(result.data.switches[0]!.coveredBy, ["Iniciativa B"])
 
     // Camino del diálogo: filas del día + cobertura externa + switches del fetch.
@@ -289,13 +312,13 @@ describe("paridad con el server (BD): switches del fetch == derivación del diá
     const legacy = buildSingleModalGaps(rows, DAY, externalWork, [])
     const consumed = buildSingleModalGaps(rows, DAY, externalWork, [], result.data.switches)
 
-    // Paridad: consumir el fetch da EXACTAMENTE lo que antes se re-derivaba.
+    // Paridad: consumir el fetch da EXACTAMENTE lo que se re-deriva.
     assert.equal(legacy.switches.length, 1)
-    assert.equal(legacy.switches[0]!.from, "09:36")
-    assert.equal(legacy.switches[0]!.to, "10:00")
+    assert.equal(legacy.switches[0]!.from, "09:40")
+    assert.equal(legacy.switches[0]!.to, "09:55")
     assert.deepEqual(legacy.switches[0]!.coveredBy, ["Iniciativa B"])
     assert.deepEqual(consumed.switches, legacy.switches)
-    // El hueco cubierto no se cuenta como bache en ninguna de las dos rutas.
+    // El tramo cubierto no se cuenta como bache en ninguna de las dos rutas.
     assert.equal(consumed.gaps.length, legacy.gaps.length)
     assert.equal(consumed.gaps.some((gap) => gap.from === "09:36"), false)
   })

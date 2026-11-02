@@ -242,7 +242,8 @@ describe("stack-cap core (sheets)", () => {
     await seedUser("user-pm", "pm", "pm", null)
     await seedUser("user-m9", "otro", "supervisor", "M9")
 
-    // PM read-only y supervisor de otra célula siguen rechazados sin efecto.
+    // PM read-only; un supervisor de otra célula YA puede justificar
+    // (2026-10-28): crea y anula sin dejar efecto, y el clamp de abajo corre limpio.
     const pmAttempt = await createGapJustificationCore("user-pm", {
       taskId, memberId, gapDate: date, windowFrom: FROM, windowTo: TO, minutes: 20, motive: "PM",
     })
@@ -250,7 +251,11 @@ describe("stack-cap core (sheets)", () => {
     const foreign = await createGapJustificationCore("user-m9", {
       taskId, memberId, gapDate: date, windowFrom: FROM, windowTo: TO, minutes: 20, motive: "Ajeno",
     })
-    assert.equal(foreign.ok, false)
+    assert.equal(foreign.ok, true)
+    if (foreign.ok) {
+      const voided = await voidGapJustificationCore("user-m9", foreign.data.id)
+      assert.equal(voided.ok, true)
+    }
     assert.equal((await getActiveForRange(date, date)).length, 0)
 
     // Clamp histórico al neto: 60 en ventana 50′ vacía registra 50.

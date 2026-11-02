@@ -5,7 +5,7 @@
  * cleanup de ventana −7d/+60d. `listOfficialOnDate` alimenta el bloque de
  * assignTasks y los badges de licencia.
  */
-import { mutate, query } from "../query"
+import { mutate, query, queryOne } from "../query"
 import type { PeopleForceLeaveRow, PeopleForceUnmatchedRow } from "../schema"
 
 export type PeopleForceLeaveInput = {
@@ -146,6 +146,9 @@ export type OfficialOnDateRow = {
 /**
  * Licencias oficiales de personas dadas que cubren `date` (inclusive). Es la
  * consulta del bloque de assignTasks (REQ-6) y de los badges (REQ-7).
+ *
+ * Las desactivadas manualmente (peopleforce_leave_cancellations, migration
+ * 107) se excluyen acá: no bloquean tareas ni prenden badges.
  */
 export async function listOfficialOnDate(personIds: string[], date: string): Promise<OfficialOnDateRow[]> {
   if (personIds.length === 0) return []
@@ -160,7 +163,42 @@ export async function listOfficialOnDate(personIds: string[], date: string): Pro
      WHERE l.official = 1
        AND l.person_id IN (${placeholders})
        AND l.starts_on <= ? AND l.ends_on >= ?
+       AND l.id NOT IN (SELECT pf_id FROM peopleforce_leave_cancellations)
      ORDER BY l.starts_on ASC`,
     [...personIds, date, date],
   )
+}
+
+/** Una licencia del espejo por PF id, o undefined. */
+export async function getPeopleForceLeaveById(id: string): Promise<PeopleForceLeaveRow | undefined> {
+  return queryOne<PeopleForceLeaveRow>("SELECT * FROM peopleforce_leaves WHERE id = ?", [id])
+}
+
+/** PF ids con la validación desactivada manualmente (migration 107). */
+export async function listCancelledPfLeaveIds(): Promise<string[]> {
+  const rows = await query<{ pf_id: string }>("SELECT pf_id FROM peopleforce_leave_cancellations")
+  return rows.map((row) => row.pf_id)
+}
+
+/**
+ * Desactiva la validación de una licencia (idempotente): el espejo sigue
+ * intacto para que el sync no la reactive, pero deja de bloquear y se muestra
+ * marcada como desactivada.
+ */
+export async function cancelPeopleForceLeave(input: {
+  pfId: string
+  cancelledBy?: string | null
+  reason?: string | null
+}): Promise<void> {
+  await mutate(
+    `INSERT INTO peopleforce_leave_cancellations (pf_id, cancelled_by, cancelled_at, reason)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (pf_id) DO UPDATE SET cancelled_by = excluded.cancelled_by, cancelled_at = excluded.cancelled_at, reason = excluded.reason`,
+    [input.pfId, input.cancelledBy ?? null, new Date().toISOString(), input.reason ?? null],
+  )
+}
+
+/** Reactiva la validación de una licencia (borra la desactivación). */
+export async function reactivatePeopleForceLeave(pfId: string): Promise<void> {
+  await mutate("DELETE FROM peopleforce_leave_cancellations WHERE pf_id = ?", [pfId])
 }

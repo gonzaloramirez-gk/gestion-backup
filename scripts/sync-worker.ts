@@ -80,6 +80,12 @@ import { SYNC_JOBS, log, runSyncJobByName } from "../lib/services/sync-jobs"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
+/** Drain del outbox de cargas manuales (sin ventana laboral, ver el job). */
+const MANUAL_LOADS_POLL_MS_RAW = Number(process.env.MANUAL_LOADS_POLL_MS ?? 30_000)
+const MANUAL_LOADS_POLL_MS =
+  Number.isFinite(MANUAL_LOADS_POLL_MS_RAW) && MANUAL_LOADS_POLL_MS_RAW > 0 ? MANUAL_LOADS_POLL_MS_RAW : 30_000
+/** Tick de captcha: timer de 60s + la guarda de cadencia del job. */
+const CAPTCHA_SYNC_TICK_MS = 60_000
 const ONCE = process.argv.includes("--once")
 
 /**
@@ -160,6 +166,7 @@ async function main(): Promise<void> {
   }
   await tick()
   await runSyncJobByName("ingest")
+  await runSyncJobByName("manual-loads")
   if (ONCE) {
     await runSyncJobByName("daily-guardia")
     await runCaptchaBotTick()
@@ -171,6 +178,9 @@ async function main(): Promise<void> {
   // en el registro (`SYNC_TIMER_JOBS`). El ingest sigue siendo un timer propio
   // y paralelo al tick, NO un paso del loop.
   setInterval(() => void runSyncJobByName("ingest"), INGEST_POLL_MS)
+  // Cargas manuales: timer propio y SIN ventana laboral (ver el comentario del
+  // job `manual-loads`: la carga entra justo cuando la ventana cierra).
+  setInterval(() => void runSyncJobByName("manual-loads"), MANUAL_LOADS_POLL_MS)
   // Parte diario: timer propio de 60s (no el tick de 5 min) para que algún
   // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
   // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.
@@ -178,6 +188,9 @@ async function main(): Promise<void> {
   // Bot de captchas: timer de 60s para caer dentro del minuto exacto de cada
   // corte de ranking y para la cadencia de 2 min del aviso de pendientes.
   setInterval(() => void runCaptchaBotTick(), 60_000)
+  // Tick de captcha con timer propio de 60s: la guarda de cadencia (default
+  // 2 min) y el backoff por 429 viven en el job `captcha`.
+  setInterval(() => void runSyncJobByName("captcha"), CAPTCHA_SYNC_TICK_MS)
 }
 
 main().catch((error) => {

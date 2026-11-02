@@ -254,3 +254,13 @@ export async function repairDirtyDeliveryProjection(...args: Parameters<typeof l
   }
   return live.repairDirtyDeliveryProjection(...args);
 }
+
+// Cross-schema recompute of `initiative_daily_gap_stats` for a set of ART days
+// (main's supabase-sync calls it on the dates it touched).
+export async function recomputeInitiativeGapStatsForDates(...args: Parameters<typeof live.recomputeInitiativeGapStatsForDates>): ReturnType<typeof live.recomputeInitiativeGapStatsForDates> {
+  if (useSupabase()) {
+    const mod = await import("./initiatives-drizzle");
+    return mod.recomputeInitiativeGapStatsForDatesDrizzle(...args);
+  }
+  return live.recomputeInitiativeGapStatsForDates(...args);
+}

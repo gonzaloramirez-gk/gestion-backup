@@ -33,6 +33,31 @@
       a { color:var(--accent); text-decoration:none; }
       a:hover { text-decoration:underline; }
       .pill { display:inline-block; font-size:11.5px; font-weight:600; border-radius:999px; padding:2px 9px; background:#ecfdf5; color:var(--accent); border:1px solid #99f6e4; vertical-align:middle; }
+      .help {
+        display:inline-flex; align-items:center; justify-content:center;
+        width:17px; height:17px; border-radius:999px; margin-left:4px;
+        background:#eef2f7; color:#475569; border:1px solid #dbe2ea;
+        font:700 11px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+        cursor:help; position:relative; vertical-align:middle; outline:none;
+      }
+      .help:hover, .help:focus { background:#111827; color:#fff; border-color:#111827; }
+      .help::after {
+        content:attr(data-tip);
+        position:absolute; left:50%; bottom:calc(100% + 8px); transform:translateX(-50%);
+        width:250px; padding:8px 10px; border-radius:8px;
+        background:#111827; color:#f9fafb;
+        font:400 12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+        text-align:left; white-space:normal;
+        opacity:0; visibility:hidden; pointer-events:none;
+        transition:opacity .12s ease; z-index:30;
+        box-shadow:0 8px 24px rgba(15,23,42,.18);
+      }
+      .help::before {
+        content:""; position:absolute; left:50%; bottom:calc(100% + 3px); transform:translateX(-50%);
+        border:5px solid transparent; border-top-color:#111827;
+        opacity:0; visibility:hidden; pointer-events:none; transition:opacity .12s ease; z-index:30;
+      }
+      .help:hover::after, .help:focus::after, .help:hover::before, .help:focus::before { opacity:1; visibility:visible; }
       footer { margin-top:56px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:13px; }
     </style>
   </head>
@@ -189,14 +214,14 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>api_feedback_requests</code></td><td>5</td><td>0</td><td>0</td></tr>
-              <tr><td><code>api_tokens</code></td><td>6</td><td>0</td><td>2</td></tr>
-              <tr><td><code>login_logs</code></td><td>19</td><td>1</td><td>7.237</td></tr>
-              <tr><td><code>notification_prefs</code></td><td>3</td><td>1</td><td>2</td></tr>
-              <tr><td><code>schema_migrations</code></td><td>2</td><td>0</td><td>124</td></tr>
-              <tr><td><code>seed_runs</code></td><td>2</td><td>0</td><td>1</td></tr>
-              <tr><td><code>seguimiento_prefs</code></td><td>3</td><td>1</td><td>6</td></tr>
-              <tr><td><code>users</code></td><td>7</td><td>0</td><td>9</td></tr>
+              <tr><td><code>api_feedback_requests</code> <span class="help" tabindex="0" role="note" aria-label="Pedidos de feedback que llegaron por la API." data-tip="Pedidos de feedback que llegaron por la API.">?</span></td><td>5</td><td>0</td><td>0</td></tr>
+              <tr><td><code>api_tokens</code> <span class="help" tabindex="0" role="note" aria-label="Tokens para que sistemas externos usen la API." data-tip="Tokens para que sistemas externos usen la API.">?</span></td><td>6</td><td>0</td><td>2</td></tr>
+              <tr><td><code>login_logs</code> <span class="help" tabindex="0" role="note" aria-label="Cada inicio de sesión, con IP y datos del dispositivo." data-tip="Cada inicio de sesión, con IP y datos del dispositivo.">?</span></td><td>19</td><td>1</td><td>7.237</td></tr>
+              <tr><td><code>notification_prefs</code> <span class="help" tabindex="0" role="note" aria-label="Qué avisos quiere recibir cada usuario." data-tip="Qué avisos quiere recibir cada usuario.">?</span></td><td>3</td><td>1</td><td>2</td></tr>
+              <tr><td><code>schema_migrations</code> <span class="help" tabindex="0" role="note" aria-label="Registro de las migraciones aplicadas en Turso." data-tip="Registro de las migraciones aplicadas en Turso.">?</span></td><td>2</td><td>0</td><td>124</td></tr>
+              <tr><td><code>seed_runs</code> <span class="help" tabindex="0" role="note" aria-label="Control de las cargas iniciales (seeds) que ya se corrieron." data-tip="Control de las cargas iniciales (seeds) que ya se corrieron.">?</span></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>seguimiento_prefs</code> <span class="help" tabindex="0" role="note" aria-label="Qué iniciativas sigue cada usuario en el tablero." data-tip="Qué iniciativas sigue cada usuario en el tablero.">?</span></td><td>3</td><td>1</td><td>6</td></tr>
+              <tr><td><code>users</code> <span class="help" tabindex="0" role="note" aria-label="Cuentas del tracker: email, rol y estado de acceso." data-tip="Cuentas del tracker: email, rol y estado de acceso.">?</span></td><td>7</td><td>0</td><td>9</td></tr>
         </tbody>
       </table>
 
@@ -396,25 +421,25 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>attendance</code></td><td>6</td><td>1</td><td>4.926</td></tr>
-              <tr><td><code>attendance_justifications</code></td><td>11</td><td>0</td><td>23</td></tr>
-              <tr><td><code>check_ins</code></td><td>7</td><td>1</td><td>0</td></tr>
-              <tr><td><code>employee_late_warning_logs</code></td><td>16</td><td>1</td><td>0</td></tr>
-              <tr><td><code>employee_login_days</code></td><td>7</td><td>1</td><td>1.601</td></tr>
-              <tr><td><code>employee_warning_meta</code></td><td>2</td><td>0</td><td>1</td></tr>
-              <tr><td><code>holiday_removals</code></td><td>2</td><td>0</td><td>1</td></tr>
-              <tr><td><code>holidays</code></td><td>4</td><td>0</td><td>37</td></tr>
-              <tr><td><code>holidays_cache_meta</code></td><td>2</td><td>0</td><td>1</td></tr>
-              <tr><td><code>members</code></td><td>12</td><td>1</td><td>95</td></tr>
-              <tr><td><code>people</code></td><td>14</td><td>0</td><td>121</td></tr>
-              <tr><td><code>reprimands</code></td><td>9</td><td>1</td><td>5</td></tr>
-              <tr><td><code>rpc_person_links</code></td><td>4</td><td>1</td><td>16</td></tr>
-              <tr><td><code>slack_assign_greeted</code></td><td>4</td><td>1</td><td>1.021</td></tr>
-              <tr><td><code>slack_person_links</code></td><td>4</td><td>1</td><td>2</td></tr>
-              <tr><td><code>snippets</code></td><td>10</td><td>0</td><td>0</td></tr>
-              <tr><td><code>task_group_members</code></td><td>4</td><td>2</td><td>92</td></tr>
-              <tr><td><code>task_groups</code></td><td>4</td><td>1</td><td>8</td></tr>
-              <tr><td><code>time_off</code></td><td>9</td><td>1</td><td>21</td></tr>
+              <tr><td><code>attendance</code> <span class="help" tabindex="0" role="note" aria-label="Asistencia diaria de cada miembro." data-tip="Asistencia diaria de cada miembro.">?</span></td><td>6</td><td>1</td><td>4.926</td></tr>
+              <tr><td><code>attendance_justifications</code> <span class="help" tabindex="0" role="note" aria-label="Justificaciones de una falta o de una llegada tarde." data-tip="Justificaciones de una falta o de una llegada tarde.">?</span></td><td>11</td><td>0</td><td>23</td></tr>
+              <tr><td><code>check_ins</code> <span class="help" tabindex="0" role="note" aria-label="Check-ins viejos de miembros, conservados como legado." data-tip="Check-ins viejos de miembros, conservados como legado.">?</span></td><td>7</td><td>1</td><td>0</td></tr>
+              <tr><td><code>employee_late_warning_logs</code> <span class="help" tabindex="0" role="note" aria-label="Historial de avisos por llegadas tarde." data-tip="Historial de avisos por llegadas tarde.">?</span></td><td>16</td><td>1</td><td>0</td></tr>
+              <tr><td><code>employee_login_days</code> <span class="help" tabindex="0" role="note" aria-label="Días en que cada empleado se conectó." data-tip="Días en que cada empleado se conectó.">?</span></td><td>7</td><td>1</td><td>1.601</td></tr>
+              <tr><td><code>employee_warning_meta</code> <span class="help" tabindex="0" role="note" aria-label="Estado de los avisos por empleado (último enviado y similares)." data-tip="Estado de los avisos por empleado (último enviado y similares).">?</span></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>holiday_removals</code> <span class="help" tabindex="0" role="note" aria-label="Feriados que se decidió no aplicar." data-tip="Feriados que se decidió no aplicar.">?</span></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>holidays</code> <span class="help" tabindex="0" role="note" aria-label="Feriados del calendario argentino." data-tip="Feriados del calendario argentino.">?</span></td><td>4</td><td>0</td><td>37</td></tr>
+              <tr><td><code>holidays_cache_meta</code> <span class="help" tabindex="0" role="note" aria-label="Cuándo se actualizó el cache de feriados." data-tip="Cuándo se actualizó el cache de feriados.">?</span></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>members</code> <span class="help" tabindex="0" role="note" aria-label="Miembros del equipo con su célula, rol y supervisor." data-tip="Miembros del equipo con su célula, rol y supervisor.">?</span></td><td>12</td><td>1</td><td>95</td></tr>
+              <tr><td><code>people</code> <span class="help" tabindex="0" role="note" aria-label="El padrón de personas, con su email y su calendario vinculado." data-tip="El padrón de personas, con su email y su calendario vinculado.">?</span></td><td>14</td><td>0</td><td>121</td></tr>
+              <tr><td><code>reprimands</code> <span class="help" tabindex="0" role="note" aria-label="Apercibimientos y sanciones." data-tip="Apercibimientos y sanciones.">?</span></td><td>9</td><td>1</td><td>5</td></tr>
+              <tr><td><code>rpc_person_links</code> <span class="help" tabindex="0" role="note" aria-label="Vínculo manual entre un usuario de la plataforma y una persona." data-tip="Vínculo manual entre un usuario de la plataforma y una persona.">?</span></td><td>4</td><td>1</td><td>16</td></tr>
+              <tr><td><code>slack_assign_greeted</code> <span class="help" tabindex="0" role="note" aria-label="A quién ya se saludó por Slack en el día." data-tip="A quién ya se saludó por Slack en el día.">?</span></td><td>4</td><td>1</td><td>1.021</td></tr>
+              <tr><td><code>slack_person_links</code> <span class="help" tabindex="0" role="note" aria-label="Vínculo entre un usuario de Slack y una persona." data-tip="Vínculo entre un usuario de Slack y una persona.">?</span></td><td>4</td><td>1</td><td>2</td></tr>
+              <tr><td><code>snippets</code> <span class="help" tabindex="0" role="note" aria-label="Respuestas rápidas que usan los supervisores." data-tip="Respuestas rápidas que usan los supervisores.">?</span></td><td>10</td><td>0</td><td>0</td></tr>
+              <tr><td><code>task_group_members</code> <span class="help" tabindex="0" role="note" aria-label="Qué personas integran cada grupo." data-tip="Qué personas integran cada grupo.">?</span></td><td>4</td><td>2</td><td>92</td></tr>
+              <tr><td><code>task_groups</code> <span class="help" tabindex="0" role="note" aria-label="Grupos de personas armados por un usuario." data-tip="Grupos de personas armados por un usuario.">?</span></td><td>4</td><td>1</td><td>8</td></tr>
+              <tr><td><code>time_off</code> <span class="help" tabindex="0" role="note" aria-label="Licencias y ausencias cargadas a mano." data-tip="Licencias y ausencias cargadas a mano.">?</span></td><td>9</td><td>1</td><td>21</td></tr>
         </tbody>
       </table>
 
@@ -484,12 +509,12 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>vacation_blocks</code></td><td>4</td><td>1</td><td>190</td></tr>
-              <tr><td><code>vacation_requests</code></td><td>13</td><td>2</td><td>145</td></tr>
-              <tr><td><code>vacation_supervisor_blocks</code></td><td>4</td><td>1</td><td>17</td></tr>
-              <tr><td><code>vacation_supervisor_config</code></td><td>4</td><td>1</td><td>2</td></tr>
-              <tr><td><code>vacation_supervisor_requests</code></td><td>7</td><td>1</td><td>11</td></tr>
-              <tr><td><code>vacation_user_config</code></td><td>5</td><td>1</td><td>16</td></tr>
+              <tr><td><code>vacation_blocks</code> <span class="help" tabindex="0" role="note" aria-label="Bloques de días que ocupa cada solicitud." data-tip="Bloques de días que ocupa cada solicitud.">?</span></td><td>4</td><td>1</td><td>190</td></tr>
+              <tr><td><code>vacation_requests</code> <span class="help" tabindex="0" role="note" aria-label="Solicitudes de vacaciones de cada miembro." data-tip="Solicitudes de vacaciones de cada miembro.">?</span></td><td>13</td><td>2</td><td>145</td></tr>
+              <tr><td><code>vacation_supervisor_blocks</code> <span class="help" tabindex="0" role="note" aria-label="Bloques de días de esas solicitudes." data-tip="Bloques de días de esas solicitudes.">?</span></td><td>4</td><td>1</td><td>17</td></tr>
+              <tr><td><code>vacation_supervisor_config</code> <span class="help" tabindex="0" role="note" aria-label="Máximo de bloques para supervisores." data-tip="Máximo de bloques para supervisores.">?</span></td><td>4</td><td>1</td><td>2</td></tr>
+              <tr><td><code>vacation_supervisor_requests</code> <span class="help" tabindex="0" role="note" aria-label="Solicitudes de vacaciones de supervisores." data-tip="Solicitudes de vacaciones de supervisores.">?</span></td><td>7</td><td>1</td><td>11</td></tr>
+              <tr><td><code>vacation_user_config</code> <span class="help" tabindex="0" role="note" aria-label="Antigüedad y máximo de bloques por miembro." data-tip="Antigüedad y máximo de bloques por miembro.">?</span></td><td>5</td><td>1</td><td>16</td></tr>
         </tbody>
       </table>
 
@@ -544,10 +569,10 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>peopleforce_leave_cancellations</code></td><td>4</td><td>0</td><td>1</td></tr>
-              <tr><td><code>peopleforce_leaves</code></td><td>15</td><td>1</td><td>21</td></tr>
-              <tr><td><code>peopleforce_sync_meta</code></td><td>2</td><td>0</td><td>1</td></tr>
-              <tr><td><code>peopleforce_unmatched</code></td><td>7</td><td>0</td><td>8</td></tr>
+              <tr><td><code>peopleforce_leave_cancellations</code> <span class="help" tabindex="0" role="note" aria-label="Licencias que se cancelaron en PeopleForce." data-tip="Licencias que se cancelaron en PeopleForce.">?</span></td><td>4</td><td>0</td><td>1</td></tr>
+              <tr><td><code>peopleforce_leaves</code> <span class="help" tabindex="0" role="note" aria-label="Licencias traídas de PeopleForce." data-tip="Licencias traídas de PeopleForce.">?</span></td><td>15</td><td>1</td><td>21</td></tr>
+              <tr><td><code>peopleforce_sync_meta</code> <span class="help" tabindex="0" role="note" aria-label="Cuándo se sincronizó PeopleForce por última vez." data-tip="Cuándo se sincronizó PeopleForce por última vez.">?</span></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>peopleforce_unmatched</code> <span class="help" tabindex="0" role="note" aria-label="Licencias que no se pudieron asociar a una persona." data-tip="Licencias que no se pudieron asociar a una persona.">?</span></td><td>7</td><td>0</td><td>8</td></tr>
         </tbody>
       </table>
 
@@ -578,7 +603,7 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>person_meetings</code></td><td>10</td><td>1</td><td>1.167</td></tr>
+              <tr><td><code>person_meetings</code> <span class="help" tabindex="0" role="note" aria-label="Reuniones del calendario de cada persona, por día." data-tip="Reuniones del calendario de cada persona, por día.">?</span></td><td>10</td><td>1</td><td>1.167</td></tr>
         </tbody>
       </table>
 
@@ -747,20 +772,20 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>ingest_jobs</code></td><td>9</td><td>0</td><td>17.249</td></tr>
-              <tr><td><code>task_assignments</code></td><td>8</td><td>3</td><td>19.096</td></tr>
-              <tr><td><code>task_bank</code></td><td>9</td><td>1</td><td>67</td></tr>
-              <tr><td><code>task_daily_stats</code></td><td>15</td><td>0</td><td>8.282</td></tr>
-              <tr><td><code>task_day_first_rows</code></td><td>8</td><td>0</td><td>102</td></tr>
-              <tr><td><code>task_goals</code></td><td>11</td><td>0</td><td>3</td></tr>
-              <tr><td><code>task_hourly_starts</code></td><td>5</td><td>0</td><td>12.387</td></tr>
-              <tr><td><code>task_open_events</code></td><td>5</td><td>1</td><td>22.372</td></tr>
-              <tr><td><code>task_progress</code></td><td>8</td><td>1</td><td>0</td></tr>
-              <tr><td><code>task_recompute_queue</code></td><td>3</td><td>0</td><td>0</td></tr>
-              <tr><td><code>task_sheet_derived</code></td><td>4</td><td>0</td><td>3</td></tr>
-              <tr><td><code>task_sheet_members</code></td><td>3</td><td>0</td><td>247</td></tr>
-              <tr><td><code>task_sheet_rows</code></td><td>13</td><td>0</td><td>335.155</td></tr>
-              <tr><td><code>tasks</code></td><td>18</td><td>0</td><td>7</td></tr>
+              <tr><td><code>ingest_jobs</code> <span class="help" tabindex="0" role="note" aria-label="Cola de pushes de planillas que esperan procesarse." data-tip="Cola de pushes de planillas que esperan procesarse.">?</span></td><td>9</td><td>0</td><td>17.249</td></tr>
+              <tr><td><code>task_assignments</code> <span class="help" tabindex="0" role="note" aria-label="Qué tarea se le asignó a qué persona y en qué día." data-tip="Qué tarea se le asignó a qué persona y en qué día.">?</span></td><td>8</td><td>3</td><td>19.096</td></tr>
+              <tr><td><code>task_bank</code> <span class="help" tabindex="0" role="note" aria-label="Catálogo de tareas reutilizables para asignar." data-tip="Catálogo de tareas reutilizables para asignar.">?</span></td><td>9</td><td>1</td><td>67</td></tr>
+              <tr><td><code>task_daily_stats</code> <span class="help" tabindex="0" role="note" aria-label="Totales por tarea y por día." data-tip="Totales por tarea y por día.">?</span></td><td>15</td><td>0</td><td>8.282</td></tr>
+              <tr><td><code>task_day_first_rows</code> <span class="help" tabindex="0" role="note" aria-label="Primera fila de cada día, usada para calcular huecos." data-tip="Primera fila de cada día, usada para calcular huecos.">?</span></td><td>8</td><td>0</td><td>102</td></tr>
+              <tr><td><code>task_goals</code> <span class="help" tabindex="0" role="note" aria-label="Metas diarias por tarea." data-tip="Metas diarias por tarea.">?</span></td><td>11</td><td>0</td><td>3</td></tr>
+              <tr><td><code>task_hourly_starts</code> <span class="help" tabindex="0" role="note" aria-label="Arranques por hora, para el mapa de actividad." data-tip="Arranques por hora, para el mapa de actividad.">?</span></td><td>5</td><td>0</td><td>12.387</td></tr>
+              <tr><td><code>task_open_events</code> <span class="help" tabindex="0" role="note" aria-label="Eventos de tarea abierta, todavía sin cierre." data-tip="Eventos de tarea abierta, todavía sin cierre.">?</span></td><td>5</td><td>1</td><td>22.372</td></tr>
+              <tr><td><code>task_progress</code> <span class="help" tabindex="0" role="note" aria-label="Avance de una tarea en el día." data-tip="Avance de una tarea en el día.">?</span></td><td>8</td><td>1</td><td>0</td></tr>
+              <tr><td><code>task_recompute_queue</code> <span class="help" tabindex="0" role="note" aria-label="Cola de días que hay que recalcular." data-tip="Cola de días que hay que recalcular.">?</span></td><td>3</td><td>0</td><td>0</td></tr>
+              <tr><td><code>task_sheet_derived</code> <span class="help" tabindex="0" role="note" aria-label="Resultado ya calculado de una planilla, para no recalcular." data-tip="Resultado ya calculado de una planilla, para no recalcular.">?</span></td><td>4</td><td>0</td><td>3</td></tr>
+              <tr><td><code>task_sheet_members</code> <span class="help" tabindex="0" role="note" aria-label="Qué miembro corresponde a cada fila de la planilla." data-tip="Qué miembro corresponde a cada fila de la planilla.">?</span></td><td>3</td><td>0</td><td>247</td></tr>
+              <tr><td><code>task_sheet_rows</code> <span class="help" tabindex="0" role="note" aria-label="Cada fila cruda traída de Google Sheets." data-tip="Cada fila cruda traída de Google Sheets.">?</span></td><td>13</td><td>0</td><td>335.155</td></tr>
+              <tr><td><code>tasks</code> <span class="help" tabindex="0" role="note" aria-label="Las tareas del tracker: título, estado, planilla y umbral de bache." data-tip="Las tareas del tracker: título, estado, planilla y umbral de bache.">?</span></td><td>18</td><td>0</td><td>7</td></tr>
         </tbody>
       </table>
 
@@ -811,9 +836,9 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>tracking_evaluations</code></td><td>8</td><td>1</td><td>201</td></tr>
-              <tr><td><code>tracking_records</code></td><td>9</td><td>1</td><td>52</td></tr>
-              <tr><td><code>tracking_tasks</code></td><td>7</td><td>1</td><td>5</td></tr>
+              <tr><td><code>tracking_evaluations</code> <span class="help" tabindex="0" role="note" aria-label="Evaluaciones de desempeño." data-tip="Evaluaciones de desempeño.">?</span></td><td>8</td><td>1</td><td>201</td></tr>
+              <tr><td><code>tracking_records</code> <span class="help" tabindex="0" role="note" aria-label="Registros de seguimiento de personas." data-tip="Registros de seguimiento de personas.">?</span></td><td>9</td><td>1</td><td>52</td></tr>
+              <tr><td><code>tracking_tasks</code> <span class="help" tabindex="0" role="note" aria-label="Tareas de seguimiento." data-tip="Tareas de seguimiento.">?</span></td><td>7</td><td>1</td><td>5</td></tr>
         </tbody>
       </table>
 
@@ -962,18 +987,18 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>gap_excess_buckets</code></td><td>8</td><td>0</td><td>1.744</td></tr>
-              <tr><td><code>gap_justifications</code></td><td>17</td><td>0</td><td>1.238</td></tr>
-              <tr><td><code>initiative_daily_gap_stats</code></td><td>6</td><td>0</td><td>4.341</td></tr>
-              <tr><td><code>initiative_deliveries</code></td><td>15</td><td>1</td><td>714.432</td></tr>
-              <tr><td><code>initiative_delivery_daily</code></td><td>10</td><td>0</td><td>4.341</td></tr>
-              <tr><td><code>initiative_delivery_daily_meta</code></td><td>2</td><td>0</td><td>3</td></tr>
-              <tr><td><code>initiative_delivery_hourly</code></td><td>5</td><td>0</td><td>0</td></tr>
-              <tr><td><code>initiative_delivery_projection</code></td><td>6</td><td>0</td><td>5.449</td></tr>
-              <tr><td><code>initiative_delivery_projection_dirty</code></td><td>4</td><td>0</td><td>275</td></tr>
-              <tr><td><code>initiative_user_metrics</code></td><td>10</td><td>0</td><td>1.095</td></tr>
-              <tr><td><code>initiative_user_time_days</code></td><td>13</td><td>0</td><td>7.158</td></tr>
-              <tr><td><code>initiatives</code></td><td>9</td><td>0</td><td>35</td></tr>
+              <tr><td><code>gap_excess_buckets</code> <span class="help" tabindex="0" role="note" aria-label="Excesos de bache agrupados en cubetas." data-tip="Excesos de bache agrupados en cubetas.">?</span></td><td>8</td><td>0</td><td>1.744</td></tr>
+              <tr><td><code>gap_justifications</code> <span class="help" tabindex="0" role="note" aria-label="Justificaciones de los baches detectados." data-tip="Justificaciones de los baches detectados.">?</span></td><td>17</td><td>0</td><td>1.238</td></tr>
+              <tr><td><code>initiative_daily_gap_stats</code> <span class="help" tabindex="0" role="note" aria-label="Estadísticas de baches por iniciativa y día." data-tip="Estadísticas de baches por iniciativa y día.">?</span></td><td>6</td><td>0</td><td>4.341</td></tr>
+              <tr><td><code>initiative_deliveries</code> <span class="help" tabindex="0" role="note" aria-label="Cada entrega traída de la plataforma: una por tarea completada." data-tip="Cada entrega traída de la plataforma: una por tarea completada.">?</span></td><td>15</td><td>1</td><td>714.432</td></tr>
+              <tr><td><code>initiative_delivery_daily</code> <span class="help" tabindex="0" role="note" aria-label="Totales de entregas por día, iniciativa y usuario." data-tip="Totales de entregas por día, iniciativa y usuario.">?</span></td><td>10</td><td>0</td><td>4.341</td></tr>
+              <tr><td><code>initiative_delivery_daily_meta</code> <span class="help" tabindex="0" role="note" aria-label="Qué días ya se agregaron al total diario." data-tip="Qué días ya se agregaron al total diario.">?</span></td><td>2</td><td>0</td><td>3</td></tr>
+              <tr><td><code>initiative_delivery_hourly</code> <span class="help" tabindex="0" role="note" aria-label="Entregas agrupadas por hora." data-tip="Entregas agrupadas por hora.">?</span></td><td>5</td><td>0</td><td>0</td></tr>
+              <tr><td><code>initiative_delivery_projection</code> <span class="help" tabindex="0" role="note" aria-label="Proyección que usa el tablero de seguimiento." data-tip="Proyección que usa el tablero de seguimiento.">?</span></td><td>6</td><td>0</td><td>5.449</td></tr>
+              <tr><td><code>initiative_delivery_projection_dirty</code> <span class="help" tabindex="0" role="note" aria-label="Días marcados para recalcular la proyección." data-tip="Días marcados para recalcular la proyección.">?</span></td><td>4</td><td>0</td><td>275</td></tr>
+              <tr><td><code>initiative_user_metrics</code> <span class="help" tabindex="0" role="note" aria-label="Métricas por usuario y por iniciativa." data-tip="Métricas por usuario y por iniciativa.">?</span></td><td>10</td><td>0</td><td>1.095</td></tr>
+              <tr><td><code>initiative_user_time_days</code> <span class="help" tabindex="0" role="note" aria-label="Tiempo neto y efectivo por usuario y día." data-tip="Tiempo neto y efectivo por usuario y día.">?</span></td><td>13</td><td>0</td><td>7.158</td></tr>
+              <tr><td><code>initiatives</code> <span class="help" tabindex="0" role="note" aria-label="Las iniciativas de la plataforma que se sincronizan." data-tip="Las iniciativas de la plataforma que se sincronizan.">?</span></td><td>9</td><td>0</td><td>35</td></tr>
         </tbody>
       </table>
 
@@ -1054,12 +1079,12 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>captcha_bot_config</code></td><td>10</td><td>0</td><td>1</td></tr>
-              <tr><td><code>captcha_bot_messages</code></td><td>9</td><td>0</td><td>119</td></tr>
-              <tr><td><code>captcha_bot_templates</code></td><td>6</td><td>0</td><td>9</td></tr>
-              <tr><td><code>captcha_email_links</code></td><td>4</td><td>0</td><td>0</td></tr>
-              <tr><td><code>captcha_sync_state</code></td><td>9</td><td>0</td><td>27</td></tr>
-              <tr><td><code>captcha_tasks</code></td><td>12</td><td>0</td><td>64.944</td></tr>
+              <tr><td><code>captcha_bot_config</code> <span class="help" tabindex="0" role="note" aria-label="Configuración del bot de captcha." data-tip="Configuración del bot de captcha.">?</span></td><td>10</td><td>0</td><td>1</td></tr>
+              <tr><td><code>captcha_bot_messages</code> <span class="help" tabindex="0" role="note" aria-label="Mensajes que publica el bot." data-tip="Mensajes que publica el bot.">?</span></td><td>9</td><td>0</td><td>119</td></tr>
+              <tr><td><code>captcha_bot_templates</code> <span class="help" tabindex="0" role="note" aria-label="Plantillas de esos mensajes." data-tip="Plantillas de esos mensajes.">?</span></td><td>6</td><td>0</td><td>9</td></tr>
+              <tr><td><code>captcha_email_links</code> <span class="help" tabindex="0" role="note" aria-label="Vínculos entre emails y captchas." data-tip="Vínculos entre emails y captchas.">?</span></td><td>4</td><td>0</td><td>0</td></tr>
+              <tr><td><code>captcha_sync_state</code> <span class="help" tabindex="0" role="note" aria-label="Cookies y estado del sync de captchas por día." data-tip="Cookies y estado del sync de captchas por día.">?</span></td><td>9</td><td>0</td><td>27</td></tr>
+              <tr><td><code>captcha_tasks</code> <span class="help" tabindex="0" role="note" aria-label="Captchas completados, traídos de la plataforma externa." data-tip="Captchas completados, traídos de la plataforma externa.">?</span></td><td>12</td><td>0</td><td>64.944</td></tr>
         </tbody>
       </table>
 
@@ -1120,13 +1145,13 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>attempts</code></td><td>8</td><td>0</td><td>385</td></tr>
-              <tr><td><code>daily_words</code></td><td>3</td><td>0</td><td>17</td></tr>
-              <tr><td><code>events</code></td><td>6</td><td>0</td><td>0</td></tr>
-              <tr><td><code>hints</code></td><td>3</td><td>0</td><td>93</td></tr>
-              <tr><td><code>league_meta</code></td><td>2</td><td>0</td><td>0</td></tr>
-              <tr><td><code>players</code></td><td>2</td><td>0</td><td>0</td></tr>
-              <tr><td><code>plays</code></td><td>4</td><td>0</td><td>66</td></tr>
+              <tr><td><code>attempts</code> <span class="help" tabindex="0" role="note" aria-label="Intentos de cada partida." data-tip="Intentos de cada partida.">?</span></td><td>8</td><td>0</td><td>385</td></tr>
+              <tr><td><code>daily_words</code> <span class="help" tabindex="0" role="note" aria-label="La palabra del día." data-tip="La palabra del día.">?</span></td><td>3</td><td>0</td><td>17</td></tr>
+              <tr><td><code>events</code> <span class="help" tabindex="0" role="note" aria-label="Eventos del juego que alimentan la liga." data-tip="Eventos del juego que alimentan la liga.">?</span></td><td>6</td><td>0</td><td>0</td></tr>
+              <tr><td><code>hints</code> <span class="help" tabindex="0" role="note" aria-label="Pistas usadas o disponibles." data-tip="Pistas usadas o disponibles.">?</span></td><td>3</td><td>0</td><td>93</td></tr>
+              <tr><td><code>league_meta</code> <span class="help" tabindex="0" role="note" aria-label="Estado de la liga." data-tip="Estado de la liga.">?</span></td><td>2</td><td>0</td><td>0</td></tr>
+              <tr><td><code>players</code> <span class="help" tabindex="0" role="note" aria-label="Jugadores del wordle." data-tip="Jugadores del wordle.">?</span></td><td>2</td><td>0</td><td>0</td></tr>
+              <tr><td><code>plays</code> <span class="help" tabindex="0" role="note" aria-label="Partidas jugadas." data-tip="Partidas jugadas.">?</span></td><td>4</td><td>0</td><td>66</td></tr>
         </tbody>
       </table>
 
@@ -1259,18 +1284,18 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>daily_guardia_fun_facts</code></td><td>8</td><td>0</td><td>33</td></tr>
-              <tr><td><code>daily_guardia_posts</code></td><td>16</td><td>0</td><td>38</td></tr>
-              <tr><td><code>notifications</code></td><td>9</td><td>1</td><td>13.691</td></tr>
-              <tr><td><code>weekend_assignments</code></td><td>6</td><td>1</td><td>370</td></tr>
-              <tr><td><code>weekend_board_state</code></td><td>6</td><td>0</td><td>1</td></tr>
-              <tr><td><code>weekend_channels</code></td><td>3</td><td>0</td><td>7</td></tr>
-              <tr><td><code>weekend_drafts</code></td><td>8</td><td>0</td><td>9</td></tr>
-              <tr><td><code>weekend_manual_candidates</code></td><td>6</td><td>1</td><td>0</td></tr>
-              <tr><td><code>weekend_poll_reactions</code></td><td>8</td><td>2</td><td>296</td></tr>
-              <tr><td><code>weekend_polls</code></td><td>8</td><td>0</td><td>7</td></tr>
-              <tr><td><code>weekend_quotas</code></td><td>2</td><td>0</td><td>0</td></tr>
-              <tr><td><code>weekend_sync_requests</code></td><td>9</td><td>0</td><td>12</td></tr>
+              <tr><td><code>daily_guardia_fun_facts</code> <span class="help" tabindex="0" role="note" aria-label="Datos curiosos que acompañan el parte." data-tip="Datos curiosos que acompañan el parte.">?</span></td><td>8</td><td>0</td><td>33</td></tr>
+              <tr><td><code>daily_guardia_posts</code> <span class="help" tabindex="0" role="note" aria-label="Partes diarios de guardia publicados." data-tip="Partes diarios de guardia publicados.">?</span></td><td>16</td><td>0</td><td>38</td></tr>
+              <tr><td><code>notifications</code> <span class="help" tabindex="0" role="note" aria-label="Avisos enviados, para no repetirlos." data-tip="Avisos enviados, para no repetirlos.">?</span></td><td>9</td><td>1</td><td>13.691</td></tr>
+              <tr><td><code>weekend_assignments</code> <span class="help" tabindex="0" role="note" aria-label="Guardias asignadas." data-tip="Guardias asignadas.">?</span></td><td>6</td><td>1</td><td>370</td></tr>
+              <tr><td><code>weekend_board_state</code> <span class="help" tabindex="0" role="note" aria-label="Estado del tablero de guardias." data-tip="Estado del tablero de guardias.">?</span></td><td>6</td><td>0</td><td>1</td></tr>
+              <tr><td><code>weekend_channels</code> <span class="help" tabindex="0" role="note" aria-label="Canales de Slack que se usan." data-tip="Canales de Slack que se usan.">?</span></td><td>3</td><td>0</td><td>7</td></tr>
+              <tr><td><code>weekend_drafts</code> <span class="help" tabindex="0" role="note" aria-label="Borradores del tablero." data-tip="Borradores del tablero.">?</span></td><td>8</td><td>0</td><td>9</td></tr>
+              <tr><td><code>weekend_manual_candidates</code> <span class="help" tabindex="0" role="note" aria-label="Candidatos cargados a mano." data-tip="Candidatos cargados a mano.">?</span></td><td>6</td><td>1</td><td>0</td></tr>
+              <tr><td><code>weekend_poll_reactions</code> <span class="help" tabindex="0" role="note" aria-label="Reacciones a esas encuestas." data-tip="Reacciones a esas encuestas.">?</span></td><td>8</td><td>2</td><td>296</td></tr>
+              <tr><td><code>weekend_polls</code> <span class="help" tabindex="0" role="note" aria-label="Encuestas de guardia del fin de semana." data-tip="Encuestas de guardia del fin de semana.">?</span></td><td>8</td><td>0</td><td>7</td></tr>
+              <tr><td><code>weekend_quotas</code> <span class="help" tabindex="0" role="note" aria-label="Cupos por célula." data-tip="Cupos por célula.">?</span></td><td>2</td><td>0</td><td>0</td></tr>
+              <tr><td><code>weekend_sync_requests</code> <span class="help" tabindex="0" role="note" aria-label="Pedidos de sincronización de guardias." data-tip="Pedidos de sincronización de guardias.">?</span></td><td>9</td><td>0</td><td>12</td></tr>
         </tbody>
       </table>
 
@@ -1323,8 +1348,8 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>manual_load_profiles</code></td><td>8</td><td>0</td><td>6</td></tr>
-              <tr><td><code>manual_task_loads</code></td><td>22</td><td>0</td><td>32</td></tr>
+              <tr><td><code>manual_load_profiles</code> <span class="help" tabindex="0" role="note" aria-label="Perfiles con los datos que se cargan a mano." data-tip="Perfiles con los datos que se cargan a mano.">?</span></td><td>8</td><td>0</td><td>6</td></tr>
+              <tr><td><code>manual_task_loads</code> <span class="help" tabindex="0" role="note" aria-label="Cargas manuales de tareas, con su estado de envío." data-tip="Cargas manuales de tareas, con su estado de envío.">?</span></td><td>22</td><td>0</td><td>32</td></tr>
         </tbody>
       </table>
 
@@ -1361,8 +1386,8 @@ erDiagram
       <table>
         <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
         <tbody>
-              <tr><td><code>boards</code></td><td>6</td><td>0</td><td>10</td></tr>
-              <tr><td><code>feedback</code></td><td>8</td><td>1</td><td>0</td></tr>
+              <tr><td><code>boards</code> <span class="help" tabindex="0" role="note" aria-label="Pizarras de Excalidraw guardadas." data-tip="Pizarras de Excalidraw guardadas.">?</span></td><td>6</td><td>0</td><td>10</td></tr>
+              <tr><td><code>feedback</code> <span class="help" tabindex="0" role="note" aria-label="Feedback viejo, ya migrado a tracking_records." data-tip="Feedback viejo, ya migrado a tracking_records.">?</span></td><td>8</td><td>1</td><td>0</td></tr>
         </tbody>
       </table>
 

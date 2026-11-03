@@ -153,6 +153,137 @@ const FALLBACK: Group = {
   description: "Tablas sueltas sin un dominio claro.",
 };
 
+/**
+ * One or two plain sentences per table, shown in the `?` badge next to each
+ * name. Written for a glance, not for a data dictionary: what it stores and
+ * what it is for. A table without an entry falls back to "Sin descripción" and
+ * is reported at the end of the run, so a new table cannot go silently
+ * undocumented.
+ */
+const DESCRIPTIONS: Record<string, string> = {
+  // Usuarios y acceso
+  users: "Cuentas del tracker: email, rol y estado de acceso.",
+  login_logs: "Cada inicio de sesión, con IP y datos del dispositivo.",
+  api_tokens: "Tokens para que sistemas externos usen la API.",
+  api_feedback_requests: "Pedidos de feedback que llegaron por la API.",
+  notification_prefs: "Qué avisos quiere recibir cada usuario.",
+  seguimiento_prefs: "Qué iniciativas sigue cada usuario en el tablero.",
+  schema_migrations: "Registro de las migraciones aplicadas en Turso.",
+  seed_runs: "Control de las cargas iniciales (seeds) que ya se corrieron.",
+
+  // Personas y equipo
+  people: "El padrón de personas, con su email y su calendario vinculado.",
+  members: "Miembros del equipo con su célula, rol y supervisor.",
+  attendance: "Asistencia diaria de cada miembro.",
+  attendance_justifications: "Justificaciones de una falta o de una llegada tarde.",
+  time_off: "Licencias y ausencias cargadas a mano.",
+  reprimands: "Apercibimientos y sanciones.",
+  employee_late_warning_logs: "Historial de avisos por llegadas tarde.",
+  employee_login_days: "Días en que cada empleado se conectó.",
+  employee_warning_meta: "Estado de los avisos por empleado (último enviado y similares).",
+  task_groups: "Grupos de personas armados por un usuario.",
+  task_group_members: "Qué personas integran cada grupo.",
+  rpc_person_links: "Vínculo manual entre un usuario de la plataforma y una persona.",
+  slack_person_links: "Vínculo entre un usuario de Slack y una persona.",
+  slack_assign_greeted: "A quién ya se saludó por Slack en el día.",
+  holidays: "Feriados del calendario argentino.",
+  holiday_removals: "Feriados que se decidió no aplicar.",
+  holidays_cache_meta: "Cuándo se actualizó el cache de feriados.",
+  snippets: "Respuestas rápidas que usan los supervisores.",
+  check_ins: "Check-ins viejos de miembros, conservados como legado.",
+
+  // Vacaciones
+  vacation_requests: "Solicitudes de vacaciones de cada miembro.",
+  vacation_blocks: "Bloques de días que ocupa cada solicitud.",
+  vacation_user_config: "Antigüedad y máximo de bloques por miembro.",
+  vacation_supervisor_requests: "Solicitudes de vacaciones de supervisores.",
+  vacation_supervisor_blocks: "Bloques de días de esas solicitudes.",
+  vacation_supervisor_config: "Máximo de bloques para supervisores.",
+
+  // PeopleForce
+  peopleforce_leaves: "Licencias traídas de PeopleForce.",
+  peopleforce_leave_cancellations: "Licencias que se cancelaron en PeopleForce.",
+  peopleforce_unmatched: "Licencias que no se pudieron asociar a una persona.",
+  peopleforce_sync_meta: "Cuándo se sincronizó PeopleForce por última vez.",
+
+  // Reuniones
+  person_meetings: "Reuniones del calendario de cada persona, por día.",
+
+  // Tareas y planillas
+  tasks: "Las tareas del tracker: título, estado, planilla y umbral de bache.",
+  task_bank: "Catálogo de tareas reutilizables para asignar.",
+  task_assignments: "Qué tarea se le asignó a qué persona y en qué día.",
+  task_sheet_members: "Qué miembro corresponde a cada fila de la planilla.",
+  task_sheet_rows: "Cada fila cruda traída de Google Sheets.",
+  task_sheet_derived: "Resultado ya calculado de una planilla, para no recalcular.",
+  task_goals: "Metas diarias por tarea.",
+  task_daily_stats: "Totales por tarea y por día.",
+  task_day_first_rows: "Primera fila de cada día, usada para calcular huecos.",
+  task_hourly_starts: "Arranques por hora, para el mapa de actividad.",
+  task_open_events: "Eventos de tarea abierta, todavía sin cierre.",
+  task_progress: "Avance de una tarea en el día.",
+  task_recompute_queue: "Cola de días que hay que recalcular.",
+  ingest_jobs: "Cola de pushes de planillas que esperan procesarse.",
+
+  // Tracking y evaluaciones
+  tracking_records: "Registros de seguimiento de personas.",
+  tracking_tasks: "Tareas de seguimiento.",
+  tracking_evaluations: "Evaluaciones de desempeño.",
+
+  // Plataforma e iniciativas
+  initiatives: "Las iniciativas de la plataforma que se sincronizan.",
+  initiative_deliveries: "Cada entrega traída de la plataforma: una por tarea completada.",
+  initiative_delivery_daily: "Totales de entregas por día, iniciativa y usuario.",
+  initiative_delivery_daily_meta: "Qué días ya se agregaron al total diario.",
+  initiative_delivery_hourly: "Entregas agrupadas por hora.",
+  initiative_delivery_projection: "Proyección que usa el tablero de seguimiento.",
+  initiative_delivery_projection_dirty: "Días marcados para recalcular la proyección.",
+  initiative_user_metrics: "Métricas por usuario y por iniciativa.",
+  initiative_user_time_days: "Tiempo neto y efectivo por usuario y día.",
+  initiative_daily_gap_stats: "Estadísticas de baches por iniciativa y día.",
+  gap_justifications: "Justificaciones de los baches detectados.",
+  gap_excess_buckets: "Excesos de bache agrupados en cubetas.",
+
+  // Captcha
+  captcha_tasks: "Captchas completados, traídos de la plataforma externa.",
+  captcha_sync_state: "Cookies y estado del sync de captchas por día.",
+  captcha_bot_config: "Configuración del bot de captcha.",
+  captcha_bot_messages: "Mensajes que publica el bot.",
+  captcha_bot_templates: "Plantillas de esos mensajes.",
+  captcha_email_links: "Vínculos entre emails y captchas.",
+
+  // Wordle
+  players: "Jugadores del wordle.",
+  plays: "Partidas jugadas.",
+  attempts: "Intentos de cada partida.",
+  events: "Eventos del juego que alimentan la liga.",
+  daily_words: "La palabra del día.",
+  league_meta: "Estado de la liga.",
+  hints: "Pistas usadas o disponibles.",
+
+  // Slack y guardias
+  notifications: "Avisos enviados, para no repetirlos.",
+  daily_guardia_posts: "Partes diarios de guardia publicados.",
+  daily_guardia_fun_facts: "Datos curiosos que acompañan el parte.",
+  weekend_polls: "Encuestas de guardia del fin de semana.",
+  weekend_poll_reactions: "Reacciones a esas encuestas.",
+  weekend_assignments: "Guardias asignadas.",
+  weekend_board_state: "Estado del tablero de guardias.",
+  weekend_channels: "Canales de Slack que se usan.",
+  weekend_drafts: "Borradores del tablero.",
+  weekend_manual_candidates: "Candidatos cargados a mano.",
+  weekend_quotas: "Cupos por célula.",
+  weekend_sync_requests: "Pedidos de sincronización de guardias.",
+
+  // Cargas manuales
+  manual_load_profiles: "Perfiles con los datos que se cargan a mano.",
+  manual_task_loads: "Cargas manuales de tareas, con su estado de envío.",
+
+  // Otros
+  boards: "Pizarras de Excalidraw guardadas.",
+  feedback: "Feedback viejo, ya migrado a tracking_records.",
+};
+
 function arg(name: string, fallback: string): string {
   const hit = process.argv.find((entry) => entry.startsWith(`--${name}=`));
   return hit ? hit.slice(name.length + 3) : fallback;
@@ -339,10 +470,11 @@ async function main(): Promise<void> {
               .join(" · ")}</p>`;
 
       const tableRows = list
-        .map(
-          (table) =>
-            `<tr><td><code>${escapeHtml(table.name)}</code></td><td>${table.columns.length}</td><td>${table.fks.length}</td><td>${formatNumber(table.rows)}</td></tr>`,
-        )
+        .map((table) => {
+          const description = DESCRIPTIONS[table.name] ?? "Sin descripción.";
+          const tip = escapeHtml(description);
+          return `<tr><td><code>${escapeHtml(table.name)}</code> <span class="help" tabindex="0" role="note" aria-label="${tip}" data-tip="${tip}">?</span></td><td>${table.columns.length}</td><td>${table.fks.length}</td><td>${formatNumber(table.rows)}</td></tr>`;
+        })
         .join("\n              ");
 
       return `
@@ -402,6 +534,31 @@ ${renderEr(list)}
       a { color:var(--accent); text-decoration:none; }
       a:hover { text-decoration:underline; }
       .pill { display:inline-block; font-size:11.5px; font-weight:600; border-radius:999px; padding:2px 9px; background:#ecfdf5; color:var(--accent); border:1px solid #99f6e4; vertical-align:middle; }
+      .help {
+        display:inline-flex; align-items:center; justify-content:center;
+        width:17px; height:17px; border-radius:999px; margin-left:4px;
+        background:#eef2f7; color:#475569; border:1px solid #dbe2ea;
+        font:700 11px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+        cursor:help; position:relative; vertical-align:middle; outline:none;
+      }
+      .help:hover, .help:focus { background:#111827; color:#fff; border-color:#111827; }
+      .help::after {
+        content:attr(data-tip);
+        position:absolute; left:50%; bottom:calc(100% + 8px); transform:translateX(-50%);
+        width:250px; padding:8px 10px; border-radius:8px;
+        background:#111827; color:#f9fafb;
+        font:400 12px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
+        text-align:left; white-space:normal;
+        opacity:0; visibility:hidden; pointer-events:none;
+        transition:opacity .12s ease; z-index:30;
+        box-shadow:0 8px 24px rgba(15,23,42,.18);
+      }
+      .help::before {
+        content:""; position:absolute; left:50%; bottom:calc(100% + 3px); transform:translateX(-50%);
+        border:5px solid transparent; border-top-color:#111827;
+        opacity:0; visibility:hidden; pointer-events:none; transition:opacity .12s ease; z-index:30;
+      }
+      .help:hover::after, .help:focus::after, .help:hover::before, .help:focus::before { opacity:1; visibility:visible; }
       footer { margin-top:56px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:13px; }
     </style>
   </head>
@@ -551,9 +708,11 @@ ${sections}
 
   writeFileSync(out, html, "utf8");
   const unmatched = tables.filter((table) => groups.get(table.name)!.key === FALLBACK.key).map((t) => t.name);
+  const missingDescriptions = tables.filter((table) => !DESCRIPTIONS[table.name]).map((t) => t.name);
   console.log(`SCHEMA DIAGRAM - ${out}`);
   console.log(`tablas=${tables.length} grupos=${orderedGroups.length} fk=${totalFks} filas=${formatNumber(totalRows)}`);
   if (unmatched.length > 0) console.log(`sin grupo (Otros): ${unmatched.join(", ")}`);
+  if (missingDescriptions.length > 0) console.log(`sin descripción: ${missingDescriptions.join(", ")}`);
 }
 
 main().catch((error) => {

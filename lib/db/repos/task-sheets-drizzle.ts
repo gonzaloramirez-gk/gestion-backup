@@ -382,13 +382,14 @@ export async function insertSheetRowsDrizzle(
   let inserted = 0;
   let updated = 0;
   for (let i = 0; i < prepared.length; i += CHUNK) {
-    for (const row of prepared.slice(i, i + CHUNK)) {
-      // No id: GENERATED ALWAYS AS IDENTITY assigns it. Any positional
-      // conflict is ignored (migration 030 safety net) — with the reassignment
-      // above it should never fire; if it does, it is logged below.
-      const before = await db
-        .insert(taskSheetRows)
-        .values({
+    const chunk = prepared.slice(i, i + CHUNK);
+    // ONE multi-row INSERT per chunk instead of one per row. `onConflictDoNothing`
+    // + `returning()` keeps the exact semantics: only rows really inserted are
+    // counted, and the parameter count (500 x 12) stays far below 65535.
+    const before = await db
+      .insert(taskSheetRows)
+      .values(
+        chunk.map((row) => ({
           taskId,
           memberId: row.memberId,
           date: row.date,
@@ -401,11 +402,11 @@ export async function insertSheetRowsDrizzle(
           offeringAttValorDecision: row.offeringAttValorDecision ?? null,
           rivalAttValorDecision: row.rivalAttValorDecision ?? null,
           productId: row.productId?.trim() || null,
-        })
-        .onConflictDoNothing()
-        .returning({ id: taskSheetRows.id });
-      inserted += before.length;
-    }
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ id: taskSheetRows.id });
+    inserted += before.length;
   }
   if (inserted !== prepared.length) {
     console.warn(

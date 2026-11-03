@@ -754,6 +754,24 @@ async function main(): Promise<void> {
     }
   }
 
+  // Refresh planner statistics for every copied table. Without this, Postgres
+  // plans against empty-table stats right after a bulk load, which is exactly
+  // when the worst plans get chosen on the big tables (initiative_deliveries).
+  if (!dryRun && selected.length > 0) {
+    let analyzed = 0;
+    for (const spec of selected) {
+      try {
+        await db.execute(sql`analyze ${spec.table as never}`);
+        analyzed += 1;
+      } catch (error) {
+        console.log(
+          `ANALYZE FAIL - ${spec.name}: ${error instanceof Error ? error.message : error}`,
+        );
+      }
+    }
+    console.log(`ANALYZE — ${analyzed}/${selected.length} tablas con estadísticas nuevas`);
+  }
+
   // Truncated-FK verification: the auto-generated FK name from
   // vacation_supervisor_blocks to vacation_supervisor_requests exceeds 63
   // chars, so Postgres truncates it — confirm the constraint exists under

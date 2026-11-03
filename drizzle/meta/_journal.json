@@ -50,6 +50,13 @@
       "when": 1793710512429,
       "tag": "0006_goofy_thunderball",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1793727135103,
+      "tag": "0007_acoustic_logan",
+      "breakpoints": true
     }
   ]
 }

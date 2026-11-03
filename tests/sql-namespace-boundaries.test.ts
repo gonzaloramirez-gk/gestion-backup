@@ -144,6 +144,22 @@ type Reference = {
 
 const KNOWN_TABLES = new Set<string>(TABLE_NAMES)
 
+/**
+ * Objects that deliberately live OUTSIDE the `tracker` schema.
+ *
+ * `public.get_task_times_from_schema` is the HOST PLATFORM's RPC, owned by the
+ * other team and marked SECURITY DEFINER. The tracker reads it exactly where it
+ * lives; `search_path` is pinned to `tracker` alone, so an unqualified call
+ * would not resolve at all. This is the only cross-schema call allowed:
+ * anything else in `public` still fails R1 (unknown relation) and R2 (hardcoded
+ * qualifier).
+ *
+ * Key: object name, lowercase. Value: the schema it legitimately lives in.
+ */
+const PLATFORM_OBJECTS = new Map<string, string>([
+  ["get_task_times_from_schema", "public"],
+])
+
 function scanFile(abs: string): Reference[] {
   const source = stripComments(readFileSync(abs, "utf8"))
   const file = repoRelative(abs)
@@ -175,9 +191,14 @@ const allRefs = files.flatMap(scanFile)
 /** Unique tables referenced by raw SQL, regardless of how often. */
 const referenced = [...new Set(allRefs.map((r) => r.table))].sort()
 
-/** Unique hardcoded schema qualifiers found in raw SQL. */
+/** Unique hardcoded schema qualifiers found in raw SQL, minus allowed platform calls. */
 const qualifiers = [
-  ...new Set(allRefs.map((r) => r.qualifier).filter((q): q is string => Boolean(q))),
+  ...new Set(
+    allRefs
+      .filter((r) => !(r.qualifier && PLATFORM_OBJECTS.get(r.table) === r.qualifier))
+      .map((r) => r.qualifier)
+      .filter((q): q is string => Boolean(q)),
+  ),
 ].sort()
 
 /** { qualifier -> example call site }, for the failure message. */
@@ -206,7 +227,7 @@ describe("raw SQL namespace boundaries", () => {
   })
 
   it("references only tables the Drizzle schema declares", () => {
-    const unknown = referenced.filter((t) => !KNOWN_TABLES.has(t))
+    const unknown = referenced.filter((t) => !KNOWN_TABLES.has(t) && !PLATFORM_OBJECTS.has(t))
     assert.deepEqual(
       unknown,
       [],

@@ -74,6 +74,11 @@ export async function upsertInitiativeDrizzle(input: InitiativeInput): Promise<v
     });
 }
 
+/** `excluded.<col>` for a multi-row ON CONFLICT DO UPDATE. */
+function excluded(column: { name: string }) {
+  return sql`excluded.${sql.identifier(column.name)}`
+}
+
 function deliveryValues(input: DeliveryInput) {
   return {
     eventId: input.eventId,
@@ -150,16 +155,32 @@ export async function upsertDeliveriesBatchDrizzle(inputs: DeliveryInput[]): Pro
     await capturePreviousPartitionsDrizzle(slice, chunkTouched);
     for (const input of slice) addTouchedPartition(chunkTouched, input.schemaId, toArgDate(input.submittedAt));
     await db.transaction(async (tx) => {
-      for (const input of slice) {
-        const values = deliveryValues(input);
-        await tx
-          .insert(initiativeDeliveries)
-          .values(values)
-          .onConflictDoUpdate({
-            target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
-            set: { ...values },
-          });
-      }
+      // ONE multi-row upsert per chunk instead of one INSERT per delivery.
+      // 500 rows x ~15 columns stays far below Postgres' 65535 bind-parameter
+      // limit, and the round trips drop from 500 to 1 on the hottest write path
+      // (the platform sync). `excluded.<col>` reproduces exactly the previous
+      // `set: { ...values }` semantics: the incoming row wins.
+      await tx
+        .insert(initiativeDeliveries)
+        .values(slice.map(deliveryValues))
+        .onConflictDoUpdate({
+          target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
+          set: {
+            taskId: excluded(initiativeDeliveries.taskId),
+            rpcUserId: excluded(initiativeDeliveries.rpcUserId),
+            rpcUsername: excluded(initiativeDeliveries.rpcUsername),
+            rpcFullName: excluded(initiativeDeliveries.rpcFullName),
+            taskType: excluded(initiativeDeliveries.taskType),
+            submittedAt: excluded(initiativeDeliveries.submittedAt),
+            artDate: excluded(initiativeDeliveries.artDate),
+            durationSeconds: excluded(initiativeDeliveries.durationSeconds),
+            attemptNumber: excluded(initiativeDeliveries.attemptNumber),
+            teamOwner: excluded(initiativeDeliveries.teamOwner),
+            bu: excluded(initiativeDeliveries.bu),
+            track: excluded(initiativeDeliveries.track),
+            activity: excluded(initiativeDeliveries.activity),
+          },
+        });
       for (const [schemaId, dates] of chunkTouched) {
         for (const date of dates) await dirtyProjectionDrizzle(tx, schemaId, date);
       }

@@ -758,6 +758,8 @@ export const taskGroupMembers = tracker.table(
   (t) => [
     unique("task_group_members_group_person_unique").on(t.groupId, t.personId),
     index("idx_task_group_members_group").on(t.groupId),
+    // FK without a leading index (people.id -> task_group_members.person_id).
+    index("idx_task_group_members_person").on(t.personId),
   ],
 );
 
@@ -837,6 +839,9 @@ export const vacationRequests = tracker.table(
       sql`status_pm IN ('pending', 'approved', 'rejected')`,
     ),
     check("vacation_requests_range_check", sql`end_date >= start_date`),
+    // FKs without a leading index: both cascade on user/member delete.
+    index("idx_vacation_requests_user").on(t.userId),
+    index("idx_vacation_requests_member").on(t.memberId),
   ],
 );
 
@@ -896,6 +901,8 @@ export const vacationSupervisorRequests = tracker.table(
       sql`status IN ('pending', 'approved', 'cancelled')`,
     ),
     index("idx_vac_sup_req_celula").on(t.celula, t.status),
+    // FK without a leading index (users.id -> ...user_id, ON DELETE CASCADE).
+    index("idx_vac_sup_req_user").on(t.userId),
   ],
 );
 
@@ -1395,6 +1402,8 @@ export const weekendManualCandidates = tracker.table(
     ),
     unique("weekend_manual_candidates_celula_person_unique").on(t.celula, t.personId),
     index("idx_weekend_manual_candidates_celula").on(t.celula),
+    // FK without a leading index (people.id -> weekend_manual_candidates.person_id).
+    index("idx_weekend_manual_candidates_person").on(t.personId),
   ],
 );
 
@@ -1655,6 +1664,8 @@ export const taskBank = tracker.table(
   (t) => [
     check("task_bank_scope_check", sql`scope IN ('shared', 'private')`),
     index("idx_task_bank_position").on(t.position),
+    // FK without a leading index: users.id -> task_bank.created_by cascades.
+    index("idx_task_bank_created_by").on(t.createdBy),
     // COLLATE NOCASE parity (task-assignments.ts ORDER BY b.title NOCASE).
     index("idx_task_bank_title_lower").on(sql`lower(${t.title})`),
   ],
@@ -1685,6 +1696,8 @@ export const taskAssignments = tracker.table(
     index("idx_assign_date").on(t.assignDate),
     index("idx_assign_person_date").on(t.personId, t.assignDate),
     index("idx_task_assignments_person_date_position").on(t.personId, t.assignDate, t.position),
+    // FK without a leading index (users.id -> task_assignments.assigned_by).
+    index("idx_task_assignments_assigned_by").on(t.assignedBy),
   ],
 );
 

@@ -77,6 +77,7 @@
  */
 import { resolveIngestPort, startIngestServer } from "../lib/services/ingest-intake"
 import { SYNC_JOBS, log, runSyncJobByName } from "../lib/services/sync-jobs"
+import { getDbDriver } from "../lib/db/driver"
 
 const SYNC_INTERVAL_MS = Number(process.env.SYNC_INTERVAL_MS ?? 300_000)
 const INGEST_POLL_MS = Number(process.env.INGEST_POLL_MS ?? 15_000)
@@ -140,8 +141,18 @@ async function runTick(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
-    console.error("[sync-worker] Faltan TURSO_DATABASE_URL y/o TURSO_AUTH_TOKEN en el entorno.")
+  // Credentials are validated for the driver THIS process actually uses. The
+  // worker used to demand Turso credentials unconditionally, so a Supabase
+  // deploy could not even start it - and the opposite mistake (Turso creds with
+  // DB_DRIVER=supabase) is the split-brain the whole switch exists to prevent.
+  const driver = getDbDriver()
+  if (driver === "libsql") {
+    if (!process.env.TURSO_DATABASE_URL || !process.env.TURSO_AUTH_TOKEN) {
+      console.error("[sync-worker] driver libsql: faltan TURSO_DATABASE_URL y/o TURSO_AUTH_TOKEN.")
+      process.exit(1)
+    }
+  } else if (!process.env.SUPABASE_DB_URL && !process.env.DATABASE_URL) {
+    console.error("[sync-worker] driver supabase: falta SUPABASE_DB_URL (o DATABASE_URL).")
     process.exit(1)
   }
   if (!Number.isFinite(SYNC_INTERVAL_MS) || SYNC_INTERVAL_MS <= 0) {
@@ -153,7 +164,7 @@ async function main(): Promise<void> {
     process.exit(1)
   }
 
-  log(`arrancando (intervalo ${SYNC_INTERVAL_MS}ms, ingest ${INGEST_POLL_MS}ms, once=${ONCE})`)
+  log(`arrancando (driver ${driver}, intervalo ${SYNC_INTERVAL_MS}ms, ingest ${INGEST_POLL_MS}ms, once=${ONCE})`)
   // Intake lateral de ingesta: si no levanta (puerto ocupado, etc.), el sync
   // programado SIGUE — el fallo se loguea fuerte para que Dokploy lo muestre.
   try {

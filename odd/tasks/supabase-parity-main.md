@@ -766,6 +766,33 @@ Encontró **dos divergencias reales** que ningún test veía, ambas corregidas:
 
 Después de ambas correcciones el harness da **0 diferencias** en los tres rangos.
 
+### Paso 2 — smoke de wordle contra Postgres
+
+`scripts/verify-wordle.ts` juega un día sintético completo por el **entry point real**
+(`getWordleDb`, el mismo que usan las rutas y las acciones de admin) y limpia todo lo que crea
+(fecha `2099-01-02`, email `smk-wordle@probe.local`):
+
+```
+getWordleDb resolves · getLeagueSettings · upsertDailyWord · getDailyWordByDate · isDatedWord
+getPlay · getAttempt (con solution del JOIN) · hasHint · getTotals · listDailyLeaderboard
+deleteDayPlays · cleanup
+```
+Resultado: **12/12 PASS** en `DB_DRIVER=supabase`. Es el dominio que no tenía ninguna verificación.
+
+### Paso 3 — smoke del worker contra Postgres
+
+`npx tsx scripts/sync-worker.ts --once` con `DB_DRIVER=supabase` y **sin credenciales de Turso**:
+arranca, corre el registro completo de jobs contra Postgres (sync, supabase, rollover, meetings,
+holidays, peopleforce, weekend, parte diario, ingest, cargas manuales) y termina con
+`--once: terminado`, exit 0. Los jobs sin credenciales externas se saltean con log explícito
+(`skip (sin PEOPLEFORCE_API_KEY)`, `daily-guardia: error (missing SLACK_BOT_TOKEN)`), que es el
+comportamiento documentado.
+
+Esto destapó un **bloqueo de despliegue**: el worker exigía `TURSO_DATABASE_URL`/`TURSO_AUTH_TOKEN`
+**siempre**, así que un deploy con `DB_DRIVER=supabase` no podía ni arrancar. Ahora valida las
+credenciales del driver que realmente usa, y loguea cuál es.
+
+
 
 
 

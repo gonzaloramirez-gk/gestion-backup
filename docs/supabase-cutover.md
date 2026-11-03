@@ -6,6 +6,51 @@
 
 ---
 
+## 0. Veredicto: qué bloquea y qué no
+
+**Para salir a producción alcanza con esto** (nada más):
+
+| # | Qué | Quién |
+|---|---|---|
+| 1 | Aplicar DDL (`drizzle-kit migrate`) → crea el schema `tracker` con las 97 tablas | operación |
+| 2 | Slices `01 → 04` a mano (RLS / PostgREST / GRANTs) | operación |
+| 3 | `SUPABASE_DB_URL` (+ `SUPABASE_DB_URL_DIRECT`) en el entorno | operación |
+| 4 | Desplegar app **y worker** desde la rama `migrations-supabase` con `DB_DRIVER=supabase` | operación |
+| 5 | Copiar datos y verificar 1:1 | operación |
+| 6 | `slice-05` y flip | operación |
+
+**No es bloqueante** y puede quedar para después:
+
+- Leer la RPC por SQL en vez de HTTP (`PLATFORM_TRANSPORT=sql`). El worker ya la consume
+  por HTTP y funciona. El cambio ahorra el POST, pero no hace falta para salir.
+- `ensurePlatformFresh` (sacar el tick de 10 min).
+- `pg_cron` para los jobs que son SQL puro.
+- Reducir lo que se copia.
+
+## 0.1 Por qué el worker VPS se queda
+
+No es una decisión de comodidad: es la única pieza que puede hacer lo que Supabase **no**
+ofrece.
+
+- Es un **proceso Node de larga vida** con estado en memoria (throttles, reintentos,
+  carriles in-flight, backoff de 429) y un **servidor HTTP** (`/ingest/sheets`) que Google
+  Apps Script y Vercel llaman.
+- Habla con **Google Sheets, Google Calendar, Slack, PeopleForce y la API de captcha**:
+  integraciones con credenciales propias y llamadas de segundos a minutos.
+- Supabase **Edge Functions**: 400 s de pared en planes pagos, pero **2 s de CPU por
+  request**, 256 MB y 150 s de idle. Sirven para tareas cortas, no para un pull de
+  planillas ni para loops de drenaje.
+- **Supabase Cron** (`pg_cron`) corre SQL o dispara una Edge Function: sirve para trabajo
+  dentro de la base, no para orquestar APIs externas.
+
+Lo que **sí** deja de hacer el worker con el cutover es el "sync de la plataforma": si se
+cambia el transporte a SQL, esa parte pasa a ser una consulta local (y más adelante
+`pg_cron`). Pero Calendar, Slack, captcha, PeopleForce, el outbox de cargas manuales y la
+última planilla siguen necesitando el VPS. Cuando muera la última planilla, el worker se
+reduce; no desaparece por el cutover.
+
+---
+
 ## 1. Flujo completo
 
 ```mermaid
@@ -29,7 +74,8 @@ flowchart TD
         B4 --> B5{"¿PASS?"}
         B5 -- "no" --> B6["NO avanzar<br/>Turso sigue intacto"]
         B5 -- "sí" --> B7["slice-05<br/>seeds que el DDL no lleva"]
-        B7 --> B8["FLIP: DB_DRIVER=supabase<br/>+ SUPABASE_DB_URL"]
+        B7 --> B7B["limpiar el solape del sync<br/>DELETE de ayer y hoy en deliveries"]
+        B7B --> B8["FLIP: DB_DRIVER=supabase<br/>+ SUPABASE_DB_URL"]
         B8 --> B9["arrancar el worker<br/>con el MISMO driver"]
         B9 --> B10["smoke: login · baches<br/>analytics · wordle"]
         B10 --> B11{"¿OK?"}
@@ -125,7 +171,8 @@ duplicados. Ya está protegido (siembra solo si la tabla está vacía), pero el 
 | Variable | Para qué | Nota |
 |---|---|---|
 | `DB_DRIVER=supabase` | elige el motor | obligatorio en app **y** worker |
-| `SUPABASE_DB_URL` | conexión del proceso | **session mode (5432) o directa**, no el pooler 6543 |
+| `SUPABASE_DB_URL` | conexión del proceso | **URI Postgres** (`postgres://…`), session mode (5432) o directa, no el pooler 6543 |
+| `SUPABASE_URL` | REST/Auth (la RPC por HTTP) | **no sirve** como conexión SQL; es `https://<ref>.supabase.co` |
 | `SUPABASE_DB_URL_DIRECT` | migraciones / `drizzle-kit` | conexión directa |
 | `SUPABASE_DB_SSL` | TLS | default `require`; `disable` solo para un Postgres local |
 | `SUPABASE_DB_MAX_CONNECTIONS` | pool por instancia | default 5; sumar instancias contra `max_connections` |
@@ -151,8 +198,10 @@ DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/sync-worker.ts --on
 #   2. mismos comandos contra la URL de producción
 #   3. verify-data-parity → PASS 94/94
 #   4. slice-05
-#   5. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
-#   6. smoke del checklist 7 · descongelar
+#   5. limpiar el solape que el sync va a re-pedir (ayer + hoy):
+#      DELETE FROM tracker.initiative_deliveries WHERE art_date >= current_date - 1;
+#   6. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
+#   7. smoke del punto 7 · descongelar
 ```
 
 ## 7. Smoke mínimo después del flip

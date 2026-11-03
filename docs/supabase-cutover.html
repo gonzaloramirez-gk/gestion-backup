@@ -399,6 +399,102 @@ flowchart LR
         </tbody>
       </table>
 
+      <h2>Qué hace hoy el worker del VPS</h2>
+      <p>
+        Son <strong>17 tareas programadas</strong> más <strong>3 endpoints HTTP</strong>. Esta es la lista completa, sin
+        nada afuera.
+      </p>
+      <table>
+        <thead><tr><th>Tarea</th><th>Qué hace</th><th>Cada</th><th>Habla con</th></tr></thead>
+        <tbody>
+          <tr><td><code>sync</code></td><td>Trae las tareas de las planillas y las guarda</td><td>5 min (horario laboral)</td><td>Google Sheets</td></tr>
+          <tr><td><code>supabase</code></td><td>Lee la plataforma y guarda las entregas</td><td>5 min (horario laboral)</td><td>Supabase</td></tr>
+          <tr><td><code>supa-gaps</code></td><td>Detecta baches largos del día y avisa</td><td>15 min</td><td>Slack</td></tr>
+          <tr><td><code>bache-acc</code></td><td>Avisa el acumulado diario de baches</td><td>15 min</td><td>Slack</td></tr>
+          <tr><td><code>rollover</code></td><td>Archiva las metas del día y crea las nuevas</td><td>1 vez al día</td><td>base</td></tr>
+          <tr><td><code>meetings</code></td><td>Actualiza el calendario de cada persona</td><td>20 min</td><td>Google Calendar</td></tr>
+          <tr><td><code>captcha</code></td><td>Trae los captchas completados</td><td>60 s</td><td>tasks.joinvillecontrol.com</td></tr>
+          <tr><td><code>meetings-now</code></td><td>Avisa "está en reunión ahora"</td><td>5 min</td><td>base + Slack</td></tr>
+          <tr><td><code>holidays</code></td><td>Actualiza el cache de feriados</td><td>1 vez al día</td><td>api.argentinadatos.com</td></tr>
+          <tr><td><code>peopleforce</code></td><td>Trae licencias y las cruza con personas</td><td>1 vez al día</td><td>PeopleForce</td></tr>
+          <tr><td><code>weekend-poll</code></td><td>Lee las reacciones de las encuestas de guardias</td><td>por banda horaria</td><td>Slack</td></tr>
+          <tr><td><code>weekend-queue</code></td><td>Publica y escanea pedidos de guardia</td><td>continuo</td><td>Slack</td></tr>
+          <tr><td><code>ingest</code></td><td>Drena la cola de pushes de Apps Script</td><td>15 s</td><td>Google Sheets</td></tr>
+          <tr><td><code>manual-loads</code></td><td>Envía cargas manuales a la planilla</td><td>30 s</td><td>Google Sheets</td></tr>
+          <tr><td><code>daily-guardia</code></td><td>Publica el parte diario de guardia</td><td>1 vez al día (08:59)</td><td>Slack</td></tr>
+          <tr><td><code>captcha-pending</code></td><td>Avisa captchas pendientes</td><td>2 min</td><td>Slack</td></tr>
+          <tr><td><code>captcha-ranking</code></td><td>Publica el ranking del bot</td><td>60 s</td><td>Slack</td></tr>
+        </tbody>
+      </table>
+      <p class="sub">
+        Además escucha tres direcciones: <code>/ingest/sheets</code> (recibe el push de Google Apps Script),
+        <code>/ingest/status</code> (cuánto falta procesar) y <code>/health</code> (si está vivo).
+      </p>
+
+      <h2>¿Se puede eliminar el worker y usar solo Supabase?</h2>
+      <p>
+        <strong>No, no entero.</strong> Una parte sí se puede mudar, y justo la que más consultaba. Pero hay un grupo de
+        tareas para las que Supabase <strong>no tiene reemplazo</strong> hoy, sin construir otro sistema aparte.
+      </p>
+
+      <h3>🟢 Se mudan a Supabase (cron + SQL)</h3>
+      <table>
+        <thead><tr><th>Tarea</th><th>Cómo queda en Supabase</th></tr></thead>
+        <tbody>
+          <tr><td><code>supabase</code></td><td>Un cron que corre la consulta SQL. Ya no necesita HTTP ni claves REST.</td></tr>
+          <tr><td><code>rollover</code></td><td>Un cron diario con dos <code>INSERT</code>/<code>UPDATE</code>.</td></tr>
+          <tr><td><code>supa-gaps</code> / <code>bache-acc</code></td><td>Cron que detecta el bache en SQL y dispara el aviso a Slack.</td></tr>
+          <tr><td><code>meetings-now</code></td><td>Cron que lee la base y avisa. No toca Google.</td></tr>
+          <tr><td><code>holidays</code></td><td>Cron que pide la API de feriados y guarda el resultado.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>🟡 Se pueden mover, pero hay que reescribirlas como función</h3>
+      <table>
+        <thead><tr><th>Tarea</th><th>Qué implica</th></tr></thead>
+        <tbody>
+          <tr><td><code>peopleforce</code></td><td>Una Edge Function que llama a la API una vez al día. Volumen bajo.</td></tr>
+          <tr><td><code>daily-guardia</code> / <code>captcha-pending</code> / <code>captcha-ranking</code></td><td>Solo la parte de avisar: armar el mensaje y mandarlo. La lógica ya es SQL.</td></tr>
+          <tr><td><code>meetings</code></td><td>Posible con una función por persona, pero es la más riesgosa: muchas llamadas a Google y reintentos.</td></tr>
+        </tbody>
+      </table>
+
+      <h3>🔴 No hay reemplazo: seguirían necesitando un proceso propio</h3>
+      <table>
+        <thead><tr><th>Tarea</th><th>Por qué Supabase no puede</th></tr></thead>
+        <tbody>
+          <tr><td><code>sync</code> (planillas)</td><td>Recorre planillas, reintenta y respeta tiempos de espera. Necesita un proceso largo con estado, no una consulta suelta.</td></tr>
+          <tr><td><code>ingest</code></td><td>Es un servidor que escucha siempre (<code>/ingest/sheets</code>) y drena una cola con hasta 3 carriles en paralelo. Un cron no puede recibir el push.</td></tr>
+          <tr><td><code>manual-loads</code></td><td>Escribe en la planilla de Google y reintenta hasta que sale. Escritura externa con reintentos.</td></tr>
+          <tr><td><code>captcha</code></td><td>Consulta la plataforma de captchas con token, espera ante el límite de uso (429) y vuelve a intentar con espera creciente.</td></tr>
+          <tr><td><code>weekend-poll</code> / <code>weekend-queue</code></td><td>Lee reacciones y publica en Slack manteniendo estado entre pasos. No es una consulta, es un flujo.</td></tr>
+        </tbody>
+      </table>
+
+      <div class="note bad">
+        <strong>El veredicto, sin vueltas:</strong> mientras existan planillas de Google, calendarios, captchas y las
+        guardias por Slack, <strong>el worker no se puede eliminar</strong>. Lo máximo realista es reducirlo de 17 tareas
+        a unas 6 (planillas, ingesta, cargas manuales, captcha y guardias).
+      </div>
+
+      <h3>Por qué no alcanza con Supabase</h3>
+      <ul>
+        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Sirven para una llamada corta; no para recorrer decenas de calendarios o drenar una cola.</li>
+        <li><strong>Cron</strong>: corre SQL o dispara una función u otro HTTP. <strong>No reintenta solo</strong> y no guarda estado entre corridas.</li>
+        <li><strong>El push de Apps Script</strong> necesita una dirección HTTP que esté escuchando siempre. Eso es un servidor, no una base.</li>
+      </ul>
+
+      <h3>Cuándo sí se podría eliminar</h3>
+      <p>
+        El día que mueran la última planilla, el calendario se resuelva de otra forma y se retire el captcha, el worker
+        queda sin trabajo. Ahí sí se apaga. Mientras tanto, es más barato dejarlo reducido que reemplazar cada integración
+        con una pieza nueva.
+      </p>
+      <div class="note">
+        Lo que el cutover <strong>sí</strong> le saca al worker es la consulta HTTP a la plataforma: ahora es una consulta
+        SQL a la misma base. Eso es lo que se hizo en este trabajo, y no requiere tocar ninguna de las tareas de la lista.
+      </div>
+
       <footer>
         Versión técnica y fuente versionada: <code>docs/supabase-cutover.md</code>. Los diagramas se dibujan con Mermaid
         desde CDN, así que necesitan internet la primera vez que abrís el archivo.

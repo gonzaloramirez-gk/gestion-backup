@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cutover Turso → Supabase · Proyecto Web Matcheador</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #111827;
+        --muted: #6b7280;
+        --line: #e5e7eb;
+        --bg: #ffffff;
+        --soft: #f9fafb;
+        --accent: #0f766e;
+        --warn: #b45309;
+        --bad: #b91c1c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      }
+      main { max-width: 1180px; margin: 0 auto; padding: 48px 28px 96px; }
+      header { border-bottom: 1px solid var(--line); padding-bottom: 24px; margin-bottom: 36px; }
+      h1 { font-size: 28px; letter-spacing: -0.02em; margin: 0 0 8px; }
+      h2 { font-size: 18px; letter-spacing: -0.01em; margin: 44px 0 6px; }
+      h3 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 28px 0 8px; }
+      p { margin: 6px 0 14px; color: #374151; }
+      .sub { color: var(--muted); margin: 0; }
+      .diagram {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: var(--soft);
+        padding: 20px;
+        overflow-x: auto;
+      }
+      .note {
+        border-left: 3px solid var(--accent);
+        background: #f0fdfa;
+        padding: 12px 16px;
+        border-radius: 6px;
+        margin: 12px 0 0;
+      }
+      .warn { border-left-color: var(--warn); background: #fffbeb; }
+      .bad { border-left-color: var(--bad); background: #fef2f2; }
+      code, kbd {
+        font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        background: #f3f4f6;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 1px 5px;
+      }
+      pre {
+        background: #0b1220;
+        color: #e5e7eb;
+        border-radius: 10px;
+        padding: 16px 18px;
+        overflow-x: auto;
+        font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      pre code { background: none; border: 0; padding: 0; color: inherit; }
+      table { width: 100%; border-collapse: collapse; margin: 8px 0 4px; font-size: 14px; }
+      th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+      ul { margin: 8px 0 16px; padding-left: 20px; }
+      li { margin: 4px 0; }
+      .pill { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 2px 9px; background: #ecfdf5; color: var(--accent); border: 1px solid #99f6e4; }
+      footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Cutover Turso → Supabase <span class="pill">schema tracker</span></h1>
+        <p class="sub">Proyecto Web Matcheador · el código ya está listo; falta acoplar el deploy y mover los datos.</p>
+      </header>
+
+      <div class="note">
+        Todo el tracker vive en el schema <code>tracker</code>. El schema <code>public</code> del proyecto (que usan las
+        otras herramientas) no se toca: el cutover es aditivo y el rollback es una variable de entorno.
+      </div>
+
+      <h2>1 · Flujo completo</h2>
+      <p>Primero staging hasta que la verificación de datos dé PASS; después la ventana de mantenimiento en producción.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart TD
+    subgraph F0["Fase 0 · Ensayo en staging (sin apuro)"]
+        A0["drizzle-kit migrate<br/>crea schema tracker"] --> A1["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
+        A1 --> A2["migrate-data-to-supabase.ts<br/>Turso → tracker"]
+        A2 --> A3["verify-data-parity.ts<br/>94/94"]
+        A3 --> A4{"¿PASS?"}
+        A4 -- "no" --> A5["Analizar la tabla que difiere<br/>el verifier dice cuál"] --> A2
+    end
+
+    A4 -- "sí" --> B0
+
+    subgraph F1["Fase 1 · Ventana de mantenimiento (producción)"]
+        B0["CONGELAR escrituras<br/>parar worker + pausar deploy Vercel"]
+        B0 --> B1["DDL: drizzle-kit migrate<br/>0000 → 0006"]
+        B1 --> B2["slices 01 → 04<br/>como owner"]
+        B2 --> B3["Copiar datos<br/>Turso (solo lectura) → tracker"]
+        B3 --> B4["verify-data-parity<br/>94/94"]
+        B4 --> B5{"¿PASS?"}
+        B5 -- "no" --> B6["NO avanzar<br/>Turso sigue intacto"]
+        B5 -- "sí" --> B7["slice-05<br/>seeds que el DDL no lleva"]
+        B7 --> B8["FLIP: DB_DRIVER=supabase<br/>+ SUPABASE_DB_URL"]
+        B8 --> B9["arrancar el worker<br/>con el MISMO driver"]
+        B9 --> B10["smoke: login · baches<br/>analytics · wordle"]
+        B10 --> B11{"¿OK?"}
+        B11 -- "sí" --> B12["DESCONGELAR<br/>producción en Supabase"]
+        B11 -- "no" --> R1["ROLLBACK:<br/>DB_DRIVER=libsql"]
+    end
+
+    R1 --> R2["Turso intacto<br/>cero pérdida"]
+        </pre>
+      </div>
+
+      <h2>2 · Qué pasa con los datos</h2>
+      <p>Turso se lee, nunca se escribe. La copia cuenta filas; el verifier compara contenido.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+sequenceDiagram
+    autonumber
+    participant OP as Operador
+    participant SRC as Turso (producción)
+    participant MIG as migrate-data-to-supabase.ts
+    participant PG as Supabase · schema tracker
+    participant VER as verify-data-parity.ts
+
+    OP->>MIG: TURSO_DATABASE_URL + SUPABASE_DB_URL
+    MIG->>SRC: SELECT * por tabla (solo lectura)
+    SRC-->>MIG: 93 tablas · ~1,09 M filas
+    loop una transacción por tabla
+        MIG->>PG: INSERT en chunks de 1000<br/>synchronous_commit=off
+    end
+    MIG-->>OP: PASS — 93 tablas · 0 fallas
+    OP->>VER: verificación de contenido
+    VER->>SRC: SELECT * (todas las filas)
+    VER->>PG: SELECT * (todas las filas)
+    VER-->>OP: PASS 94/94 · checksums iguales
+        </pre>
+      </div>
+      <div class="note warn">
+        Un conteo igual no prueba nada: dos tablas con las mismas filas pueden tener valores distintos. Por eso el
+        verifier compara <strong>dos checksums de 64 bits por tabla</strong> (conteo + contenido, independiente del orden).
+      </div>
+
+      <h2>3 · Arquitectura destino</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart LR
+    subgraph APP["Deploy del tracker"]
+        W["App Next.js<br/>DB_DRIVER=supabase"]
+        K["Worker<br/>DB_DRIVER=supabase"]
+    end
+
+    subgraph SB["Supabase · Proyecto Web Matcheador"]
+        subgraph PUB["schema public"]
+            P1["tablas de las<br/>otras herramientas"]
+        end
+        subgraph TRK["schema tracker · 97 tablas"]
+            T1["users · people · members · tasks"]
+            T2["initiative_* · gap_* · analytics"]
+            T3["captcha_* · wordle · manual_loads"]
+            T4["RLS deny-by-default<br/>sin políticas"]
+        end
+    end
+
+    W -->|"search_path=tracker<br/>pinned en el startup packet"| TRK
+    K -->|"mismo search_path"| TRK
+    W -.->|"NO toca"| PUB
+    K -.->|"NO toca"| PUB
+        </pre>
+      </div>
+
+      <h2>4 · Orden de migraciones</h2>
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart LR
+    D["DDL<br/>drizzle/0000 → 0006"] --> S["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
+    S --> C["datos reales<br/>Turso → tracker"]
+    C --> V["verify-data-parity"]
+    V --> F["slice-05<br/>seeds"]
+    F --> L["flip"]
+        </pre>
+      </div>
+      <div class="note">
+        <code>slice-05</code> siembra lo que el DDL no lleva (plantillas del bot de captcha, activación de avisos).
+        Si corriera antes de los datos, sus filas fijas chocan con las reales. Hoy está protegido (siembra solo si la
+        tabla está vacía), pero el orden correcto es el del diagrama.
+      </div>
+
+      <h2>5 · Variables del deploy</h2>
+      <table>
+        <thead>
+          <tr><th>Variable</th><th>Para qué</th><th>Nota</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>DB_DRIVER=supabase</code></td><td>elige el motor</td><td>obligatorio en app <strong>y</strong> worker</td></tr>
+          <tr><td><code>SUPABASE_DB_URL</code></td><td>conexión del proceso</td><td>session mode (5432) o directa, <strong>no</strong> el pooler 6543</td></tr>
+          <tr><td><code>SUPABASE_DB_URL_DIRECT</code></td><td>migraciones</td><td>conexión directa para <code>drizzle-kit</code></td></tr>
+          <tr><td><code>SUPABASE_DB_SSL</code></td><td>TLS</td><td>default <code>require</code>; <code>disable</code> solo para un Postgres local</td></tr>
+          <tr><td><code>SUPABASE_DB_MAX_CONNECTIONS</code></td><td>pool por instancia</td><td>default 5; sumar instancias contra <code>max_connections</code></td></tr>
+          <tr><td><code>TURSO_*</code></td><td><strong>solo</strong> el script de copia</td><td>el deploy nuevo no las necesita</td></tr>
+        </tbody>
+      </table>
+
+      <h2>6 · Checklist ejecutable</h2>
+      <pre><code># Fase 0 · staging (repetir hasta PASS)
+SUPABASE_DB_URL_DIRECT=&lt;directa&gt; npx drizzle-kit migrate
+# slices 01→04 a mano en el SQL Editor (como owner)
+TURSO_DATABASE_URL=&lt;turso&gt; TURSO_AUTH_TOKEN=&lt;token&gt; \
+SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/migrate-data-to-supabase.ts
+SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/verify-data-parity.ts
+# slice-05 a mano
+DB_DRIVER=supabase SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/verify-wordle.ts
+DB_DRIVER=supabase SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/sync-worker.ts --once
+
+# Fase 1 · producción (dentro de la ventana)
+#   1. parar el worker · pausar el deploy de Vercel
+#   2. mismos comandos contra la URL de producción
+#   3. verify-data-parity → PASS 94/94
+#   4. slice-05
+#   5. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
+#   6. smoke del punto 7 · descongelar</code></pre>
+
+      <h2>7 · Smoke después del flip</h2>
+      <ul>
+        <li>Login con Google (usa <code>login_logs</code> + IP intel).</li>
+        <li><code>/</code> y <code>/seguimiento</code> (baches del día).</li>
+        <li>Justificar un bache y anularlo.</li>
+        <li><code>/analytics</code> (tiempo neto y efectivo por iniciativa).</li>
+        <li><code>/captchas</code> (histórico).</li>
+        <li><code>/mis-tareas/wordle</code> (partida completa).</li>
+        <li>Worker: <code>/health</code> del intake y un <code>--once</code> limpio.</li>
+      </ul>
+
+      <h2>8 · Rollback</h2>
+      <div class="note bad">
+        Mientras Turso exista y no se borre, el rollback es una variable: <code>DB_DRIVER=libsql</code>. Sin pérdida:
+        el cutover es aditivo y la copia es de solo lectura sobre Turso.
+      </div>
+
+      <footer>
+        Fuente versionada del runbook: <code>docs/supabase-cutover.md</code>. Este HTML es la vista imprimible del
+        mismo contenido (los diagramas se renderizan con Mermaid desde CDN, necesita internet la primera vez).
+      </footer>
+    </main>
+
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "base",
+        themeVariables: {
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif',
+          fontSize: "13px",
+          primaryColor: "#ffffff",
+          primaryTextColor: "#111827",
+          primaryBorderColor: "#94a3b8",
+          lineColor: "#475569",
+          secondaryColor: "#ecfdf5",
+          tertiaryColor: "#f8fafc",
+          clusterBkg: "#ffffff",
+          clusterBorder: "#cbd5e1",
+        },
+        flowchart: { curve: "basis", nodeSpacing: 34, rankSpacing: 44 },
+        sequence: { actorMargin: 44, messageMargin: 34, boxMargin: 8 },
+      });
+    </script>
+  </body>
+</html>

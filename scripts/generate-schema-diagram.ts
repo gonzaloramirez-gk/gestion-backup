@@ -349,6 +349,10 @@ async function main(): Promise<void> {
       <h2 id="${group.key}">${escapeHtml(group.title)} <span class="pill">${list.length} tablas</span></h2>
       <p>${escapeHtml(group.description)}</p>
       <div class="diagram">
+        <div class="tools">
+          <button type="button" data-action="fit">Ajustar</button>
+          <button type="button" data-action="fullscreen">Pantalla completa</button>
+        </div>
         <pre class="mermaid">
 ${renderEr(list)}
         </pre>
@@ -379,7 +383,15 @@ ${renderEr(list)}
       h2 { font-size:19px; margin:46px 0 6px; }
       p { margin:6px 0 14px; color:#374151; }
       .sub { color:var(--muted); font-size:13.5px; }
-      .diagram { border:1px solid var(--line); border-radius:12px; background:var(--soft); padding:18px; overflow:auto; max-height:78vh; }
+      .diagram { position:relative; border:1px solid var(--line); border-radius:12px; background:var(--soft); overflow:hidden; height:72vh; min-height:420px; }
+      .diagram .tools { position:absolute; top:10px; right:10px; z-index:6; display:flex; gap:6px; }
+      .diagram .tools button { font:600 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif; color:var(--ink); background:#fff; border:1px solid var(--line); border-radius:7px; padding:7px 10px; cursor:pointer; box-shadow:0 1px 2px rgba(15,23,42,0.06); }
+      .diagram .tools button:hover { background:#f3f4f6; }
+      .diagram svg { display:block; width:100%; height:100%; cursor:grab; touch-action:none; }
+      .diagram svg:active { cursor:grabbing; }
+      .diagram:fullscreen { height:100vh; max-height:none; border:0; border-radius:0; background:#fff; }
+      .diagram:fullscreen .tools { top:14px; right:16px; }
+      .hint { color:var(--muted); font-size:13px; margin:6px 0 18px; }
       code { font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:#f3f4f6; border:1px solid var(--line); border-radius:5px; padding:1px 5px; }
       pre.mermaid { margin:0; }
       table { width:100%; border-collapse:collapse; margin:10px 0 4px; font-size:14px; }
@@ -406,7 +418,14 @@ ${renderEr(list)}
         son claves foráneas que cruzan de un dominio a otro.
       </p>
 
+      <p class="hint">
+        Arrastrá para mover, rueda o doble clic para acercar, y usá <strong>Pantalla completa</strong> para verlo entero.
+      </p>
       <div class="diagram">
+        <div class="tools">
+          <button type="button" data-action="fit">Ajustar</button>
+          <button type="button" data-action="fullscreen">Pantalla completa</button>
+        </div>
         <pre class="mermaid">
 ${overview}
         </pre>
@@ -428,10 +447,11 @@ ${sections}
       </footer>
     </main>
 
+    <script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.1/dist/svg-pan-zoom.min.js"></script>
     <script type="module">
       import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
       mermaid.initialize({
-        startOnLoad: true,
+        startOnLoad: false,
         theme: "base",
         themeVariables: {
           fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif',
@@ -447,6 +467,63 @@ ${sections}
         },
         er: { useMaxWidth: true },
         flowchart: { curve: "basis", nodeSpacing: 30, rankSpacing: 46 },
+      });
+
+      await mermaid.run({ nodes: document.querySelectorAll("pre.mermaid") });
+
+      // Zoom + pan per diagram. svg-pan-zoom is loaded as a UMD global; if the
+      // CDN is blocked the diagrams still render, just without the controls.
+      const panners = new Map();
+      for (const container of document.querySelectorAll(".diagram")) {
+        const svg = container.querySelector("svg");
+        if (!svg) continue;
+        svg.removeAttribute("style");
+        svg.style.width = "100%";
+        svg.style.height = "100%";
+        svg.style.maxWidth = "none";
+        if (!window.svgPanZoom) continue;
+        const panZoom = window.svgPanZoom(svg, {
+          zoomEnabled: true,
+          controlIconsEnabled: true,
+          mouseWheelZoomEnabled: true,
+          dblClickZoomEnabled: true,
+          fit: true,
+          center: true,
+          minZoom: 0.15,
+          maxZoom: 12,
+        });
+        panners.set(container, panZoom);
+
+        container.querySelector('[data-action="fit"]')?.addEventListener("click", () => {
+          panZoom.resize();
+          panZoom.fit();
+          panZoom.center();
+        });
+        container.querySelector('[data-action="fullscreen"]')?.addEventListener("click", () => {
+          if (document.fullscreenElement === container) {
+            document.exitFullscreen?.().catch(() => {});
+          } else {
+            container.requestFullscreen?.().catch(() => {});
+          }
+        });
+      }
+
+      // Exposed for debugging and for automated checks.
+      window.__schemaPanners = [...panners.values()];
+
+      document.addEventListener("fullscreenchange", () => {
+        const container = document.fullscreenElement;
+        const panZoom = container ? panners.get(container) : undefined;
+        if (!panZoom) return;
+        requestAnimationFrame(() => {
+          panZoom.resize();
+          panZoom.fit();
+          panZoom.center();
+        });
+      });
+
+      window.addEventListener("resize", () => {
+        for (const panZoom of panners.values()) panZoom.resize();
       });
     </script>
   </body>

@@ -433,8 +433,8 @@ flowchart LR
 
       <h2>¿Se puede eliminar el worker y usar solo Supabase?</h2>
       <p>
-        <strong>No, no entero.</strong> Una parte sí se puede mudar, y justo la que más consultaba. Pero hay un grupo de
-        tareas para las que Supabase <strong>no tiene reemplazo</strong> hoy, sin construir otro sistema aparte.
+        <strong>No, no entero.</strong> Una parte se muda sin tocar nada y otra parte se puede mover, pero hay que
+        reescribirla como una función. Solo tres tareas necesitan un rediseño que hoy no está hecho.
       </p>
 
       <h3>🟢 Se mudan a Supabase (cron + SQL)</h3>
@@ -449,46 +449,55 @@ flowchart LR
         </tbody>
       </table>
 
-      <h3>🟡 Se pueden mover, pero hay que reescribirlas como función</h3>
+      <h3>🟡 Se pueden mover, reescribiéndolas como Edge Function</h3>
+      <p>
+        Todas son "pedir un dato por internet y guardarlo". Una Edge Function hace exactamente eso: es un pedacito de
+        código que corre dentro de Supabase, con <code>fetch</code> y acceso a la base.
+      </p>
       <table>
-        <thead><tr><th>Tarea</th><th>Qué implica</th></tr></thead>
+        <thead><tr><th>Tarea</th><th>Cómo se haría</th></tr></thead>
         <tbody>
-          <tr><td><code>peopleforce</code></td><td>Una Edge Function que llama a la API una vez al día. Volumen bajo.</td></tr>
-          <tr><td><code>daily-guardia</code> / <code>captcha-pending</code> / <code>captcha-ranking</code></td><td>Solo la parte de avisar: armar el mensaje y mandarlo. La lógica ya es SQL.</td></tr>
-          <tr><td><code>meetings</code></td><td>Posible con una función por persona, pero es la más riesgosa: muchas llamadas a Google y reintentos.</td></tr>
+          <tr><td><code>peopleforce</code></td><td>Una función que hace el pedido con la API key, recorre las páginas y guarda. Es la más simple de todas.</td></tr>
+          <tr><td><code>captcha</code></td><td>Una función que toma las cookies del día (ya están en la base), hace el pedido y guarda el resultado. Si el proveedor responde 429, la función termina y el próximo cron reintenta.</td></tr>
+          <tr><td><code>captcha-pending</code> / <code>captcha-ranking</code> / <code>daily-guardia</code></td><td>Armar el mensaje y mandarlo a Slack. La lógica ya es SQL.</td></tr>
+          <tr><td><code>weekend-poll</code> / <code>weekend-queue</code></td><td>Llamar a la API de Slack y guardar el estado en una tabla. Es un flujo, pero se puede escribir como función.</td></tr>
+          <tr><td><code>manual-loads</code></td><td>Escribir en la planilla de Google. Requiere la cuenta de servicio, que ya está configurada.</td></tr>
         </tbody>
       </table>
 
-      <h3>🔴 No hay reemplazo: seguirían necesitando un proceso propio</h3>
+      <h3>🔴 Requieren un rediseño que hoy no está hecho</h3>
       <table>
-        <thead><tr><th>Tarea</th><th>Por qué Supabase no puede</th></tr></thead>
+        <thead><tr><th>Tarea</th><th>Qué hace falta además de una función</th></tr></thead>
         <tbody>
-          <tr><td><code>sync</code> (planillas)</td><td>Recorre planillas, reintenta y respeta tiempos de espera. Necesita un proceso largo con estado, no una consulta suelta.</td></tr>
-          <tr><td><code>ingest</code></td><td>Es un servidor que escucha siempre (<code>/ingest/sheets</code>) y drena una cola con hasta 3 carriles en paralelo. Un cron no puede recibir el push.</td></tr>
-          <tr><td><code>manual-loads</code></td><td>Escribe en la planilla de Google y reintenta hasta que sale. Escritura externa con reintentos.</td></tr>
-          <tr><td><code>captcha</code></td><td>Consulta la plataforma de captchas con token, espera ante el límite de uso (429) y vuelve a intentar con espera creciente.</td></tr>
-          <tr><td><code>weekend-poll</code> / <code>weekend-queue</code></td><td>Lee reacciones y publica en Slack manteniendo estado entre pasos. No es una consulta, es un flujo.</td></tr>
+          <tr><td><code>ingest</code></td><td>Recibir el push de Apps Script y drenar una cola con hasta 3 carriles en paralelo. Una función suelta puede recibir el push, pero hay que construir la cola, el reclamo y el reintento. Es un sistema, no una llamada.</td></tr>
+          <tr><td><code>sync</code> (planillas)</td><td>Recorre varias planillas con la cuenta de servicio, reintenta y respeta tiempos de espera. Se puede partir en una función por planilla, pero el fan-out y el control de errores hay que escribirlos.</td></tr>
+          <tr><td><code>meetings</code></td><td>Actualizar el calendario de cada persona con su token. Con poca gente entra en una función; si son muchas, hay que paginarlo en varias invocaciones.</td></tr>
         </tbody>
       </table>
 
-      <div class="note bad">
-        <strong>El veredicto, sin vueltas:</strong> mientras existan planillas de Google, calendarios, captchas y las
-        guardias por Slack, <strong>el worker no se puede eliminar</strong>. Lo máximo realista es reducirlo de 17 tareas
-        a unas 6 (planillas, ingesta, cargas manuales, captcha y guardias).
+      <div class="note">
+        <strong>La aclaración importante:</strong> captcha, PeopleForce y Slack <strong>sí se pueden</strong> hacer desde
+        Supabase. No es una limitación de capacidad: es una limitación de tiempo de cómputo y de que no hay reintentos
+        automáticos. Por eso se pueden mover, pero hay que escribirlos de nuevo.
       </div>
 
-      <h3>Por qué no alcanza con Supabase</h3>
+      <div class="note bad">
+        <strong>El veredicto, sin vueltas:</strong> el worker se puede reducir, pero no eliminar gratis. Mientras existan
+        planillas de Google, ingesta por push y calendarios, hace falta un proceso propio. Lo realista es dejar el worker
+        con <strong>3 cosas</strong> (planillas, ingesta y calendario) y mudar las <strong>14 restantes</strong>.
+      </div>
+
+      <h3>Los límites concretos de Supabase</h3>
       <ul>
-        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Sirven para una llamada corta; no para recorrer decenas de calendarios o drenar una cola.</li>
-        <li><strong>Cron</strong>: corre SQL o dispara una función u otro HTTP. <strong>No reintenta solo</strong> y no guarda estado entre corridas.</li>
-        <li><strong>El push de Apps Script</strong> necesita una dirección HTTP que esté escuchando siempre. Eso es un servidor, no una base.</li>
+        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Una llamada y un guardado entran cómodos; procesar miles de filas o recorrer decenas de calendarios, no.</li>
+        <li><strong>Cron</strong>: corre SQL o dispara una función u otro HTTP. <strong>No reintenta solo</strong> y no guarda estado entre corridas: el estado va en una tabla.</li>
+        <li><strong>Sin reintentos automáticos</strong>: si Slack o el proveedor fallan en ese segundo, el aviso se pierde. Para que no se pierda hay que guardarlo en una tabla y reintentar desde el cron.</li>
       </ul>
 
       <h3>Cuándo sí se podría eliminar</h3>
       <p>
-        El día que mueran la última planilla, el calendario se resuelva de otra forma y se retire el captcha, el worker
-        queda sin trabajo. Ahí sí se apaga. Mientras tanto, es más barato dejarlo reducido que reemplazar cada integración
-        con una pieza nueva.
+        El día que mueran la última planilla, la ingesta por push y el calendario, el worker queda sin trabajo. Ahí sí se
+        apaga. Mientras tanto, es más barato dejarlo reducido que reemplazar cada integración con una pieza nueva.
       </p>
       <div class="note">
         Lo que el cutover <strong>sí</strong> le saca al worker es la consulta HTTP a la plataforma: ahora es una consulta

@@ -749,6 +749,24 @@ campos que se generan **en runtime** (`calculadoEn`) se marcan como volátiles: 
 no vienen de la base. `--self-check` corre libsql dos veces para probar que el harness es determinista
 (verificado: PASS).
 
+### Resultado (datos reales, tres rangos)
+
+`PASS` en `2026-09-01..05`, `2026-10-20..24` y `2026-10-27..31`: las seis superficies coinciden.
+
+Encontró **dos divergencias reales** que ningún test veía, ambas corregidas:
+
+1. **`preloadRpcMatchesDrizzle` no completaba el nombre real** desde `initiative_deliveries`. Los
+   llamadores de baches y tiempos exclusivos pasan `rpcFullName: null`, así que sin ese paso el usuario
+   quedaba `unlinked`: su identidad canónica (`user:ext_x`) se separaba de las filas de planilla del
+   mismo (`person:<id>`), y `usuarioKey` caía al `memberId`. **538 de 728 filas** de
+   `getExclusiveDailyTimes` salían distintas. Ahora el matcher replica el paso que tenía el libsql.
+2. **El watermark `datosHasta` comparaba texto crudo** de `computed_at`: microsegundos `+00:00` en
+   libsql, milisegundos `Z` en Postgres. Eso cambiaba el `snapshotId` (hash del snapshot). Ahora
+   compara el instante ISO y el id coincide.
+
+Después de ambas correcciones el harness da **0 diferencias** en los tres rangos.
+
+
 
 
 

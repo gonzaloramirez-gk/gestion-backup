@@ -656,12 +656,15 @@ describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () =
     assert.equal(dialogA.ok, true)
     if (!dialogA.ok) return
     // El gap neto fijo 11:15–11:55 pierde los 20′ reales de s-b: quedan 20′ de
-    // bache y el switch con el nombre display del catálogo.
+    // bache y el switch con el nombre display del catálogo. (`fromMs`/`toMs`
+    // exactos viajan aparte para la cobertura del diálogo: se comparan solo los
+    // campos de display, como en la ventana de abajo.)
     assert.equal(dialogA.data.windows.length, 1)
     assert.equal(dialogA.data.windows[0]?.minutes, 20)
-    assert.deepEqual(dialogA.data.switches, [
-      { date: DATE, from: "11:15", to: "11:35", seconds: 20 * 60, coveredBy: ["TikTok Mexico"] },
-    ])
+    assert.deepEqual(
+      dialogA.data.switches.map(({ date, from, to, seconds, coveredBy }) => ({ date, from, to, seconds, coveredBy })),
+      [{ date: DATE, from: "11:15", to: "11:35", seconds: 20 * 60, coveredBy: ["TikTok Mexico"] }],
+    )
     assert.equal(dialogA.data.totalMinutes, 20)
 
     const dialogB = await getBacheWindowsCore("supabase:s-b", "", DATE, DATE, null, "juan.munoz")

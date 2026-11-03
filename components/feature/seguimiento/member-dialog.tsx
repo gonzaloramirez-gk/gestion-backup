@@ -38,7 +38,7 @@ import {
   type ExternalWorkInterval,
   type GapTransition,
 } from "@/lib/domain/seguimiento"
-import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, parseBacheDaySeconds, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type PauseCutReason } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, formatBacheMinutes, LONG_BACHE_MINUTES, parseBacheDaySeconds, pauseCutExclusionNoun, pauseCutGapLabel, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS, type MeetingWindowMs, type PauseCutReason } from "@/lib/domain/baches"
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
@@ -118,6 +118,19 @@ export function memberBacheInitialFormKey(
  */
 export function isBacheDuration(durationSeconds: number): boolean {
   return durationSeconds >= BACHE_MIN_SECONDS
+}
+
+/**
+ * Reuniones del día para `buildSingleModalGaps`, a partir del rango que devuelve
+ * `getBacheWindowsAction` (una entrada por reunión con su `date` ART). El modal
+ * es de UN día: se filtra acá. Ausente → sin reuniones (comportamiento previo).
+ */
+function meetingsOf(
+  list: ReadonlyArray<{ date: string; fromMs: number; toMs: number }> | undefined,
+  artDate: string,
+): MeetingWindowMs[] {
+  if (!list || list.length === 0) return []
+  return list.filter((item) => item.date === artDate).map((item) => ({ fromMs: item.fromMs, toMs: item.toMs }))
 }
 
 /**
@@ -201,6 +214,17 @@ export function buildSingleModalGaps(
    * nuevas, el mismo fetch que ya trae los justificados).
    */
   preloadedSwitches?: ReadonlyArray<BacheSwitchWindow>,
+  /**
+   * Reuniones de Calendar de la persona/fecha (exclusión total 2026-09-16).
+   * OBLIGATORIAS para la paridad con el header: `buildDayTimeline` ya las resta
+   * del hueco (un bache con reunión no cuenta en timeline ni en cards). Sin
+   * este parámetro el modal contaba los minutos de reunión como bache y su
+   * total divergía del header por exactamente la duración de la reunión
+   * (caso Maria Moyano 2026-11-03: 58 min en el modal vs 29 min en el card por
+   * una reunión de 30 min adentro de la ventana). `undefined`/`[]` conserva el
+   * comportamiento histórico (sin reuniones) para los callers sin esa data.
+   */
+  busy: ReadonlyArray<MeetingWindowMs> = [],
 ): { gaps: SingleModalGap[]; switches: SingleModalSwitch[]; totals: SingleModalTotals } {
   const emptyTotals = (switchCount: number): SingleModalTotals => ({
     count: 0,
@@ -243,33 +267,46 @@ export function buildSingleModalGaps(
   // canónico, que resta el solape real y devuelve los tramos cubiertos en
   // `coverageHits`. Ya NO se descarta el hueco entero por cualquier solape.
   const artMidnightMs = artDateMidnightMs(artDate)
+  // Rango de una cobertura: los ms EXACTOS cuando el server los manda (el
+  // `from/to` de display va truncado al minuto y redondeaba de más: 27 s de
+  // deriva contra el header en el caso Maria Moyano 2026-11-03); si no, se
+  // deriva de las horas HH:MM como antes.
+  const rangeOf = (
+    exact: { fromMs?: number; toMs?: number },
+    from: string,
+    to: string,
+  ): { startMs: number; endMs: number } | null => {
+    if (typeof exact.fromMs === "number" && typeof exact.toMs === "number") {
+      return exact.toMs > exact.fromMs ? { startMs: exact.fromMs, endMs: exact.toMs } : null
+    }
+    if (artMidnightMs === null) return null
+    const fromSec = parseBacheDaySeconds(from)
+    const toSec = parseBacheDaySeconds(to)
+    if (fromSec === null || toSec === null) return null
+    const fromMs = artMidnightMs + fromSec * 1000
+    const toMs = artMidnightMs + toSec * 1000
+    return toMs > fromMs ? { startMs: fromMs, endMs: toMs } : null
+  }
   const switchCoverage: ExternalWorkInterval[] =
-    preloadedSwitches === undefined || artMidnightMs === null
+    preloadedSwitches === undefined
       ? []
       : preloadedSwitches.flatMap((item) => {
-          // `parts` = tramos exactos (prorrateo): la cobertura NO debe usar la
-          // envolvente del switch, que incluye huecos intermedios.
+          const label = item.coveredBy.join(" / ")
           if (item.parts && item.parts.length > 0) {
             return item.parts.flatMap((part) => {
-              const fromSec = parseBacheDaySeconds(part.from)
-              const toSec = parseBacheDaySeconds(part.to)
-              if (fromSec === null || toSec === null) return []
-              const fromMs = artMidnightMs + fromSec * 1000
-              const toMs = artMidnightMs + toSec * 1000
-              if (!(toMs > fromMs)) return []
-              return [{ startMs: fromMs, endMs: toMs, initiativeName: item.coveredBy.join(" / ") }]
+              const range = rangeOf(part, part.from, part.to)
+              return range ? [{ ...range, initiativeName: label }] : []
             })
           }
-          const fromSec = parseBacheDaySeconds(item.from)
-          const toSec = parseBacheDaySeconds(item.to)
-          if (fromSec === null || toSec === null) return []
-          const fromMs = artMidnightMs + fromSec * 1000
-          const toMs = artMidnightMs + toSec * 1000
-          if (!(toMs > fromMs)) return []
-          return [{ startMs: fromMs, endMs: toMs, initiativeName: item.coveredBy.join(" / ") }]
+          const range = rangeOf(item, item.from, item.to)
+          return range ? [{ ...range, initiativeName: label }] : []
         })
   const net = buildNetGaps(intervals, {
     thresholdSeconds: BACHE_MIN_SECONDS,
+    // Reuniones de Calendar: MISMA exclusión que el header/timeline
+    // (`buildDayTimeline` → `buildNetGaps({ busy })`), si no el modal inventa
+    // bache con los minutos de reunión.
+    ...(busy.length > 0 ? { busy } : null),
     ...(externalWork.length > 0 || switchCoverage.length > 0
       ? { coverage: [...externalWork, ...switchCoverage] }
       : null),
@@ -578,6 +615,11 @@ export function MemberDayDialog({
   // derivación legacy por externalWork.
   const [switchWindows, setSwitchWindows] = useState<BacheSwitchWindow[] | null>(null)
   const [excessBuckets, setExcessBuckets] = useState<BacheExcessWindow[]>([])
+  // Reuniones de Calendar del día: la MISMA exclusión que aplica el header
+  // (`buildDayTimeline` recibe `busy`). Viajan en la respuesta de
+  // `getBacheWindowsAction`, que ya las lee para sus ventanas → 0 queries
+  // nuevas. Sin esto el modal contaba la reunión como bache.
+  const [dayMeetings, setDayMeetings] = useState<MeetingWindowMs[]>([])
   // Audit de cortitos SERVIDO por getBacheWindowsAction (mismas piezas con las
   // que el server armó los buckets): vía autoritativa. La timeline es
   // best-effort; si su fetch falla o no trae los tramos, este cae de respaldo.
@@ -610,6 +652,7 @@ export function MemberDayDialog({
         setJustifyWindows(result.data.windows)
         setSwitchWindows(result.data.switches)
         setExcessBuckets(result.data.excess)
+        setDayMeetings(meetingsOf(result.data.meetings, artDate))
         setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
       }
     })
@@ -677,6 +720,7 @@ export function MemberDayDialog({
           setJustifyWindows(result.data.windows)
           setSwitchWindows(result.data.switches)
           setExcessBuckets(result.data.excess)
+          setDayMeetings(meetingsOf(result.data.meetings, artDate))
           setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
         }
       },
@@ -699,6 +743,7 @@ export function MemberDayDialog({
       setJustifyWindows(null)
       setSwitchWindows(null)
       setExcessBuckets([])
+      setDayMeetings([])
       setServerAudit(null)
       setFormKey(null)
       setFormError(null)
@@ -725,6 +770,7 @@ export function MemberDayDialog({
     externalWorkList,
     justifyWindows ?? [],
     switchWindows ?? undefined,
+    dayMeetings,
   )
 
   // Cortitos por bucket para auditar DENTRO del timeline del usuario (0

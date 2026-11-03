@@ -413,3 +413,50 @@ describe("tolerancia de la iniciativa vista (paridad buckets/header)", () => {
     )
   })
 })
+
+/**
+ * Reuniones de Calendar (2026-11-03, caso Maria Moyano): el header/timeline ya
+ * las resta del hueco (`buildDayTimeline` → `buildNetGaps({ busy })`), pero el
+ * modal armaba su lista ≥10′ sin esa data y contaba los minutos de reunión como
+ * bache: card 29 min vs modal 58 min para una reunión de 30′ adentro de la
+ * ventana. `buildSingleModalGaps` recibe ahora las mismas reuniones.
+ */
+describe("reunión de Calendar dentro del hueco: header y modal cierran igual", () => {
+  /** Trabajo 14:09→14:30 + self 14:30→15:40 (70′) + reunión 14:50→15:20. */
+  function meetingDayRows(): Delivery[] {
+    taskSeq = 3000
+    return [task(14, 10, 0, 60), ...tile(14, 10, 0, 14, 30, 0), task(15, 40, 0, 4200)]
+  }
+  const meeting = [{ fromMs: artMs(14, 50), toMs: artMs(15, 20) }]
+
+  it("el modal descuenta la reunión: total neto == pendiente del header", () => {
+    const rows = meetingDayRows()
+    const timeline = buildDayTimeline(rows, { date: DAY, busy: meeting })
+    const header = timelinePauseReconcile(timeline, TOL)
+    assert.equal(header.counted.bacheCount, 1, "un bache (el self de 70′)")
+    assert.equal(header.pendingCountedSeconds, 2400, "70′ − 30′ de reunión = 40′")
+
+    const modal = buildSingleModalGaps(rows, DAY, [], [], [], meeting)
+    assert.equal(modal.totals.count, 1)
+    assert.equal(modal.totals.totalNetSeconds, 2400, "el modal usa la MISMA exclusión")
+    assert.equal(modal.totals.pendingNetSeconds, 2400)
+    assert.equal(
+      modal.totals.totalNetSeconds,
+      header.pendingCountedSeconds,
+      "invariante: total del modal == pendiente del header",
+    )
+  })
+
+  it("sin la data de reuniones el modal sobrecuenta (regresión que este fix cierra)", () => {
+    const rows = meetingDayRows()
+    const timeline = buildDayTimeline(rows, { date: DAY, busy: meeting })
+    const header = timelinePauseReconcile(timeline, TOL)
+    const legacy = buildSingleModalGaps(rows, DAY, [], [], [], [])
+    assert.equal(legacy.totals.totalNetSeconds, 4200, "sin reuniones cuenta los 70′ completos")
+    assert.notEqual(
+      legacy.totals.totalNetSeconds,
+      header.pendingCountedSeconds,
+      "por eso el modal divergía del card",
+    )
+  })
+})

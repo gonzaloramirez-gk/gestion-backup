@@ -434,7 +434,20 @@ export async function getExclusiveDailyTimes(input: {
     (a, b) => a.fecha.localeCompare(b.fecha) || a.usuarioKey.localeCompare(b.usuarioKey, "es"),
   )
 
-  const watermark = userDayRows.reduce((max, row) => (row.computed_at > max ? row.computed_at : max), "")
+  // Watermark = max `computed_at`. The comparison is done on the ISO INSTANT,
+  // not on the raw text: libsql keeps whatever the writer stored (microseconds,
+  // `+00:00`) while Postgres returns the timestamptz echo (milliseconds, `Z`),
+  // and raw-text comparison of two different shapes also picks the wrong max.
+  // Canonicalizing here keeps `datosHasta` - and the snapshot hash built from
+  // it - identical across drivers.
+  const toIsoInstant = (value: string): string => {
+    const ms = Date.parse(value)
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : value
+  }
+  const watermark = userDayRows.reduce((max, row) => {
+    const current = toIsoInstant(row.computed_at)
+    return current > max ? current : max
+  }, "")
   const datosHasta = watermark || null
   const calculadoEn = new Date().toISOString()
 

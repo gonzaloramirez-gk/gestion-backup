@@ -32,7 +32,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
@@ -289,6 +289,39 @@ export async function preloadRpcMatchesDrizzle(
   const entries = [...firstByKey.entries()];
   const result = new Map<string, RpcMatch>();
   if (entries.length === 0) return result;
+
+  // Nombres reales faltantes: caller may pass `rpcFullName: null` (baches and
+  // exclusive times do), and without the real name the canonical fallback can
+  // never match a person. libsql fills this from the deliveries index; without
+  // it, `ext_leviceco` stays "unlinked" on Postgres and its canonical identity
+  // splits from the sheet rows of the same person.
+  const missingNames = entries.filter(([, input]) => !input.rpcFullName);
+  if (missingNames.length > 0) {
+    const lookupNames = [
+      ...new Set(
+        missingNames
+          .flatMap(([key, input]) => [key, input.rpcUsername.trim()])
+          .filter((name) => name.length > 0),
+      ),
+    ];
+    const nameRows = await getDrizzleDb()
+      .select({
+        rpcUsername: initiativeDeliveries.rpcUsername,
+        rpcFullName: sql<string | null>`max(${initiativeDeliveries.rpcFullName})`,
+      })
+      .from(initiativeDeliveries)
+      .where(
+        and(
+          inArray(initiativeDeliveries.rpcUsername, lookupNames),
+          isNotNull(initiativeDeliveries.rpcFullName),
+        ),
+      )
+      .groupBy(initiativeDeliveries.rpcUsername);
+    for (const row of nameRows) {
+      const entry = firstByKey.get(normalizeRpcUsername(row.rpcUsername));
+      if (entry && !entry.rpcFullName) entry.rpcFullName = row.rpcFullName;
+    }
+  }
 
   const db = getDrizzleDb();
   // (0) Manual links win: one IN for every normalized key.

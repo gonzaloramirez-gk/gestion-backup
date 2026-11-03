@@ -67,27 +67,30 @@ y el driver es `supabase`, HTTP si no).
 | `SUPABASE_DB_URL_DIRECT` | solo donde corre `drizzle-kit migrate` / scripts de copia | conexión directa para DDL y `pg_dump` |
 | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | Dokploy (worker) | solo el camino HTTP de la RPC y las rutas REST; no es una conexión SQL |
 
-## 0.3 Por qué el worker VPS se queda
+## 0.3 Qué pasa con el worker VPS
 
-No es una decisión de comodidad: es la única pieza que puede hacer lo que Supabase **no**
-ofrece.
+**Durante el cutover se queda**: es la única pieza que puede correr las tareas que no son
+SQL y sostener el endpoint `/ingest/sheets` mientras se mueve la base.
 
-- Es un **proceso Node de larga vida** con estado en memoria (throttles, reintentos,
-  carriles in-flight, backoff de 429) y un **servidor HTTP** (`/ingest/sheets`) que Google
-  Apps Script y Vercel llaman.
-- Habla con **Google Sheets, Google Calendar, Slack, PeopleForce y la API de captcha**:
-  integraciones con credenciales propias y llamadas de segundos a minutos.
-- Supabase **Edge Functions**: 400 s de pared en planes pagos, pero **2 s de CPU por
-  request**, 256 MB y 150 s de idle. Sirven para tareas cortas, no para un pull de
-  planillas ni para loops de drenaje.
-- **Supabase Cron** (`pg_cron`) corre SQL o dispara una Edge Function: sirve para trabajo
-  dentro de la base, no para orquestar APIs externas.
+**Después del cutover se puede eliminar por completo.** Las 17 tareas tienen reemplazo:
 
-Lo que **sí** deja de hacer el worker con el cutover es el "sync de la plataforma" por
-HTTP: pasa a ser una consulta local por SQL, sin credenciales REST y sin copiar las tablas
-de la plataforma. Pero Calendar, Slack, captcha, PeopleForce, el outbox de cargas manuales
-y la última planilla siguen necesitando el VPS. Cuando muera la última planilla, el worker
-se reduce; no desaparece por el cutover.
+| Destino | Tareas |
+|---|---|
+| Cron + SQL | `supabase`, `rollover`, `supa-gaps`, `bache-acc`, `meetings-now`, `holidays` |
+| Edge Function | `peopleforce`, `captcha`, `captcha-pending`, `captcha-ranking`, `daily-guardia`, `weekend-poll`, `weekend-queue`, `manual-loads`, `meetings` (por tandas), `sync` (2 planillas) |
+| Edge Function + Apps Script | `ingest`: el script ya manda las filas a una URL configurable |
+
+Límites que hay que aceptar: **2 s de CPU** por invocación (lo pesado se parte en tandas),
+**sin reintentos automáticos** (los avisos críticos van por tabla de salida) y arranque en
+frío de 1-2 s.
+
+Plan de apagado, en orden: (1) las tareas que ya son SQL; (2) PeopleForce, captcha y los
+avisos de Slack; (3) los calendarios por tandas; (4) la ingesta apuntando Apps Script a
+Supabase; (5) apagar el VPS una semana después. Cada fase convive con el worker y se apaga
+cuando los conteos coinciden.
+
+El detalle paso a paso está en `docs/supabase-cutover.html` (sección "¿Se puede eliminar el
+worker?").
 
 ---
 

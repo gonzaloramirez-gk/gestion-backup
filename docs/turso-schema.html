@@ -1,0 +1,1329 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Schema de Turso · 96 tablas</title>
+    <style>
+      :root { color-scheme: light; --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --soft:#f9fafb; --accent:#0f766e; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:#fff; color:var(--ink); font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif; }
+      main { max-width:1180px; margin:0 auto; padding:48px 28px 96px; }
+      header { border-bottom:1px solid var(--line); padding-bottom:22px; margin-bottom:28px; }
+      h1 { font-size:28px; letter-spacing:-0.02em; margin:0 0 8px; }
+      h2 { font-size:19px; margin:46px 0 6px; }
+      p { margin:6px 0 14px; color:#374151; }
+      .sub { color:var(--muted); font-size:13.5px; }
+      .diagram { border:1px solid var(--line); border-radius:12px; background:var(--soft); padding:18px; overflow:auto; max-height:78vh; }
+      code { font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:#f3f4f6; border:1px solid var(--line); border-radius:5px; padding:1px 5px; }
+      pre.mermaid { margin:0; }
+      table { width:100%; border-collapse:collapse; margin:10px 0 4px; font-size:14px; }
+      th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+      th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:0.06em; }
+      a { color:var(--accent); text-decoration:none; }
+      a:hover { text-decoration:underline; }
+      .pill { display:inline-block; font-size:11.5px; font-weight:600; border-radius:999px; padding:2px 9px; background:#ecfdf5; color:var(--accent); border:1px solid #99f6e4; vertical-align:middle; }
+      footer { margin-top:56px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Schema de Turso <span class="pill">libSQL</span></h1>
+        <p class="sub">
+          96 tablas · 41 relaciones · 1.252.443 filas ·
+          generado el 2026-11-03
+        </p>
+      </header>
+
+      <p>
+        Diagrama generado leyendo la base, no dibujado a mano. Cada sección es un dominio; las flechas del mapa general
+        son claves foráneas que cruzan de un dominio a otro.
+      </p>
+
+      <div class="diagram">
+        <pre class="mermaid">
+flowchart LR
+  auth["Usuarios y acceso<br/>8 tablas"]
+  people["Personas y equipo<br/>19 tablas"]
+  vacations["Vacaciones<br/>6 tablas"]
+  peopleforce["PeopleForce<br/>4 tablas"]
+  meetings["Reuniones<br/>1 tablas"]
+  tasks["Tareas y planillas<br/>14 tablas"]
+  tracking["Tracking y evaluaciones<br/>3 tablas"]
+  platform["Plataforma e iniciativas<br/>12 tablas"]
+  captcha["Captcha<br/>6 tablas"]
+  wordle["Wordle<br/>7 tablas"]
+  slack["Slack y guardias<br/>12 tablas"]
+  manual["Cargas manuales<br/>2 tablas"]
+  other["Otros<br/>2 tablas"]
+  other -->|"1 FK"| people
+  auth -->|"1 FK"| people
+  slack -->|"1 FK"| auth
+  peopleforce -->|"1 FK"| people
+  meetings -->|"1 FK"| people
+  tasks -->|"2 FK"| auth
+  tasks -->|"1 FK"| people
+  people -->|"1 FK"| auth
+  tracking -->|"1 FK"| people
+  vacations -->|"2 FK"| people
+  vacations -->|"3 FK"| auth
+  slack -->|"3 FK"| people
+        </pre>
+      </div>
+
+      <h2>Resumen por dominio</h2>
+      <table>
+        <thead><tr><th>Dominio</th><th>Tablas</th><th>Filas</th></tr></thead>
+        <tbody>
+          <tr><td><a href="#auth">Usuarios y acceso</a></td><td>8</td><td>7.381</td></tr>
+          <tr><td><a href="#people">Personas y equipo</a></td><td>19</td><td>7.971</td></tr>
+          <tr><td><a href="#vacations">Vacaciones</a></td><td>6</td><td>381</td></tr>
+          <tr><td><a href="#peopleforce">PeopleForce</a></td><td>4</td><td>31</td></tr>
+          <tr><td><a href="#meetings">Reuniones</a></td><td>1</td><td>1.167</td></tr>
+          <tr><td><a href="#tasks">Tareas y planillas</a></td><td>14</td><td>414.970</td></tr>
+          <tr><td><a href="#tracking">Tracking y evaluaciones</a></td><td>3</td><td>258</td></tr>
+          <tr><td><a href="#platform">Plataforma e iniciativas</a></td><td>12</td><td>740.111</td></tr>
+          <tr><td><a href="#captcha">Captcha</a></td><td>6</td><td>65.100</td></tr>
+          <tr><td><a href="#wordle">Wordle</a></td><td>7</td><td>561</td></tr>
+          <tr><td><a href="#slack">Slack y guardias</a></td><td>12</td><td>14.464</td></tr>
+          <tr><td><a href="#manual">Cargas manuales</a></td><td>2</td><td>38</td></tr>
+          <tr><td><a href="#other">Otros</a></td><td>2</td><td>10</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="auth">Usuarios y acceso <span class="pill">8 tablas</span></h2>
+      <p>Login, sesiones, tokens y preferencias por usuario.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  api_feedback_requests {
+    text id PK
+    text user_id
+    text idempotency_key
+    text record_id
+    text created_at
+  }
+  api_tokens {
+    text id PK
+    text user_id
+    text token_hash
+    text label
+    text created_at
+    text revoked_at
+  }
+  login_logs {
+    text id PK
+    text person_id FK
+    text email
+    text logged_in_at
+    text ip
+    text location
+    text user_agent
+    int matched
+    text ip_country
+    text ip_asn
+    text ip_org
+    int ip_is_vpn
+    int ip_is_proxy
+    text ip_verdict
+    real ip_score
+    real ip_confidence
+    text ip_signals
+    text ip_request_id
+    text ip_risk
+  }
+  notification_prefs {
+    text user_id PK, FK
+    text prefs_json
+    text updated_at
+  }
+  schema_migrations {
+    text version PK
+    text applied_at
+  }
+  seed_runs {
+    text name PK
+    text applied_at
+  }
+  seguimiento_prefs {
+    text user_id PK, FK
+    text schemas_json
+    text updated_at
+  }
+  users {
+    text id PK
+    text username
+    text password_hash
+    text created_at
+    text role
+    text celula
+    text slack_email
+  }
+  users |o--o{ notification_prefs : "user_id"
+  users |o--o{ seguimiento_prefs : "user_id"
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>login_logs</code> (person_id → people.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>api_feedback_requests</code></td><td>5</td><td>0</td><td>0</td></tr>
+              <tr><td><code>api_tokens</code></td><td>6</td><td>0</td><td>2</td></tr>
+              <tr><td><code>login_logs</code></td><td>19</td><td>1</td><td>7.237</td></tr>
+              <tr><td><code>notification_prefs</code></td><td>3</td><td>1</td><td>2</td></tr>
+              <tr><td><code>schema_migrations</code></td><td>2</td><td>0</td><td>124</td></tr>
+              <tr><td><code>seed_runs</code></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>seguimiento_prefs</code></td><td>3</td><td>1</td><td>6</td></tr>
+              <tr><td><code>users</code></td><td>7</td><td>0</td><td>9</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="people">Personas y equipo <span class="pill">19 tablas</span></h2>
+      <p>El padrón, asistencia, licencias propias, apercibimientos y feriados.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  attendance {
+    text id PK
+    text member_id FK
+    text date
+    text created_at
+    text marked_at
+    text user_id
+  }
+  attendance_justifications {
+    text id PK
+    text user_id
+    text member_id
+    text date
+    text kind
+    text justification_type
+    text motive
+    text author_user_id
+    text status
+    text created_at
+    text voided_at
+  }
+  check_ins {
+    text id PK
+    text member_id FK
+    text checkin_date
+    text semaphore
+    text note
+    text created_at
+    text user_id
+  }
+  employee_late_warning_logs {
+    text id PK
+    text person_id FK
+    text week_start
+    text local_date
+    text first_at
+    text person_name
+    text email
+    text celula
+    int weekly_count
+    text message
+    text status
+    text error
+    text channel
+    text slack_ts
+    text attempted_at
+    text completed_at
+  }
+  employee_login_days {
+    text person_id PK, FK
+    text local_date PK
+    text week_start
+    text first_at
+    text login_log_id
+    text state
+    text reason
+  }
+  employee_warning_meta {
+    text key PK
+    text value
+  }
+  holiday_removals {
+    text date PK
+    text removed_at
+  }
+  holidays {
+    text date PK
+    text name
+    text type
+    text source
+  }
+  holidays_cache_meta {
+    text key PK
+    text value
+  }
+  members {
+    text id PK
+    text name
+    text role
+    text display_color
+    text status
+    text joined_at
+    text notes
+    int checkin_freq_days
+    text last_checkin_at
+    text next_checkin_at
+    text user_id
+    text person_id FK
+  }
+  people {
+    text id PK
+    text canonical_name
+    text display_name
+    text created_at
+    text google_sub
+    text google_email
+    int email_verified
+    text given_name
+    text family_name
+    text picture
+    text hd
+    text locale
+    text google_refresh_token
+    text google_calendar_linked_at
+  }
+  reprimands {
+    text id PK
+    text person_id FK
+    text date
+    text note
+    text created_by
+    text created_at
+    text updated_at
+    text deleted_at
+    text deleted_by
+  }
+  rpc_person_links {
+    text rpc_username PK
+    text person_id FK
+    text created_by
+    text created_at
+  }
+  slack_assign_greeted {
+    text person_id PK, FK
+    text date PK
+    int followups
+    text updated_at
+  }
+  slack_person_links {
+    text slack_user_id PK
+    text person_id FK
+    text created_by
+    text created_at
+  }
+  snippets {
+    text id PK
+    text title
+    text description
+    text content
+    int usage_count
+    text last_used_at
+    text created_at
+    int created_sequence
+    int last_used_sequence
+    text user_id
+  }
+  task_group_members {
+    text id PK
+    text group_id FK
+    text person_id FK
+    text created_at
+  }
+  task_groups {
+    text id PK
+    text name
+    text owner_user_id FK
+    text created_at
+  }
+  time_off {
+    text id PK
+    text member_id FK
+    text start_date
+    text end_date
+    text type
+    text status
+    text note
+    text created_at
+    text user_id
+  }
+  members ||--o{ attendance : "member_id"
+  members ||--o{ check_ins : "member_id"
+  people ||--o{ employee_late_warning_logs : "person_id"
+  people ||--o{ employee_login_days : "person_id"
+  people |o--o{ members : "person_id"
+  people ||--o{ reprimands : "person_id"
+  people ||--o{ rpc_person_links : "person_id"
+  people ||--o{ slack_assign_greeted : "person_id"
+  people ||--o{ slack_person_links : "person_id"
+  people ||--o{ task_group_members : "person_id"
+  task_groups ||--o{ task_group_members : "group_id"
+  members ||--o{ time_off : "member_id"
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>task_groups</code> (owner_user_id → users.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>attendance</code></td><td>6</td><td>1</td><td>4.926</td></tr>
+              <tr><td><code>attendance_justifications</code></td><td>11</td><td>0</td><td>23</td></tr>
+              <tr><td><code>check_ins</code></td><td>7</td><td>1</td><td>0</td></tr>
+              <tr><td><code>employee_late_warning_logs</code></td><td>16</td><td>1</td><td>0</td></tr>
+              <tr><td><code>employee_login_days</code></td><td>7</td><td>1</td><td>1.601</td></tr>
+              <tr><td><code>employee_warning_meta</code></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>holiday_removals</code></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>holidays</code></td><td>4</td><td>0</td><td>37</td></tr>
+              <tr><td><code>holidays_cache_meta</code></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>members</code></td><td>12</td><td>1</td><td>95</td></tr>
+              <tr><td><code>people</code></td><td>14</td><td>0</td><td>121</td></tr>
+              <tr><td><code>reprimands</code></td><td>9</td><td>1</td><td>5</td></tr>
+              <tr><td><code>rpc_person_links</code></td><td>4</td><td>1</td><td>16</td></tr>
+              <tr><td><code>slack_assign_greeted</code></td><td>4</td><td>1</td><td>1.021</td></tr>
+              <tr><td><code>slack_person_links</code></td><td>4</td><td>1</td><td>2</td></tr>
+              <tr><td><code>snippets</code></td><td>10</td><td>0</td><td>0</td></tr>
+              <tr><td><code>task_group_members</code></td><td>4</td><td>2</td><td>92</td></tr>
+              <tr><td><code>task_groups</code></td><td>4</td><td>1</td><td>8</td></tr>
+              <tr><td><code>time_off</code></td><td>9</td><td>1</td><td>21</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="vacations">Vacaciones <span class="pill">6 tablas</span></h2>
+      <p>Solicitudes por miembro y por supervisor, con sus bloques de 7 días.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  vacation_blocks {
+    text request_id PK, FK
+    text start_date PK
+    text end_date
+    text excl_end
+  }
+  vacation_requests {
+    text id PK
+    text user_id FK
+    text member_id FK
+    text celula
+    text start_date
+    text end_date
+    int blocks
+    text status_supervisor
+    text status_pm
+    text rejection_reason
+    text cancelled_at
+    text created_at
+    text updated_at
+  }
+  vacation_supervisor_blocks {
+    text request_id PK, FK
+    text start_date PK
+    text end_date
+    text excl_end
+  }
+  vacation_supervisor_config {
+    text user_id PK, FK
+    int max_blocks
+    text updated_by
+    text updated_at
+  }
+  vacation_supervisor_requests {
+    text id PK
+    text user_id FK
+    text celula
+    text status
+    text cancelled_at
+    text created_at
+    text updated_at
+  }
+  vacation_user_config {
+    text member_id PK, FK
+    int seniority_years
+    int max_blocks
+    text updated_by
+    text updated_at
+  }
+  vacation_requests ||--o{ vacation_blocks : "request_id"
+  vacation_supervisor_requests ||--o{ vacation_supervisor_blocks : "request_id"
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>vacation_requests</code> (member_id → members.id, user_id → users.id) · <code>vacation_supervisor_config</code> (user_id → users.id) · <code>vacation_supervisor_requests</code> (user_id → users.id) · <code>vacation_user_config</code> (member_id → members.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>vacation_blocks</code></td><td>4</td><td>1</td><td>190</td></tr>
+              <tr><td><code>vacation_requests</code></td><td>13</td><td>2</td><td>145</td></tr>
+              <tr><td><code>vacation_supervisor_blocks</code></td><td>4</td><td>1</td><td>17</td></tr>
+              <tr><td><code>vacation_supervisor_config</code></td><td>4</td><td>1</td><td>2</td></tr>
+              <tr><td><code>vacation_supervisor_requests</code></td><td>7</td><td>1</td><td>11</td></tr>
+              <tr><td><code>vacation_user_config</code></td><td>5</td><td>1</td><td>16</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="peopleforce">PeopleForce <span class="pill">4 tablas</span></h2>
+      <p>Espejo de licencias externas y su sincronización.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  peopleforce_leave_cancellations {
+    text pf_id PK
+    text cancelled_by
+    text cancelled_at
+    text reason
+  }
+  peopleforce_leaves {
+    text id PK
+    text person_id FK
+    text member_id
+    text leave_type
+    text starts_on
+    text ends_on
+    text half_day
+    int official
+    text employee_email
+    text created_at
+    text updated_at
+    text employee_name
+    text comment
+    text approvals_json
+    text attachments_json
+  }
+  peopleforce_sync_meta {
+    text key PK
+    text value
+  }
+  peopleforce_unmatched {
+    text id PK
+    text employee_name
+    text email
+    text leave_type
+    text starts_on
+    text ends_on
+    text created_at
+  }
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>peopleforce_leaves</code> (person_id → people.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>peopleforce_leave_cancellations</code></td><td>4</td><td>0</td><td>1</td></tr>
+              <tr><td><code>peopleforce_leaves</code></td><td>15</td><td>1</td><td>21</td></tr>
+              <tr><td><code>peopleforce_sync_meta</code></td><td>2</td><td>0</td><td>1</td></tr>
+              <tr><td><code>peopleforce_unmatched</code></td><td>7</td><td>0</td><td>8</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="meetings">Reuniones <span class="pill">1 tablas</span></h2>
+      <p>Eventos de Google Calendar por persona y por día.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  person_meetings {
+    text id PK
+    text person_id FK
+    text google_event_id
+    text title
+    text start
+    text end
+    text date_art
+    text status
+    text created_at
+    text updated_at
+  }
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>person_meetings</code> (person_id → people.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>person_meetings</code></td><td>10</td><td>1</td><td>1.167</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="tasks">Tareas y planillas <span class="pill">14 tablas</span></h2>
+      <p>El núcleo del tracker: tareas, filas de planilla, agregados e ingesta.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  ingest_jobs {
+    text id PK
+    text planilla
+    text payload
+    text status
+    int attempts
+    text created_at
+    text started_at
+    text finished_at
+    text result
+  }
+  task_assignments {
+    text id PK
+    text task_id FK
+    text person_id FK
+    text assign_date
+    text assigned_by FK
+    text link_snapshot
+    text created_at
+    int position
+  }
+  task_bank {
+    text id PK
+    text title
+    text link
+    text description
+    text scope
+    text created_by FK
+    text created_at
+    text updated_at
+    int position
+  }
+  task_daily_stats {
+    text task_id PK
+    text member_id PK
+    text date PK
+    text result PK
+    int count
+    int avg_elapsed_seconds
+    int min_elapsed_seconds
+    int max_elapsed_seconds
+    int rows_with_elapsed
+    int total_gap_seconds
+    int max_gap_seconds
+    int gap_count
+    text coverage_start
+    text coverage_end
+    text gap_windows_json
+  }
+  task_day_first_rows {
+    text task_id PK
+    text member_id PK
+    text date PK
+    text timestamp_start
+    text timestamp_end
+    int elapsed_seconds
+    text result
+    text updated_at
+  }
+  task_goals {
+    text id PK
+    text user_id
+    text task_id
+    text name
+    int target
+    text type
+    text status
+    text created_at
+    text member_ids
+    text start_date
+    text end_date
+  }
+  task_hourly_starts {
+    text task_id PK
+    text member_id PK
+    text date PK
+    int hour PK
+    int starts
+  }
+  task_open_events {
+    text id PK
+    text assignment_id FK
+    text opened_at
+    text ip
+    text user_agent
+  }
+  task_progress {
+    text id PK
+    text task_id FK
+    int value
+    text progress_date
+    text note
+    text created_at
+    int created_sequence
+    text user_id
+  }
+  task_recompute_queue {
+    text task_id PK
+    text date PK
+    text requested_at
+  }
+  task_sheet_derived {
+    text task_id PK
+    text payload
+    int gap_threshold_seconds
+    text computed_at
+  }
+  task_sheet_members {
+    text task_id PK
+    text member_id PK
+    text sheet_user
+  }
+  task_sheet_rows {
+    int id PK
+    text task_id
+    text member_id
+    text date
+    text result
+    text timestamp_start
+    text timestamp_end
+    int elapsed_seconds
+    int sort_order
+    text detail_json
+    text offering_att_valor_decision
+    text rival_att_valor_decision
+    text product_id
+  }
+  tasks {
+    text id PK
+    text title
+    text description
+    text priority
+    text status
+    text due_date
+    text created_at
+    text created_by
+    text completed_at
+    text sheet_url
+    text last_synced_at
+    text last_sync_error
+    int gap_threshold_seconds
+    text archived_at
+    text sheet_column_map
+    text sheet_csv_hash
+    int max_gap_tolerance_seconds
+    int sheet_content_version
+  }
+  task_bank ||--o{ task_assignments : "task_id"
+  task_assignments ||--o{ task_open_events : "assignment_id"
+  tasks ||--o{ task_progress : "task_id"
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>task_assignments</code> (assigned_by → users.id, person_id → people.id) · <code>task_bank</code> (created_by → users.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>ingest_jobs</code></td><td>9</td><td>0</td><td>17.249</td></tr>
+              <tr><td><code>task_assignments</code></td><td>8</td><td>3</td><td>19.096</td></tr>
+              <tr><td><code>task_bank</code></td><td>9</td><td>1</td><td>67</td></tr>
+              <tr><td><code>task_daily_stats</code></td><td>15</td><td>0</td><td>8.282</td></tr>
+              <tr><td><code>task_day_first_rows</code></td><td>8</td><td>0</td><td>102</td></tr>
+              <tr><td><code>task_goals</code></td><td>11</td><td>0</td><td>3</td></tr>
+              <tr><td><code>task_hourly_starts</code></td><td>5</td><td>0</td><td>12.387</td></tr>
+              <tr><td><code>task_open_events</code></td><td>5</td><td>1</td><td>22.372</td></tr>
+              <tr><td><code>task_progress</code></td><td>8</td><td>1</td><td>0</td></tr>
+              <tr><td><code>task_recompute_queue</code></td><td>3</td><td>0</td><td>0</td></tr>
+              <tr><td><code>task_sheet_derived</code></td><td>4</td><td>0</td><td>3</td></tr>
+              <tr><td><code>task_sheet_members</code></td><td>3</td><td>0</td><td>247</td></tr>
+              <tr><td><code>task_sheet_rows</code></td><td>13</td><td>0</td><td>335.155</td></tr>
+              <tr><td><code>tasks</code></td><td>18</td><td>0</td><td>7</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="tracking">Tracking y evaluaciones <span class="pill">3 tablas</span></h2>
+      <p>Registros de seguimiento y evaluaciones de desempeño.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  tracking_evaluations {
+    text id PK
+    text record_id FK
+    text area_id
+    int score
+    int max_score
+    int weight
+    text created_at
+    text user_id
+  }
+  tracking_records {
+    text id PK
+    text member_id FK
+    int rating
+    text content_html
+    text record_date
+    text created_at
+    int created_sequence
+    text updated_at
+    text user_id
+  }
+  tracking_tasks {
+    text id PK
+    text record_id FK
+    text title
+    text description
+    int progress
+    text created_at
+    text user_id
+  }
+  tracking_records ||--o{ tracking_evaluations : "record_id"
+  tracking_records ||--o{ tracking_tasks : "record_id"
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>tracking_records</code> (member_id → members.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>tracking_evaluations</code></td><td>8</td><td>1</td><td>201</td></tr>
+              <tr><td><code>tracking_records</code></td><td>9</td><td>1</td><td>52</td></tr>
+              <tr><td><code>tracking_tasks</code></td><td>7</td><td>1</td><td>5</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="platform">Plataforma e iniciativas <span class="pill">12 tablas</span></h2>
+      <p>Entregas de la plataforma, baches y su proyección diaria.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  gap_excess_buckets {
+    text id PK
+    text scope_key
+    text task_id
+    text bucket_date
+    text period
+    int excess_seconds
+    int cap_seconds
+    text computed_at
+  }
+  gap_justifications {
+    text id PK
+    text task_id
+    text member_id
+    text gap_date
+    text window_from
+    text window_to
+    int minutes
+    text motive
+    text link
+    text author_user_id
+    text status
+    text created_at
+    text voided_at
+    text person_id
+    text anchor_kind
+    text excess_date
+    text excess_period
+  }
+  initiative_daily_gap_stats {
+    text art_date PK
+    text schema_id PK
+    text rpc_username PK
+    int bache_seconds
+    int bache_count
+    text computed_at
+  }
+  initiative_deliveries {
+    int event_id PK
+    text schema_id PK, FK
+    text task_id
+    text rpc_user_id
+    text rpc_username
+    text rpc_full_name
+    text task_type
+    text submitted_at
+    text art_date
+    real duration_seconds
+    int attempt_number
+    text team_owner
+    text bu
+    text track
+    text activity
+  }
+  initiative_delivery_daily {
+    text art_date PK
+    text schema_id PK
+    text rpc_username PK
+    int done_count
+    int retry_count
+    real sum_duration
+    text rpc_full_name
+    text last_submitted_at
+    text first_start_at
+    int sum_valid_duration
+  }
+  initiative_delivery_daily_meta {
+    text key PK
+    text value
+  }
+  initiative_delivery_hourly {
+    text art_date PK
+    text schema_id PK
+    text rpc_username PK
+    int hour PK
+    int seconds
+  }
+  initiative_delivery_projection {
+    text art_date PK
+    text schema_id PK
+    text rpc_username PK
+    int chunk_index PK
+    int event_count
+    text events_json
+  }
+  initiative_delivery_projection_dirty {
+    text schema_id PK
+    text art_date PK
+    int generation
+    int dirty
+  }
+  initiative_user_metrics {
+    text initiative_id PK
+    text user_key PK
+    text source
+    int tasks_done
+    int sum_task_seconds
+    real avg_task_seconds
+    int bache_seconds
+    int bache_days
+    real avg_bache_seconds
+    text computed_at
+  }
+  initiative_user_time_days {
+    text art_date PK
+    text source PK
+    text scope_id PK
+    text user_key PK
+    int union_seconds
+    text intervals_json
+    text computed_at
+    int net_seconds
+    text net_intervals_json
+    int effective_union_seconds
+    text effective_intervals_json
+    int net_effective_seconds
+    text net_effective_intervals_json
+  }
+  initiatives {
+    text schema_id PK
+    text name
+    text team_owner
+    text bu
+    text track
+    text created_at
+    text updated_at
+    int max_gap_tolerance_seconds
+    text archived_at
+  }
+  initiatives ||--o{ initiative_deliveries : "schema_id"
+        </pre>
+      </div>
+      <p class="sub">Sin referencias fuera del grupo.</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>gap_excess_buckets</code></td><td>8</td><td>0</td><td>1.744</td></tr>
+              <tr><td><code>gap_justifications</code></td><td>17</td><td>0</td><td>1.238</td></tr>
+              <tr><td><code>initiative_daily_gap_stats</code></td><td>6</td><td>0</td><td>4.341</td></tr>
+              <tr><td><code>initiative_deliveries</code></td><td>15</td><td>1</td><td>714.432</td></tr>
+              <tr><td><code>initiative_delivery_daily</code></td><td>10</td><td>0</td><td>4.341</td></tr>
+              <tr><td><code>initiative_delivery_daily_meta</code></td><td>2</td><td>0</td><td>3</td></tr>
+              <tr><td><code>initiative_delivery_hourly</code></td><td>5</td><td>0</td><td>0</td></tr>
+              <tr><td><code>initiative_delivery_projection</code></td><td>6</td><td>0</td><td>5.449</td></tr>
+              <tr><td><code>initiative_delivery_projection_dirty</code></td><td>4</td><td>0</td><td>275</td></tr>
+              <tr><td><code>initiative_user_metrics</code></td><td>10</td><td>0</td><td>1.095</td></tr>
+              <tr><td><code>initiative_user_time_days</code></td><td>13</td><td>0</td><td>7.158</td></tr>
+              <tr><td><code>initiatives</code></td><td>9</td><td>0</td><td>35</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="captcha">Captcha <span class="pill">6 tablas</span></h2>
+      <p>Tareas capturadas, estado del sync y el bot de Slack.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  captcha_bot_config {
+    text id PK
+    text channel_id
+    int enabled
+    int pending_threshold
+    int pending_above
+    text weekday_temporal
+    text weekday_cierre
+    text saturday_cut
+    text updated_by
+    text updated_at
+  }
+  captcha_bot_messages {
+    text id PK
+    text kind
+    text slot
+    text template_id
+    text text
+    text channel_id
+    text status
+    text error
+    text created_at
+  }
+  captcha_bot_templates {
+    text id PK
+    text kind
+    text body
+    text created_by
+    text created_at
+    text updated_at
+  }
+  captcha_email_links {
+    text email PK
+    text person_id
+    text created_by
+    text created_at
+  }
+  captcha_sync_state {
+    text art_date PK
+    text session_cookie_0
+    text session_cookie_1
+    text updated_by
+    text updated_at
+    text last_tick_at
+    text last_status
+    int last_fetched
+    int last_inserted
+  }
+  captcha_tasks {
+    text id PK
+    text phone_id
+    text host
+    text provider
+    text completion_reason
+    text completed_by
+    real created_at
+    real claimed_at
+    real completed_at
+    text art_date
+    text fetched_at
+    text raw_json
+  }
+        </pre>
+      </div>
+      <p class="sub">Sin referencias fuera del grupo.</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>captcha_bot_config</code></td><td>10</td><td>0</td><td>1</td></tr>
+              <tr><td><code>captcha_bot_messages</code></td><td>9</td><td>0</td><td>119</td></tr>
+              <tr><td><code>captcha_bot_templates</code></td><td>6</td><td>0</td><td>9</td></tr>
+              <tr><td><code>captcha_email_links</code></td><td>4</td><td>0</td><td>0</td></tr>
+              <tr><td><code>captcha_sync_state</code></td><td>9</td><td>0</td><td>27</td></tr>
+              <tr><td><code>captcha_tasks</code></td><td>12</td><td>0</td><td>64.944</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="wordle">Wordle <span class="pill">7 tablas</span></h2>
+      <p>Jugadores, partidas, intentos, palabras y liga.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  attempts {
+    text email PK
+    text play_date PK
+    text guesses_json
+    int attempts_used
+    int won
+    int score
+    int hint_used
+    text created_at
+  }
+  daily_words {
+    text play_date PK
+    text word
+    text hint
+  }
+  events {
+    int id PK
+    text email
+    text play_date
+    text type
+    text detail_json
+    text created_at
+  }
+  hints {
+    text email PK
+    text play_date PK
+    text created_at
+  }
+  league_meta {
+    text key PK
+    text value
+  }
+  players {
+    text email PK
+    text created_at
+  }
+  plays {
+    text email PK
+    text play_date PK
+    text guesses_json
+    text updated_at
+  }
+        </pre>
+      </div>
+      <p class="sub">Sin referencias fuera del grupo.</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>attempts</code></td><td>8</td><td>0</td><td>385</td></tr>
+              <tr><td><code>daily_words</code></td><td>3</td><td>0</td><td>17</td></tr>
+              <tr><td><code>events</code></td><td>6</td><td>0</td><td>0</td></tr>
+              <tr><td><code>hints</code></td><td>3</td><td>0</td><td>93</td></tr>
+              <tr><td><code>league_meta</code></td><td>2</td><td>0</td><td>0</td></tr>
+              <tr><td><code>players</code></td><td>2</td><td>0</td><td>0</td></tr>
+              <tr><td><code>plays</code></td><td>4</td><td>0</td><td>66</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="slack">Slack y guardias <span class="pill">12 tablas</span></h2>
+      <p>Notificaciones, partes diarios y el circuito de guardias de fin de semana.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  daily_guardia_fun_facts {
+    text id PK
+    text fact_text
+    text fact_hash
+    text lang
+    text source
+    text first_seen_at
+    text last_used_at
+    int use_count
+  }
+  daily_guardia_posts {
+    text calendar_date PK
+    int business_day_index
+    text supers_group_key
+    text supers_label
+    text ignaweb_group_key
+    text ignaweb_label
+    text fun_fact_id
+    text slack_channel_id
+    text slack_ts
+    text status
+    text error
+    text rendered_text
+    text requested_by
+    text created_at
+    text posted_at
+    int fun_fact_attempted
+  }
+  notifications {
+    text id PK
+    text recipient_user_id FK
+    text recipient_role
+    text type
+    text severity
+    text metadata
+    text unique_key
+    text read_at
+    text created_at
+  }
+  weekend_assignments {
+    text id PK
+    text date
+    text person_id FK
+    text created_by
+    text created_at
+    int is_on_duty
+  }
+  weekend_board_state {
+    text id PK
+    text payload
+    int revision
+    text updated_at
+    text weekend_key
+    text cleaned_weekend_key
+  }
+  weekend_channels {
+    text celula PK
+    text channel_id
+    text updated_at
+  }
+  weekend_drafts {
+    text weekend_key PK
+    text saturday_date
+    text sunday_date
+    text payload
+    text updated_by
+    text updated_by_name
+    text updated_at
+    int version
+  }
+  weekend_manual_candidates {
+    text id PK
+    text celula
+    text person_id FK
+    text day_choice
+    text created_by
+    text created_at
+  }
+  weekend_poll_reactions {
+    text id PK
+    text poll_id FK
+    text slack_user_id
+    text person_id FK
+    text day_choice
+    int conflict
+    text created_at
+    text available_days
+  }
+  weekend_polls {
+    text id PK
+    text channel_id
+    text message_ts
+    text saturday_date
+    text sunday_date
+    text raw_text
+    text scanned_at
+    text extra_date
+  }
+  weekend_quotas {
+    text date PK
+    int slots
+  }
+  weekend_sync_requests {
+    text id PK
+    text kind
+    text status
+    text payload
+    text requested_by
+    text created_at
+    text started_at
+    text finished_at
+    text result
+  }
+  weekend_polls ||--o{ weekend_poll_reactions : "poll_id"
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>notifications</code> (recipient_user_id → users.id) · <code>weekend_assignments</code> (person_id → people.id) · <code>weekend_manual_candidates</code> (person_id → people.id) · <code>weekend_poll_reactions</code> (person_id → people.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>daily_guardia_fun_facts</code></td><td>8</td><td>0</td><td>33</td></tr>
+              <tr><td><code>daily_guardia_posts</code></td><td>16</td><td>0</td><td>38</td></tr>
+              <tr><td><code>notifications</code></td><td>9</td><td>1</td><td>13.691</td></tr>
+              <tr><td><code>weekend_assignments</code></td><td>6</td><td>1</td><td>370</td></tr>
+              <tr><td><code>weekend_board_state</code></td><td>6</td><td>0</td><td>1</td></tr>
+              <tr><td><code>weekend_channels</code></td><td>3</td><td>0</td><td>7</td></tr>
+              <tr><td><code>weekend_drafts</code></td><td>8</td><td>0</td><td>9</td></tr>
+              <tr><td><code>weekend_manual_candidates</code></td><td>6</td><td>1</td><td>0</td></tr>
+              <tr><td><code>weekend_poll_reactions</code></td><td>8</td><td>2</td><td>296</td></tr>
+              <tr><td><code>weekend_polls</code></td><td>8</td><td>0</td><td>7</td></tr>
+              <tr><td><code>weekend_quotas</code></td><td>2</td><td>0</td><td>0</td></tr>
+              <tr><td><code>weekend_sync_requests</code></td><td>9</td><td>0</td><td>12</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="manual">Cargas manuales <span class="pill">2 tablas</span></h2>
+      <p>Perfiles y outbox de cargas de tareas hechas a mano.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  manual_load_profiles {
+    text id PK
+    text person_id
+    text team_owner
+    text bu
+    text track
+    text activity
+    int enabled
+    text created_at
+  }
+  manual_task_loads {
+    text id PK
+    text person_id
+    text client_event_id
+    text work_date
+    text team_owner
+    text bu
+    text track
+    text activity
+    int quantity
+    int found
+    int not_found
+    int hard_match
+    int soft_match
+    int no_match
+    text created_at
+    text updated_at
+    text sync_status
+    text sync_started_at
+    int sync_attempts
+    int sheet_row
+    text last_error
+    text synced_at
+  }
+        </pre>
+      </div>
+      <p class="sub">Sin referencias fuera del grupo.</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>manual_load_profiles</code></td><td>8</td><td>0</td><td>6</td></tr>
+              <tr><td><code>manual_task_loads</code></td><td>22</td><td>0</td><td>32</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="other">Otros <span class="pill">2 tablas</span></h2>
+      <p>Tablas sueltas sin un dominio claro.</p>
+      <div class="diagram">
+        <pre class="mermaid">
+erDiagram
+  boards {
+    text id PK
+    text user_id
+    text name
+    text scene_json
+    text created_at
+    text updated_at
+  }
+  feedback {
+    text id PK
+    text member_id FK
+    int rating
+    text content
+    text category
+    text created_at
+    int created_sequence
+    text user_id
+  }
+        </pre>
+      </div>
+      <p class="sub">Referencias fuera del grupo: <code>feedback</code> (member_id → members.id)</p>
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              <tr><td><code>boards</code></td><td>6</td><td>0</td><td>10</td></tr>
+              <tr><td><code>feedback</code></td><td>8</td><td>1</td><td>0</td></tr>
+        </tbody>
+      </table>
+
+      <footer>
+        Generado por <code>scripts/generate-schema-diagram.ts</code> desde <code>file:C:\Users\Gonza\Desktop\Tracker-Interno\data\tracker-gk.db</code>.
+        Para actualizarlo: <code>npx tsx scripts/generate-schema-diagram.ts</code>.
+        Los diagramas usan Mermaid desde CDN: necesitan internet la primera vez que se abre el archivo.
+      </footer>
+    </main>
+
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "base",
+        themeVariables: {
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif',
+          fontSize: "12px",
+          primaryColor: "#ffffff",
+          primaryTextColor: "#111827",
+          primaryBorderColor: "#94a3b8",
+          lineColor: "#475569",
+          secondaryColor: "#ecfdf5",
+          tertiaryColor: "#f8fafc",
+          clusterBkg: "#ffffff",
+          clusterBorder: "#cbd5e1",
+        },
+        er: { useMaxWidth: true },
+        flowchart: { curve: "basis", nodeSpacing: 30, rankSpacing: 46 },
+      });
+    </script>
+  </body>
+</html>

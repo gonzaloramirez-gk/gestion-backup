@@ -1,0 +1,466 @@
+/**
+ * Generates a graphical schema (ER diagrams + domain map) from a libsql/SQLite
+ * database — the live Turso one or a local snapshot.
+ *
+ * WHY IT EXISTS
+ * The tracker has ~96 tables. Reading `sqlite_master` is accurate but you cannot
+ * see the shape; a hand-drawn diagram goes stale on the first migration. This
+ * reads the database itself, groups tables by domain, and emits a static HTML
+ * with Mermaid diagrams. Re-run it whenever the schema changes.
+ *
+ * USAGE
+ *   npx tsx scripts/generate-schema-diagram.ts
+ *   npx tsx scripts/generate-schema-diagram.ts --db=data/tracker-gk.db
+ *   npx tsx scripts/generate-schema-diagram.ts --out=docs/turso-schema.html
+ *   TURSO_AUTH_TOKEN=... npx tsx scripts/generate-schema-diagram.ts --db=libsql://<db>.turso.io
+ *
+ * It NEVER writes to the database: PRAGMA and SELECT COUNT only.
+ */
+import { createClient } from "@libsql/client";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+type Column = { name: string; type: string; notNull: boolean; pk: boolean };
+type ForeignKey = { table: string; from: string; to: string; notNull: boolean };
+type Table = { name: string; columns: Column[]; fks: ForeignKey[]; rows: number };
+
+type Group = { key: string; title: string; description: string };
+
+const GROUPS: Array<Group & { tables?: string[]; prefixes?: string[] }> = [
+  {
+    key: "auth",
+    title: "Usuarios y acceso",
+    description: "Login, sesiones, tokens y preferencias por usuario.",
+    tables: [
+      "users",
+      "login_logs",
+      "api_tokens",
+      "api_feedback_requests",
+      "notification_prefs",
+      "seguimiento_prefs",
+      "schema_migrations",
+      "seed_runs",
+    ],
+  },
+  {
+    key: "people",
+    title: "Personas y equipo",
+    description: "El padrón, asistencia, licencias propias, apercibimientos y feriados.",
+    tables: [
+      "people",
+      "members",
+      "attendance",
+      "attendance_justifications",
+      "time_off",
+      "reprimands",
+      "employee_late_warning_logs",
+      "employee_login_days",
+      "employee_warning_meta",
+      "task_groups",
+      "task_group_members",
+      "rpc_person_links",
+      "slack_person_links",
+      "slack_assign_greeted",
+      "holidays",
+      "holiday_removals",
+      "holidays_cache_meta",
+      "snippets",
+      "check_ins",
+    ],
+  },
+  {
+    key: "vacations",
+    title: "Vacaciones",
+    description: "Solicitudes por miembro y por supervisor, con sus bloques de 7 días.",
+    prefixes: ["vacation_"],
+  },
+  {
+    key: "peopleforce",
+    title: "PeopleForce",
+    description: "Espejo de licencias externas y su sincronización.",
+    prefixes: ["peopleforce_"],
+  },
+  {
+    key: "meetings",
+    title: "Reuniones",
+    description: "Eventos de Google Calendar por persona y por día.",
+    tables: ["person_meetings"],
+  },
+  {
+    key: "tasks",
+    title: "Tareas y planillas",
+    description: "El núcleo del tracker: tareas, filas de planilla, agregados e ingesta.",
+    tables: [
+      "tasks",
+      "task_bank",
+      "task_assignments",
+      "task_sheet_members",
+      "task_sheet_rows",
+      "task_sheet_derived",
+      "task_goals",
+      "task_daily_stats",
+      "task_day_first_rows",
+      "task_hourly_starts",
+      "task_open_events",
+      "task_progress",
+      "task_recompute_queue",
+      "ingest_jobs",
+    ],
+  },
+  {
+    key: "tracking",
+    title: "Tracking y evaluaciones",
+    description: "Registros de seguimiento y evaluaciones de desempeño.",
+    prefixes: ["tracking_"],
+  },
+  {
+    key: "platform",
+    title: "Plataforma e iniciativas",
+    description: "Entregas de la plataforma, baches y su proyección diaria.",
+    tables: ["initiatives", "gap_justifications", "gap_excess_buckets"],
+    prefixes: ["initiative_"],
+  },
+  {
+    key: "captcha",
+    title: "Captcha",
+    description: "Tareas capturadas, estado del sync y el bot de Slack.",
+    prefixes: ["captcha_"],
+  },
+  {
+    key: "wordle",
+    title: "Wordle",
+    description: "Jugadores, partidas, intentos, palabras y liga.",
+    tables: ["players", "plays", "attempts", "events", "daily_words", "league_meta", "hints"],
+  },
+  {
+    key: "slack",
+    title: "Slack y guardias",
+    description: "Notificaciones, partes diarios y el circuito de guardias de fin de semana.",
+    tables: ["notifications", "daily_guardia_posts", "daily_guardia_fun_facts"],
+    prefixes: ["weekend_"],
+  },
+  {
+    key: "manual",
+    title: "Cargas manuales",
+    description: "Perfiles y outbox de cargas de tareas hechas a mano.",
+    prefixes: ["manual_"],
+  },
+];
+
+const FALLBACK: Group = {
+  key: "other",
+  title: "Otros",
+  description: "Tablas sueltas sin un dominio claro.",
+};
+
+function arg(name: string, fallback: string): string {
+  const hit = process.argv.find((entry) => entry.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : fallback;
+}
+
+/** Mermaid ER attribute types are a single token. */
+function sqlTypeToMermaid(type: string): string {
+  const t = type.toUpperCase().replace(/\(.*/, "").trim();
+  if (t.includes("INT")) return "int";
+  if (t.includes("CHAR") || t.includes("TEXT") || t.includes("CLOB")) return "text";
+  if (t.includes("REAL") || t.includes("FLOA") || t.includes("DOUB")) return "real";
+  if (t.includes("BLOB")) return "blob";
+  if (t.includes("BOOL")) return "bool";
+  if (t.includes("DATE") || t.includes("TIME")) return "datetime";
+  if (t.includes("NUM") || t.includes("DEC")) return "numeric";
+  return "text";
+}
+
+function safeName(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function groupFor(table: string): Group {
+  for (const group of GROUPS) {
+    if (group.tables?.includes(table)) return group;
+    if (group.prefixes?.some((prefix) => table.startsWith(prefix))) return group;
+  }
+  return FALLBACK;
+}
+
+async function loadTables(dbUrl: string): Promise<{ tables: Table[]; groups: Map<string, Group> }> {
+  // A remote Turso URL needs the token; a local file ignores it.
+  const client = createClient({ url: dbUrl, authToken: process.env.TURSO_AUTH_TOKEN });
+  try {
+    const listed = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+    );
+    const names = listed.rows
+      .map((row) => String(row.name))
+      .filter((name) => !/_bak_\d+$/.test(name));
+
+    const tables: Table[] = [];
+    const groups = new Map<string, Group>();
+    for (const name of names) {
+      const info = await client.execute(`PRAGMA table_info("${name}")`);
+      const fkRows = await client.execute(`PRAGMA foreign_key_list("${name}")`);
+      const counted = await client.execute(`SELECT COUNT(*) AS n FROM "${name}"`);
+      const columns: Column[] = info.rows.map((row) => ({
+        name: String(row.name),
+        type: String(row.type ?? ""),
+        notNull: Number(row.notnull ?? 0) === 1,
+        pk: Number(row.pk ?? 0) > 0,
+      }));
+      const fkByName = new Map(columns.map((column) => [column.name, column]));
+      const fks: ForeignKey[] = fkRows.rows.map((row) => {
+        const from = String(row.from);
+        return {
+          table: String(row.table),
+          from,
+          to: String(row.to ?? "id"),
+          notNull: fkByName.get(from)?.notNull ?? false,
+        };
+      });
+      tables.push({
+        name,
+        columns,
+        fks,
+        rows: Number((counted.rows[0] as { n?: unknown } | undefined)?.n ?? 0),
+      });
+      groups.set(name, groupFor(name));
+    }
+    return { tables, groups };
+  } finally {
+    client.close();
+  }
+}
+
+function renderEr(tables: Table[]): string {
+  const names = new Set(tables.map((table) => table.name));
+  const lines: string[] = ["erDiagram"];
+  for (const table of tables) {
+    lines.push(`  ${safeName(table.name)} {`);
+    for (const column of table.columns) {
+      const markers = [column.pk ? "PK" : null, table.fks.some((fk) => fk.from === column.name) ? "FK" : null]
+        .filter(Boolean)
+        .join(", ");
+      lines.push(
+        `    ${sqlTypeToMermaid(column.type)} ${safeName(column.name)}${markers ? ` ${markers}` : ""}`,
+      );
+    }
+    lines.push("  }");
+  }
+  for (const table of tables) {
+    for (const fk of table.fks) {
+      if (!names.has(fk.table)) continue;
+      const parent = fk.notNull ? "||" : "|o";
+      lines.push(`  ${safeName(fk.table)} ${parent}--o{ ${safeName(table.name)} : "${safeName(fk.from)}"`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatNumber(value: number): string {
+  return value.toLocaleString("es-AR");
+}
+
+async function main(): Promise<void> {
+  const dbUrl = arg("db", `file:${resolve(process.cwd(), "data/tracker-gk.db")}`);
+  const out = arg("out", resolve(process.cwd(), "docs/turso-schema.html"));
+  const { tables, groups } = await loadTables(dbUrl);
+
+  const byGroup = new Map<string, Table[]>();
+  for (const table of tables) {
+    const group = groups.get(table.name)!;
+    const list = byGroup.get(group.key) ?? [];
+    list.push(table);
+    byGroup.set(group.key, list);
+  }
+  const orderedGroups = [...GROUPS, FALLBACK].filter((group) => (byGroup.get(group.key)?.length ?? 0) > 0);
+
+  // Cross-domain edges, aggregated: how many FKs go from one domain to another.
+  const groupByTable = new Map(tables.map((table) => [table.name, groups.get(table.name)!.key]));
+  const edges = new Map<string, { from: string; to: string; count: number }>();
+  for (const table of tables) {
+    const fromKey = groupByTable.get(table.name)!;
+    for (const fk of table.fks) {
+      const toKey = groupByTable.get(fk.table);
+      if (!toKey || toKey === fromKey) continue;
+      const id = `${fromKey}->${toKey}`;
+      const edge = edges.get(id) ?? { from: fromKey, to: toKey, count: 0 };
+      edge.count += 1;
+      edges.set(id, edge);
+    }
+  }
+
+  const totalRows = tables.reduce((sum, table) => sum + table.rows, 0);
+  const totalFks = tables.reduce((sum, table) => sum + table.fks.length, 0);
+  const generatedAt = new Date().toISOString().slice(0, 10);
+
+  const summaryRows = orderedGroups
+    .map((group) => {
+      const list = byGroup.get(group.key)!;
+      const rows = list.reduce((sum, table) => sum + table.rows, 0);
+      return `<tr><td><a href="#${group.key}">${escapeHtml(group.title)}</a></td><td>${list.length}</td><td>${formatNumber(rows)}</td></tr>`;
+    })
+    .join("\n          ");
+
+  const overview = [
+    "flowchart LR",
+    ...orderedGroups.map(
+      (group) =>
+        `  ${group.key}["${escapeHtml(group.title)}<br/>${byGroup.get(group.key)!.length} tablas"]`,
+    ),
+    ...[...edges.values()].map(
+      (edge) => `  ${edge.from} -->|"${edge.count} FK"| ${edge.to}`,
+    ),
+  ].join("\n");
+
+  const sections = orderedGroups
+    .map((group) => {
+      const list = byGroup.get(group.key)!;
+      const external = new Map<string, string[]>();
+      for (const table of list) {
+        for (const fk of table.fks) {
+          if (groupByTable.get(fk.table) === group.key) continue;
+          const list2 = external.get(table.name) ?? [];
+          list2.push(`${fk.from} → ${fk.table}.${fk.to}`);
+          external.set(table.name, list2);
+        }
+      }
+      const externalNotes =
+        external.size === 0
+          ? `<p class="sub">Sin referencias fuera del grupo.</p>`
+          : `<p class="sub">Referencias fuera del grupo: ${[...external.entries()]
+              .map(([table, refs]) => `<code>${escapeHtml(table)}</code> (${refs.map(escapeHtml).join(", ")})`)
+              .join(" · ")}</p>`;
+
+      const tableRows = list
+        .map(
+          (table) =>
+            `<tr><td><code>${escapeHtml(table.name)}</code></td><td>${table.columns.length}</td><td>${table.fks.length}</td><td>${formatNumber(table.rows)}</td></tr>`,
+        )
+        .join("\n              ");
+
+      return `
+      <h2 id="${group.key}">${escapeHtml(group.title)} <span class="pill">${list.length} tablas</span></h2>
+      <p>${escapeHtml(group.description)}</p>
+      <div class="diagram">
+        <pre class="mermaid">
+${renderEr(list)}
+        </pre>
+      </div>
+      ${externalNotes}
+      <table>
+        <thead><tr><th>Tabla</th><th>Columnas</th><th>FK</th><th>Filas</th></tr></thead>
+        <tbody>
+              ${tableRows}
+        </tbody>
+      </table>`;
+    })
+    .join("\n");
+
+  const html = `<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Schema de Turso · ${tables.length} tablas</title>
+    <style>
+      :root { color-scheme: light; --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --soft:#f9fafb; --accent:#0f766e; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:#fff; color:var(--ink); font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif; }
+      main { max-width:1180px; margin:0 auto; padding:48px 28px 96px; }
+      header { border-bottom:1px solid var(--line); padding-bottom:22px; margin-bottom:28px; }
+      h1 { font-size:28px; letter-spacing:-0.02em; margin:0 0 8px; }
+      h2 { font-size:19px; margin:46px 0 6px; }
+      p { margin:6px 0 14px; color:#374151; }
+      .sub { color:var(--muted); font-size:13.5px; }
+      .diagram { border:1px solid var(--line); border-radius:12px; background:var(--soft); padding:18px; overflow:auto; max-height:78vh; }
+      code { font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; background:#f3f4f6; border:1px solid var(--line); border-radius:5px; padding:1px 5px; }
+      pre.mermaid { margin:0; }
+      table { width:100%; border-collapse:collapse; margin:10px 0 4px; font-size:14px; }
+      th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+      th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:0.06em; }
+      a { color:var(--accent); text-decoration:none; }
+      a:hover { text-decoration:underline; }
+      .pill { display:inline-block; font-size:11.5px; font-weight:600; border-radius:999px; padding:2px 9px; background:#ecfdf5; color:var(--accent); border:1px solid #99f6e4; vertical-align:middle; }
+      footer { margin-top:56px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Schema de Turso <span class="pill">libSQL</span></h1>
+        <p class="sub">
+          ${tables.length} tablas · ${totalFks} relaciones · ${formatNumber(totalRows)} filas ·
+          generado el ${generatedAt}
+        </p>
+      </header>
+
+      <p>
+        Diagrama generado leyendo la base, no dibujado a mano. Cada sección es un dominio; las flechas del mapa general
+        son claves foráneas que cruzan de un dominio a otro.
+      </p>
+
+      <div class="diagram">
+        <pre class="mermaid">
+${overview}
+        </pre>
+      </div>
+
+      <h2>Resumen por dominio</h2>
+      <table>
+        <thead><tr><th>Dominio</th><th>Tablas</th><th>Filas</th></tr></thead>
+        <tbody>
+          ${summaryRows}
+        </tbody>
+      </table>
+${sections}
+
+      <footer>
+        Generado por <code>scripts/generate-schema-diagram.ts</code> desde <code>${escapeHtml(dbUrl)}</code>.
+        Para actualizarlo: <code>npx tsx scripts/generate-schema-diagram.ts</code>.
+        Los diagramas usan Mermaid desde CDN: necesitan internet la primera vez que se abre el archivo.
+      </footer>
+    </main>
+
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "base",
+        themeVariables: {
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif',
+          fontSize: "12px",
+          primaryColor: "#ffffff",
+          primaryTextColor: "#111827",
+          primaryBorderColor: "#94a3b8",
+          lineColor: "#475569",
+          secondaryColor: "#ecfdf5",
+          tertiaryColor: "#f8fafc",
+          clusterBkg: "#ffffff",
+          clusterBorder: "#cbd5e1",
+        },
+        er: { useMaxWidth: true },
+        flowchart: { curve: "basis", nodeSpacing: 30, rankSpacing: 46 },
+      });
+    </script>
+  </body>
+</html>
+`;
+
+  writeFileSync(out, html, "utf8");
+  const unmatched = tables.filter((table) => groups.get(table.name)!.key === FALLBACK.key).map((t) => t.name);
+  console.log(`SCHEMA DIAGRAM - ${out}`);
+  console.log(`tablas=${tables.length} grupos=${orderedGroups.length} fk=${totalFks} filas=${formatNumber(totalRows)}`);
+  if (unmatched.length > 0) console.log(`sin grupo (Otros): ${unmatched.join(", ")}`);
+}
+
+main().catch((error) => {
+  console.error("SCHEMA DIAGRAM FAILED -", error instanceof Error ? error.message : error);
+  process.exit(1);
+});

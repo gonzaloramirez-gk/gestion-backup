@@ -433,8 +433,8 @@ flowchart LR
 
       <h2>¿Se puede eliminar el worker y usar solo Supabase?</h2>
       <p>
-        <strong>No, no entero.</strong> Una parte se muda sin tocar nada y otra parte se puede mover, pero hay que
-        reescribirla como una función. Solo <strong>una</strong> tarea necesita un rediseño que hoy no está hecho.
+        <strong>No con el código de hoy.</strong> Una parte se muda sin tocar nada, otra se puede mover, pero hay que
+        reescribirla como una función. Ninguna es imposible; la ingesta además necesita portar código.
       </p>
 
       <h3>🟢 Se mudan a Supabase (cron + SQL)</h3>
@@ -471,20 +471,20 @@ flowchart LR
       <table>
         <thead><tr><th>Tarea</th><th>Qué hace falta además de una función</th></tr></thead>
         <tbody>
-          <tr><td><code>ingest</code></td><td>Recibir el push de Apps Script y drenar una cola con hasta 3 carriles en paralelo. Una función puede recibir el push, pero hay que construir la cola, el reclamo y el reintento. Es un sistema, no una llamada.</td></tr>
+          <tr><td><code>ingest</code></td><td>Hoy el worker recibe el push y lo procesa en cola. Pero Apps Script ya <strong>manda las filas</strong> (no solo un aviso) a una URL configurable en sus propiedades: apuntándola a una Edge Function se hace lo mismo sin VPS. Lo que falta es portar el procesamiento (mapeo, inserción y encolado del recálculo).</td></tr>
         </tbody>
       </table>
 
       <div class="note">
-        <strong>La aclaración importante:</strong> captcha, PeopleForce, Slack, calendarios y planillas <strong>sí se
-        pueden</strong> hacer desde Supabase. No es una limitación de capacidad: es que cada una hay que reescribirla, y
-        conviene hacerlo por tandas para no pasarse del tiempo de cómputo.
+        <strong>La aclaración importante:</strong> captcha, PeopleForce, Slack, calendarios, planillas <strong>y la
+        ingesta</strong> se pueden hacer desde Supabase. No es una limitación de capacidad: es que cada una hay que
+        reescribirla, y conviene hacerlo por tandas para no pasarse del tiempo de cómputo.
       </div>
 
       <div class="note bad">
-        <strong>El veredicto, sin vueltas:</strong> se puede llegar a dejar el worker con <strong>una sola cosa</strong>
-        (la ingesta por push) y mudar las <strong>16 restantes</strong>. Eliminarlo del todo también es posible, pero eso ya
-        es construir una cola de trabajos dentro de Supabase: es un proyecto aparte, no un paso de la migración.
+        <strong>El veredicto, sin vueltas:</strong> el worker <strong>sí se puede eliminar</strong>, pero es un proyecto
+        aparte de la migración: hay que mover 17 tareas a cron y funciones, y portar el procesamiento de la ingesta. Lo
+        barato es hacerlo después del cutover, no durante la ventana.
       </div>
 
       <h3>Los límites concretos de Supabase</h3>

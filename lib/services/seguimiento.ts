@@ -2046,22 +2046,40 @@ export async function getMemberDayTimeline(
   artDate: string,
   schemaId: string | null,
   memberId: string,
+  /**
+   * Precarga opcional (perf 2026-11-03): el modal de /seguimiento ya cargó las
+   * filas del día y la cobertura externa para el mismo miembro/día/schema, así
+   * que evita repetir las dos lecturas más caras (entregas del día y
+   * `loadExternalWorkByPerson`). Sin precarga el comportamiento es idéntico.
+   */
+  preloaded?: {
+    deliveries?: InitiativeDeliveryRow[]
+    externalWork?: ExternalWorkInterval[]
+    /** personId del miembro: evita releer el roster cuando ya se conoce. */
+    personId?: string | null
+  },
 ): Promise<DayTimeline> {
-  const deliveries = await getMemberDayDeliveries(supervisorUserId, artDate, schemaId, memberId)
+  const deliveries = preloaded?.deliveries ?? (await getMemberDayDeliveries(supervisorUserId, artDate, schemaId, memberId))
   if (deliveries.length === 0 || !schemaId) return buildDayTimeline(deliveries)
   try {
-    const roster = await listMembersGlobalWithPerson()
-    const member = roster.find((m) => m.id === memberId)
-    const personId = member?.personId?.trim() ? member.personId : null
+    // persona del miembro: precargada o del roster (una sola lectura).
+    const personId =
+      preloaded?.personId !== undefined
+        ? (preloaded.personId ?? "").trim() || null
+        : await memberPersonIdOf(memberId)
     if (!personId) return buildDayTimeline(deliveries)
     // Cobertura externa (UNA query extra, best-effort por fuente): entregas de
     // la misma persona/fecha en otros schemas. Sin ella el hueco se pintaba
     // rojo; si esta query falla, la timeline igual se arma con busy/justificado
     // en vez de perderlos todos en el catch de abajo.
-    const externalByPerson = await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]), undefined, roster).catch(
-      (): Map<string, ExternalWorkInterval[]> => new Map(),
-    )
-    const externalWork = externalByPerson.get(personId) ?? []
+    const externalWork =
+      preloaded?.externalWork ??
+      (
+        await loadExternalWorkByPerson(artDate, schemaId, new Set([personId]), undefined, await listMembersGlobalWithPerson()).catch(
+          (): Map<string, ExternalWorkInterval[]> => new Map(),
+        )
+      ).get(personId) ??
+      []
     const withExternal = externalWork.length > 0 ? { externalWork } : null
     // Reuniones de la persona/fecha (exclusión total 2026-09-16, best-effort).
     let busy: MeetingWindowMs[] = []
@@ -2104,6 +2122,13 @@ export async function getMemberDayTimeline(
   } catch {
     return buildDayTimeline(deliveries)
   }
+}
+
+/** `members.person_id` de un memberId del roster global (null si no existe). */
+async function memberPersonIdOf(memberId: string): Promise<string | null> {
+  const roster = await listMembersGlobalWithPerson()
+  const member = roster.find((m) => m.id === memberId)
+  return member?.personId?.trim() ? member.personId : null
 }
 
 export type { DeliveryInput }

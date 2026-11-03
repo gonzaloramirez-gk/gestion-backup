@@ -20,6 +20,9 @@
  * - getMemberDayDeliveriesAction: drill-down on-demand de las tareas del día
  *   de un miembro (scope: iniciativa concreta + roster global auditable,
  *   sino "No autorizado").
+ * - getMemberDayDetailAction: el mismo drill-down en UNA sola ida y vuelta
+ *   (filas + cobertura + timeline + ventanas/switches/exceso/audit/reuniones),
+ *   que es lo que consume el modal de /seguimiento.
  *
  * Los syncs manuales (refresh/register) usan `forceFull: true`: preservan el
  * comportamiento pre-ventana (conteos sobre todo el historial). La
@@ -36,6 +39,15 @@ import { assertMaxGapToleranceSeconds } from "@/lib/services/tasks"
 import { isISODate } from "@/lib/domain/date"
 import { normalizeInitiativeName } from "@/lib/domain/initiative-name"
 import { getMemberDayDeliveries, getMemberDayExternalWork, getMemberDayTimeline } from "@/lib/services/seguimiento"
+import {
+  getBacheWindowsCore,
+  type BacheAuditGapPiece,
+  type BacheExcessWindow,
+  type BacheMeetingWindow,
+  type BacheSwitchWindow,
+  type BacheViewer,
+  type JustifiedBacheWindow,
+} from "@/lib/actions/pm-dashboard-core"
 import {
   isValidSchemaId,
   refreshGapStatsCoverage,
@@ -441,6 +453,113 @@ export async function getMemberDayTimelineAction(
   try {
     const data = await getMemberDayTimeline(supervisorUserId, artDate, normalizedSchema, memberId)
     return { ok: true, data }
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "No se pudo cargar el detalle" }
+  }
+}
+
+/**
+ * Drill-down del día en UNA sola llamada (perf 2026-11-03): el modal abría tres
+ * server actions en paralelo —entregas + cobertura, timeline y ventanas/exceso—
+ * y cada una repetía roster, entregas del día, matches y cobertura externa.
+ * Ahora viaja un único payload y el cliente hace UNA ida y vuelta (antes tres)
+ * con una sola hidratación.
+ *
+ * Las tres piezas siguen saliendo de las MISMAS funciones que antes (cero
+ * matemática nueva ni duplicada acá): `getMemberDayDeliveries` +
+ * `getMemberDayExternalWork` para las filas y la cobertura, `getMemberDayTimeline`
+ * para la timeline canónica y `getBacheWindowsCore` para ventanas, switches,
+ * exceso y reuniones. `bache` degrada a vacío si el core falla (sin persona
+ * vinculada no hay justificaciones), igual que el diálogo toleraba antes.
+ */
+export type MemberDayBacheDetail = {
+  windows: JustifiedBacheWindow[]
+  switches: BacheSwitchWindow[]
+  excess: BacheExcessWindow[]
+  auditGaps: BacheAuditGapPiece[]
+  auditToleranceSeconds: number
+  meetings: BacheMeetingWindow[]
+}
+
+export type MemberDayDetailResult =
+  | {
+      ok: true
+      data: {
+        deliveries: InitiativeDeliveryRow[]
+        externalWork: ExternalWorkInterval[]
+        timeline: DayTimeline
+        bache: MemberDayBacheDetail
+      }
+    }
+  | { ok: false; error: string }
+
+const EMPTY_BACHE: MemberDayBacheDetail = {
+  windows: [],
+  switches: [],
+  excess: [],
+  auditGaps: [],
+  auditToleranceSeconds: 0,
+  meetings: [],
+}
+
+export async function getMemberDayDetailAction(
+  artDate: string,
+  schemaId: string,
+  memberId: string,
+  personId?: string | null,
+): Promise<MemberDayDetailResult> {
+  if (!isISODate(artDate)) {
+    return { ok: false, error: "La fecha no es válida (YYYY-MM-DD)" }
+  }
+  const normalizedSchema = schemaId.trim()
+  if (!isValidSchemaId(normalizedSchema)) {
+    return { ok: false, error: "El ID de iniciativa no es un uuid válido" }
+  }
+  const supervisorUserId = await requireAuth()
+  let viewer: BacheViewer = null
+  try {
+    const user = await getUserById(supervisorUserId)
+    if (user) viewer = { userId: supervisorUserId, role: user.role }
+  } catch {
+    viewer = null
+  }
+  try {
+    // Fase 1 (paralelo): filas del día + cobertura externa, una sola vez.
+    const [deliveries, externalWork] = await Promise.all([
+      getMemberDayDeliveries(supervisorUserId, artDate, normalizedSchema, memberId),
+      getMemberDayExternalWork(supervisorUserId, artDate, normalizedSchema, memberId),
+    ])
+    const cleanPersonId = (personId ?? "").trim() || null
+    // Fase 2 (paralelo): la timeline REUSA lo ya cargado (sin repetir entregas
+    // ni cobertura externa) y las ventanas/exceso salen del core.
+    const [timeline, bache] = await Promise.all([
+      getMemberDayTimeline(supervisorUserId, artDate, normalizedSchema, memberId, {
+        deliveries,
+        externalWork,
+        // `undefined` (no `null`) = que el service resuelva la persona del
+        // roster: un caller sin `personId` no debe perder reuniones/cobertura.
+        personId: cleanPersonId ?? undefined,
+      }),
+      getBacheWindowsCore(`supabase:${normalizedSchema}`, "", artDate, artDate, viewer, cleanPersonId),
+    ])
+    return {
+      ok: true,
+      data: {
+        deliveries,
+        externalWork,
+        timeline,
+        bache: bache.ok
+          ? {
+              windows: bache.data.windows,
+              switches: bache.data.switches,
+              excess: bache.data.excess,
+              auditGaps: bache.data.auditGaps,
+              auditToleranceSeconds: bache.data.auditToleranceSeconds,
+              meetings: bache.data.meetings ?? [],
+            }
+          : EMPTY_BACHE,
+      },
+    }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "No se pudo cargar el detalle" }
   }

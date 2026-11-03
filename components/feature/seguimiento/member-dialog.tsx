@@ -42,7 +42,7 @@ import { BACHE_MIN_SECONDS, BACHE_ORIGIN_TIP, bacheMinutes, bacheOriginOfKind, f
 import { toArgTime } from "@/lib/domain/date"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
-import { getMemberDayDeliveriesAction, getMemberDayTimelineAction } from "@/app/seguimiento/actions"
+import { getMemberDayDetailAction } from "@/app/seguimiento/actions"
 import {
   getBacheWindowsAction,
   type BacheAuditGapPiece,
@@ -669,7 +669,11 @@ export function MemberDayDialog({
   useEffect(() => {
     if (!open || loadedKey === requestKey) return
     let cancelled = false
-    getMemberDayDeliveriesAction(artDate, schemaId, memberId)
+    // UNA sola ida y vuelta (perf 2026-11-03): antes eran tres server actions
+    // en paralelo —cada una repetía roster, entregas, matches y cobertura— y
+    // tres hidrataciones. El payload trae filas + cobertura + timeline +
+    // ventanas/switches/exceso/audit/reuniones de la MISMA carga.
+    getMemberDayDetailAction(artDate, schemaId, memberId, cleanPersonId)
       .then((result) => {
         if (cancelled) return
         if (!result.ok) {
@@ -681,11 +685,20 @@ export function MemberDayDialog({
         // Modal único: se guardan las filas crudas + cobertura externa; la
         // lista ≥10′ (self+gap, con ancla corta + flex + justificados) la arma
         // buildSingleModalGaps en el render, misma fuente que el día completo.
-        setDeliveries(result.data)
-        setExternalWorkList(result.externalWork ?? [])
-        // Nombre real para el título (JOIN initiatives, sin
-        // query extra); fallback al prop o al schema corto.
-        setDerivedTitle(result.data[0]?.initiative_name ?? initiativeTitle ?? schemaId.slice(0, 8))
+        setDeliveries(result.data.deliveries)
+        setExternalWorkList(result.data.externalWork)
+        setTimeline(result.data.timeline)
+        setJustifyWindows(result.data.bache.windows)
+        setSwitchWindows(result.data.bache.switches)
+        setExcessBuckets(result.data.bache.excess)
+        setDayMeetings(meetingsOf(result.data.bache.meetings, artDate))
+        setServerAudit({
+          pieces: result.data.bache.auditGaps,
+          toleranceSeconds: result.data.bache.auditToleranceSeconds,
+        })
+        // Nombre real para el título (JOIN initiatives, sin query extra):
+        // fallback al prop o al schema corto.
+        setDerivedTitle(result.data.deliveries[0]?.initiative_name ?? initiativeTitle ?? schemaId.slice(0, 8))
         setLoadedKey(requestKey)
       })
       .catch(() => {
@@ -695,41 +708,10 @@ export function MemberDayDialog({
         setError("No se pudo cargar el detalle")
         setLoadedKey(requestKey)
       })
-    // La timeline corre en paralelo: si falla, la lista de tareas (fuente de
-    // verdad del mismo scope) ya muestra el error — no bloquea el diálogo.
-    getMemberDayTimelineAction(artDate, schemaId, memberId)
-      .then((result) => {
-        if (cancelled) return
-        if (result.ok) setTimeline(result.data)
-      })
-      .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [open, artDate, schemaId, memberId, requestKey, loadedKey, initiativeTitle])
-
-  // Justificados en paralelo (display): si falla, las filas igual se ven sin
-  // badge — no bloquea el diálogo.
-  useEffect(() => {
-    if (!open || !cleanPersonId) return
-    let cancelled = false
-    getBacheWindowsAction(justifyTaskId, "", artDate, artDate, cleanPersonId).then(
-      (result) => {
-        if (cancelled) return
-        if (result.ok) {
-          setJustifyWindows(result.data.windows)
-          setSwitchWindows(result.data.switches)
-          setExcessBuckets(result.data.excess)
-          setDayMeetings(meetingsOf(result.data.meetings, artDate))
-          setServerAudit({ pieces: result.data.auditGaps, toleranceSeconds: result.data.auditToleranceSeconds })
-        }
-      },
-      () => {},
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [open, cleanPersonId, justifyTaskId, artDate])
+  }, [open, artDate, schemaId, memberId, requestKey, loadedKey, initiativeTitle, cleanPersonId])
 
   // Al cerrar se limpia: cada apertura parte de "cargando" y refetchea
   // (en handler, no en efecto — react-hooks/set-state-in-effect).

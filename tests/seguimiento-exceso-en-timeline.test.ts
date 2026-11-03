@@ -205,7 +205,12 @@ describe("exceso dentro del timeline del usuario (fuente, sin queries nuevas)", 
     const bachesAt = dialog.indexOf("Baches del día")
     assert.ok(excessAt !== -1 && bachesAt !== -1 && excessAt < bachesAt, "el exceso va ANTES de la lista ≥10′ (junto a su timeline)")
     const calls = dialog.match(/getBacheWindowsAction\(/g) ?? []
-    assert.equal(calls.length, 2, "dos llamadas PRE-EXISTENTES (carga + refresh), 0 nuevas")
+    assert.equal(calls.length, 1, "solo el refresh de justificados; la carga entra por el payload único del detalle")
+    assert.equal(
+      (dialog.match(/getMemberDayDetailAction\(/g) ?? []).length,
+      1,
+      "una sola carga del detalle (filas + timeline + ventanas + exceso)",
+    )
   })
 
   it("el Día en línea NO duplica el exceso (vive solo en el modal)", () => {

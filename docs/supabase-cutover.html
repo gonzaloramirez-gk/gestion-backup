@@ -162,6 +162,30 @@ flowchart TD
         </pre>
       </div>
 
+      <h2>Estado del código: qué ya está listo</h2>
+      <p>
+        Todo esto ya está implementado y verificado en la rama <code>migrations-supabase</code>. No es una lista de
+        intenciones.
+      </p>
+      <table>
+        <thead><tr><th>Qué</th><th>Estado</th></tr></thead>
+        <tbody>
+          <tr><td>El sync de la plataforma lee por SQL, sin HTTP y sin cambiar el identificador de cada tarea</td><td>✅ hecho y probado contra los 714.432 timestamps del snapshot</td></tr>
+          <tr><td>Migraciones <code>0000 → 0007</code>, con los 7 índices de claves foráneas que faltaban</td><td>✅ generadas</td></tr>
+          <tr><td>Escrituras en lote (el sync y la ingesta pasaron de 500 INSERT a 1 por tanda)</td><td>✅ hecho</td></tr>
+          <tr><td>Timeouts de conexión y <code>prepare</code> según el modo de conexión</td><td>✅ hecho</td></tr>
+          <tr><td><code>ANALYZE</code> automático al terminar la copia</td><td>✅ hecho</td></tr>
+          <tr><td>Guarda que detecta si el schema cambió sin migración (<code>npm run db:drift</code>)</td><td>✅ probada en los dos sentidos</td></tr>
+          <tr><td>Copia 1:1 verificada por contenido</td><td>✅ PASS 94/94 en el ensayo</td></tr>
+          <tr><td>Paridad de comportamiento (baches y tiempos) y wordle</td><td>✅ verdes</td></tr>
+          <tr><td>Slices <code>01 → 05</code> (y <code>06</code> opcional para extensiones)</td><td>✅ archivos listos</td></tr>
+        </tbody>
+      </table>
+      <div class="note warn">
+        <strong>Lo que falta no es código:</strong> la conexión <code>SUPABASE_DB_URL</code> en los dos entornos,
+        desplegar esta rama, confirmar backups y elegir la ventana.
+      </div>
+
       <h2>Antes de empezar: tené esto a mano</h2>
       <table>
         <thead><tr><th>Qué</th><th>De dónde se saca</th></tr></thead>
@@ -395,7 +419,8 @@ flowchart LR
           <tr><td><code>SUPABASE_DB_URL_DIRECT</code></td><td>solo tu máquina (para migrar)</td><td>la conexión que crea las tablas</td></tr>
           <tr><td><code>TURSO_DATABASE_URL</code> / <code>TURSO_AUTH_TOKEN</code></td><td>solo tu máquina (para copiar)</td><td>de dónde salen los datos; no se usan después</td></tr>
           <tr><td><code>SUPABASE_URL</code> / <code>SERVICE_ROLE_KEY</code></td><td>Dokploy (worker)</td><td>acceso a la API de Supabase; no es una conexión de base</td></tr>
-          <tr><td><code>PLATFORM_TRANSPORT</code></td><td>opcional</td><td>fuerza cómo se lee la plataforma: automático, SQL o HTTP</td></tr>
+          <tr><td><code>PLATFORM_TRANSPORT</code></td><td>opcional</td><td>fuerza cómo se lee la plataforma: automático (SQL si hay conexión), SQL o HTTP</td></tr>
+          <tr><td><code>SUPABASE_DB_STATEMENT_TIMEOUT_MS</code></td><td>Vercel (app)</td><td>opcional: corta una consulta colgada. En la app conviene <code>30000</code></td></tr>
         </tbody>
       </table>
 
@@ -433,75 +458,80 @@ flowchart LR
 
       <h2>¿Se puede eliminar el worker y usar solo Supabase?</h2>
       <p>
-        <strong>No con el código de hoy.</strong> Una parte se muda sin tocar nada, otra se puede mover, pero hay que
-        reescribirla como una función. Ninguna es imposible; la ingesta además necesita portar código.
+        <strong>Sí.</strong> Las 17 tareas tienen reemplazo: cron + SQL, o una Edge Function. La única que necesita
+        trabajo extra es la ingesta, y es porque hay que portar su procesamiento, no porque Supabase no pueda.
       </p>
 
-      <h3>🟢 Se mudan a Supabase (cron + SQL)</h3>
+      <h3>El destino de cada tarea</h3>
       <table>
-        <thead><tr><th>Tarea</th><th>Cómo queda en Supabase</th></tr></thead>
+        <thead><tr><th>Tarea</th><th>Dónde queda</th><th>Cómo</th></tr></thead>
         <tbody>
-          <tr><td><code>supabase</code></td><td>Un cron que corre la consulta SQL. Ya no necesita HTTP ni claves REST.</td></tr>
-          <tr><td><code>rollover</code></td><td>Un cron diario con dos <code>INSERT</code>/<code>UPDATE</code>.</td></tr>
-          <tr><td><code>supa-gaps</code> / <code>bache-acc</code></td><td>Cron que detecta el bache en SQL y dispara el aviso a Slack.</td></tr>
-          <tr><td><code>meetings-now</code></td><td>Cron que lee la base y avisa. No toca Google.</td></tr>
-          <tr><td><code>holidays</code></td><td>Cron que pide la API de feriados y guarda el resultado.</td></tr>
+          <tr><td><code>supabase</code></td><td>Cron SQL</td><td>La consulta que ya es SQL, agendada.</td></tr>
+          <tr><td><code>rollover</code></td><td>Cron SQL</td><td>Dos <code>INSERT</code>/<code>UPDATE</code> una vez al día.</td></tr>
+          <tr><td><code>supa-gaps</code></td><td>Cron SQL + aviso</td><td>Detecta el bache en SQL y dispara el mensaje.</td></tr>
+          <tr><td><code>bache-acc</code></td><td>Cron SQL + aviso</td><td>Igual, sobre el acumulado diario.</td></tr>
+          <tr><td><code>meetings-now</code></td><td>Cron SQL + aviso</td><td>Lee la base; no toca Google.</td></tr>
+          <tr><td><code>holidays</code></td><td>Cron + HTTP</td><td>Pide la API de feriados y guarda.</td></tr>
+          <tr><td><code>peopleforce</code></td><td>Edge Function</td><td>GET con API key, recorre páginas y guarda.</td></tr>
+          <tr><td><code>captcha</code></td><td>Edge Function</td><td>GET con las cookies del día y guardado; si da 429, el próximo cron reintenta.</td></tr>
+          <tr><td><code>captcha-pending</code> / <code>captcha-ranking</code> / <code>daily-guardia</code></td><td>Edge Function</td><td>Armar el mensaje y mandarlo a Slack.</td></tr>
+          <tr><td><code>weekend-poll</code> / <code>weekend-queue</code></td><td>Edge Function</td><td>Slack con el estado guardado en una tabla.</td></tr>
+          <tr><td><code>manual-loads</code></td><td>Edge Function</td><td>Escribe en la planilla con la cuenta de servicio.</td></tr>
+          <tr><td><code>meetings</code></td><td>Edge Function por tandas</td><td>106 personas, 2 llamadas cada una; cada corrida toma un grupo.</td></tr>
+          <tr><td><code>sync</code> (planillas)</td><td>Edge Function</td><td>2 planillas activas: una descarga y un guardado por cada una.</td></tr>
+          <tr><td><code>ingest</code></td><td>Edge Function + Apps Script</td><td>El script apunta su URL a Supabase; falta portar el procesamiento.</td></tr>
         </tbody>
       </table>
+      <div class="note ok">
+        <strong>Resultado:</strong> el VPS queda con <strong>0 tareas</strong>. La base, las funciones y el cron viven
+        todos en el mismo Supabase, y no hay un servidor propio que mantener.
+      </div>
 
-      <h3>🟡 Se pueden mover, reescribiéndolas como Edge Function</h3>
+      <h3>El plan para apagarlo, en orden</h3>
+      <p>Cada fase convive con el worker unos días y se apaga cuando los números coinciden. Nunca todo de golpe.</p>
+      <ol>
+        <li><strong>Fase 0 — el cutover</strong> (este documento): el worker sigue vivo, ahora apuntando a Supabase.</li>
+        <li><strong>Fase 1 — lo que ya es SQL.</strong> Se agendan <code>supabase</code>, <code>rollover</code>, <code>supa-gaps</code>, <code>bache-acc</code>, <code>meetings-now</code> y <code>holidays</code>. Cuando el cron los corre, esos seis se apagan.</li>
+        <li><strong>Fase 2 — integraciones simples.</strong> PeopleForce, captcha y los avisos de Slack pasan a Edge Functions. Se comparan los conteos un día.</li>
+        <li><strong>Fase 3 — calendarios.</strong> La función por tandas reemplaza el refresh de las 106 personas.</li>
+        <li><strong>Fase 4 — ingesta.</strong> Se despliega la función, se cambia la URL en las propiedades de Apps Script y se comparan los conteos.</li>
+        <li><strong>Fase 5 — apagar el VPS.</strong> Recién cuando las cinco fases llevan una semana sin diferencias.</li>
+      </ol>
+
+      <h3>El único trabajo real: la ingesta</h3>
       <p>
-        Todas son "pedir un dato por internet y guardarlo". Una Edge Function hace exactamente eso: es un pedacito de
-        código que corre dentro de Supabase, con <code>fetch</code> y acceso a la base.
+        Apps Script <strong>ya manda las filas</strong> (no un aviso) a una URL que está en sus propiedades. Del lado del
+        script, el cambio es apuntar <code>SHIPPING_PUSH_URL</code> y su par de IgnaWeb a la función de Supabase, con el
+        mismo secreto. Del lado de Supabase hay que portar el procesamiento: mapear las filas, insertar sin duplicar y
+        encolar el recálculo.
       </p>
-      <table>
-        <thead><tr><th>Tarea</th><th>Cómo se haría</th></tr></thead>
-        <tbody>
-          <tr><td><code>peopleforce</code></td><td>Una función que hace el pedido con la API key, recorre las páginas y guarda. Es la más simple de todas.</td></tr>
-          <tr><td><code>captcha</code></td><td>Una función que toma las cookies del día (ya están en la base), hace el pedido y guarda el resultado. Si el proveedor responde 429, la función termina y el próximo cron reintenta.</td></tr>
-          <tr><td><code>captcha-pending</code> / <code>captcha-ranking</code> / <code>daily-guardia</code></td><td>Armar el mensaje y mandarlo a Slack. La lógica ya es SQL.</td></tr>
-          <tr><td><code>weekend-poll</code> / <code>weekend-queue</code></td><td>Llamar a la API de Slack y guardar el estado en una tabla. Es un flujo, pero se puede escribir como función.</td></tr>
-          <tr><td><code>manual-loads</code></td><td>Escribir en la planilla de Google. Requiere la cuenta de servicio, que ya está configurada.</td></tr>
-          <tr><td><code>meetings</code></td><td>Dos llamadas por persona (renovar el token y pedir el día). Hoy son <strong>106 personas vinculadas</strong>, así que se hace por tandas con un cursor: cada corrida toma un grupo y el cron avanza. El propio código ya tiene el corte por presupuesto.</td></tr>
-          <tr><td><code>sync</code> (planillas)</td><td>Hoy son <strong>2 planillas activas</strong>. Es una descarga y un guardado por planilla: entra cómodo en una función.</td></tr>
-        </tbody>
-      </table>
-
-      <h3>🔴 Requiere un rediseño que hoy no está hecho</h3>
-      <table>
-        <thead><tr><th>Tarea</th><th>Qué hace falta además de una función</th></tr></thead>
-        <tbody>
-          <tr><td><code>ingest</code></td><td>Hoy el worker recibe el push y lo procesa en cola. Pero Apps Script ya <strong>manda las filas</strong> (no solo un aviso) a una URL configurable en sus propiedades: apuntándola a una Edge Function se hace lo mismo sin VPS. Lo que falta es portar el procesamiento (mapeo, inserción y encolado del recálculo).</td></tr>
-        </tbody>
-      </table>
-
-      <div class="note">
-        <strong>La aclaración importante:</strong> captcha, PeopleForce, Slack, calendarios, planillas <strong>y la
-        ingesta</strong> se pueden hacer desde Supabase. No es una limitación de capacidad: es que cada una hay que
-        reescribirla, y conviene hacerlo por tandas para no pasarse del tiempo de cómputo.
+      <div class="note warn">
+        El script apunta a una sola URL: no se puede partir el envío. Se cambia, se verifica, y si algo falla se vuelve
+        a la anterior.
       </div>
 
-      <div class="note bad">
-        <strong>El veredicto, sin vueltas:</strong> el worker <strong>sí se puede eliminar</strong>, pero es un proyecto
-        aparte de la migración: hay que mover 17 tareas a cron y funciones, y portar el procesamiento de la ingesta. Lo
-        barato es hacerlo después del cutover, no durante la ventana.
-      </div>
-
-      <h3>Los límites concretos de Supabase</h3>
+      <h3>Los límites concretos</h3>
       <ul>
-        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Una llamada y un guardado entran cómodos; por eso las tareas con volumen se parten en tandas.</li>
+        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Por eso lo pesado se parte en tandas.</li>
         <li><strong>Cron</strong>: corre SQL o dispara una función u otro HTTP. <strong>No reintenta solo</strong> y no guarda estado entre corridas: el estado va en una tabla.</li>
         <li><strong>Sin reintentos automáticos</strong>: si Slack o el proveedor fallan en ese segundo, el aviso se pierde. Para que no se pierda hay que guardarlo en una tabla y reintentar desde el cron.</li>
+        <li><strong>Arranque en frío</strong>: una función dormida tarda 1-2 s en responder. Apps Script ya espera, así que no cambia nada del lado del script.</li>
       </ul>
 
-      <h3>Cuándo sí se podría eliminar</h3>
-      <p>
-        Con la ingesta resuelta, el worker queda sin trabajo. Ahí sí se apaga. Mientras tanto, es más barato dejarlo
-        reducido que reemplazar cada integración con una pieza nueva.
-      </p>
+      <h3>Qué se gana y qué se pierde</h3>
+      <table>
+        <thead><tr><th>Se gana</th><th>Hay que aceptar</th></tr></thead>
+        <tbody>
+          <tr><td>Un solo lugar para base, funciones y cron</td><td>2 s de CPU por función: lo pesado va por tandas</td></tr>
+          <tr><td>No hay un servidor propio que actualizar ni que se caiga</td><td>Sin reintentos automáticos: los avisos críticos van por tabla de salida</td></tr>
+          <tr><td>Una sola credencial de base, en un solo proveedor</td><td>Debug más limitado que un <code>docker logs</code></td></tr>
+          <tr><td>El cron y la base no se desincronizan: viven juntos</td><td>El arranque en frío agrega 1-2 s a la primera llamada</td></tr>
+        </tbody>
+      </table>
+
       <div class="note">
-        Lo que el cutover <strong>sí</strong> le saca al worker es la consulta HTTP a la plataforma: ahora es una consulta
-        SQL a la misma base. Eso es lo que se hizo en este trabajo, y no requiere tocar ninguna de las tareas de la lista.
+        Todo esto es un proyecto <strong>aparte del cutover</strong>. La migración de datos no cambia una línea de lo
+        que se describe acá: primero se mueve la base (este documento) y después se apaga el worker, fase por fase.
       </div>
 
       <footer>

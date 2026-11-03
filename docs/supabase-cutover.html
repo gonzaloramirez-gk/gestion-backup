@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Cutover Turso → Supabase · Proyecto Web Matcheador</title>
+    <title>Pasar todo de Turso a Supabase · paso a paso</title>
     <style>
       :root {
         color-scheme: light;
@@ -15,26 +15,29 @@
         --accent: #0f766e;
         --warn: #b45309;
         --bad: #b91c1c;
+        --ok: #15803d;
       }
       * { box-sizing: border-box; }
       body {
         margin: 0;
         background: var(--bg);
         color: var(--ink);
-        font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+        font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
       }
-      main { max-width: 1180px; margin: 0 auto; padding: 48px 28px 96px; }
-      header { border-bottom: 1px solid var(--line); padding-bottom: 24px; margin-bottom: 36px; }
-      h1 { font-size: 28px; letter-spacing: -0.02em; margin: 0 0 8px; }
-      h2 { font-size: 18px; letter-spacing: -0.01em; margin: 44px 0 6px; }
-      h3 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 28px 0 8px; }
-      p { margin: 6px 0 14px; color: #374151; }
+      main { max-width: 900px; margin: 0 auto; padding: 48px 24px 96px; }
+      header { border-bottom: 1px solid var(--line); padding-bottom: 24px; margin-bottom: 32px; }
+      h1 { font-size: 30px; letter-spacing: -0.02em; margin: 0 0 8px; }
+      h2 { font-size: 20px; letter-spacing: -0.01em; margin: 48px 0 10px; }
+      h3 { font-size: 16px; margin: 0 0 6px; }
+      p { margin: 6px 0 12px; color: #374151; }
       .sub { color: var(--muted); margin: 0; }
+      .lead { font-size: 16px; color: #374151; }
+
       .diagram {
         border: 1px solid var(--line);
         border-radius: 12px;
         background: var(--soft);
-        padding: 20px;
+        padding: 18px;
         overflow-x: auto;
       }
       .note {
@@ -42,10 +45,12 @@
         background: #f0fdfa;
         padding: 12px 16px;
         border-radius: 6px;
-        margin: 12px 0 0;
+        margin: 14px 0;
       }
-      .warn { border-left-color: var(--warn); background: #fffbeb; }
-      .bad { border-left-color: var(--bad); background: #fef2f2; }
+      .note.warn { border-left-color: var(--warn); background: #fffbeb; }
+      .note.bad { border-left-color: var(--bad); background: #fef2f2; }
+      .note.ok { border-left-color: var(--ok); background: #f0fdf4; }
+
       code, kbd {
         font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         background: #f3f4f6;
@@ -57,279 +62,346 @@
         background: #0b1220;
         color: #e5e7eb;
         border-radius: 10px;
-        padding: 16px 18px;
+        padding: 14px 16px;
         overflow-x: auto;
-        font: 12.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font: 12.5px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        margin: 10px 0;
       }
       pre code { background: none; border: 0; padding: 0; color: inherit; }
-      table { width: 100%; border-collapse: collapse; margin: 8px 0 4px; font-size: 14px; }
+
+      table { width: 100%; border-collapse: collapse; margin: 10px 0 4px; font-size: 14px; }
       th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
       th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
-      ul { margin: 8px 0 16px; padding-left: 20px; }
-      li { margin: 4px 0; }
-      .pill { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 999px; padding: 2px 9px; background: #ecfdf5; color: var(--accent); border: 1px solid #99f6e4; }
+      ul, ol { margin: 8px 0 14px; padding-left: 22px; }
+      li { margin: 5px 0; }
+
+      .pill {
+        display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 999px;
+        padding: 2px 9px; background: #ecfdf5; color: var(--accent); border: 1px solid #99f6e4;
+        vertical-align: middle;
+      }
+      .phase {
+        margin: 44px 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line);
+        font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted);
+      }
+      .step {
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px 18px;
+        margin: 14px 0;
+        background: #fff;
+      }
+      .step .num {
+        display: inline-flex; width: 26px; height: 26px; border-radius: 999px;
+        background: var(--accent); color: #fff; font-size: 13px; font-weight: 700;
+        align-items: center; justify-content: center; margin-right: 9px; flex: none;
+      }
+      .step .title { display: flex; align-items: center; }
+      .done {
+        margin-top: 10px; padding: 8px 12px; border-radius: 6px;
+        background: #f0fdf4; border-left: 3px solid var(--ok); font-size: 13.5px; color: #14532d;
+      }
+      .time { color: var(--muted); font-size: 13px; }
       footer { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
     </style>
   </head>
   <body>
     <main>
       <header>
-        <h1>Cutover Turso → Supabase <span class="pill">schema tracker</span></h1>
-        <p class="sub">Proyecto Web Matcheador · el código ya está listo; falta acoplar el deploy y mover los datos.</p>
+        <h1>Pasar todo de Turso a Supabase</h1>
+        <p class="sub">Tracker interno · Proyecto Web Matcheador · schema <code>tracker</code> · paso a paso para ejecutar de punta a punta.</p>
       </header>
 
+      <p class="lead">
+        Esto es una guía de ejecución, no un documento de arquitectura. Se lee de arriba hacia abajo y cada paso te dice
+        <strong>qué hacer</strong>, <strong>qué comando correr</strong> y <strong>cómo saber que salió bien</strong>.
+      </p>
+
       <div class="note">
-        Todo el tracker vive en el schema <code>tracker</code>. El schema <code>public</code> del proyecto (que usan las
-        otras herramientas) no se toca: el cutover es aditivo y el rollback es una variable de entorno.
+        <strong>La regla de oro:</strong> todo lo del tracker va a un cajón aparte que se llama <code>tracker</code>.
+        El schema <code>public</code> del proyecto (que usan las otras herramientas) no se toca en ningún paso.
+        Y Turso nunca se modifica: solo se lee. Por eso, si algo sale mal, se vuelve atrás cambiando una variable.
       </div>
 
-      <h2>0 · Veredicto: qué bloquea y qué no</h2>
-      <p><strong>Para salir a producción alcanza con esto.</strong> Nada más.</p>
-      <table>
-        <thead><tr><th>#</th><th>Qué</th><th>Quién</th></tr></thead>
-        <tbody>
-          <tr><td>1</td><td><code>drizzle-kit migrate</code> → crea el schema <code>tracker</code> con las 97 tablas</td><td>operación</td></tr>
-          <tr><td>2</td><td>slices <code>01 → 04</code> a mano (RLS / PostgREST / GRANTs)</td><td>operación</td></tr>
-          <tr><td>3</td><td><code>SUPABASE_DB_URL</code> + <code>SUPABASE_DB_URL_DIRECT</code> en el entorno</td><td>operación</td></tr>
-          <tr><td>4</td><td>desplegar app <strong>y worker</strong> desde la rama <code>migrations-supabase</code> con <code>DB_DRIVER=supabase</code></td><td>operación</td></tr>
-          <tr><td>5</td><td>copiar datos y verificar 1:1</td><td>operación</td></tr>
-          <tr><td>6</td><td><code>slice-05</code> y flip</td><td>operación</td></tr>
-        </tbody>
-      </table>
-      <div class="note warn">
-        <strong>No es bloqueante</strong> y puede quedar para después: <code>ensurePlatformFresh</code> para sacar el
-        tick, <code>pg_cron</code> para los jobs SQL, y reducir lo que se copia.
-      </div>
-      <p class="sub">
-        El schema lo crea la migración, no se crea a mano: <code>drizzle-kit migrate</code> ejecuta
-        <code>CREATE SCHEMA IF NOT EXISTS tracker</code> y las 97 tablas en orden.
-      </p>
-
-      <h2>0.1 · El sync de la plataforma ya lee por SQL (sin HTTP y sin duplicar)</h2>
-      <p>
-        El worker ya no hace un POST a PostgREST. Con <code>DB_DRIVER=supabase</code> y <code>SUPABASE_DB_URL</code>
-        presentes, el sync ejecuta la función por la conexión Postgres que el proceso ya tiene:
-      </p>
-      <pre><code>select status, assignee_id, assignee_full_name, assignee_username,
-       &lt;timestamp canónico&gt; as captured_at,
-       &lt;timestamp canónico&gt; as completed_at,
-       table_name
-from public.get_task_times_from_schema($1::uuid, $2::date, $3::time, $4::time)</code></pre>
-      <p>
-        La función es <code>SECURITY DEFINER</code>: el worker no necesita acceso a
-        <code>app_data</code> ni a <code>dynamic_data</code>, y <strong>no se copia ninguna tabla de la
-        plataforma</strong>. Lo único que se persiste es la proyección derivada
-        (<code>tracker.initiative_deliveries</code>), de donde el motor de baches calcula los huecos.
-      </p>
-      <div class="note warn">
-        <strong>El timestamp es la pieza crítica.</strong> <code>event_id</code> es un hash de los strings de
-        <code>captured_at</code>/<code>completed_at</code>. PostgREST devuelve
-        <code>2026-11-02T15:24:04.439777+00:00</code>; SQL, por defecto, <code>2026-11-02 15:24:04.439777+00</code>.
-        La consulta los recompone byte a byte (<code>to_char</code> en UTC + recorte de ceros + <code>+00:00</code>),
-        verificado contra los 714.432 timestamps del snapshot. Mismo <code>event_id</code> ⇒ el upsert pisa, no duplica.
-      </div>
-      <p class="sub">
-        Control: <code>PLATFORM_TRANSPORT=auto|http|sql</code> (default <code>auto</code> = SQL si el driver es
-        <code>supabase</code> y hay conexión; HTTP si no).
-      </p>
-
-      <h2>0.2 · Dónde va cada variable</h2>
-      <p>"El entorno" es el del proceso que corre el código: <strong>Dokploy</strong> para el worker y <strong>Vercel</strong> para la app.</p>
-      <table>
-        <thead><tr><th>Variable</th><th>Dónde</th><th>Para qué</th></tr></thead>
-        <tbody>
-          <tr><td><code>DB_DRIVER=supabase</code></td><td>Dokploy <strong>y</strong> Vercel</td><td>elige el motor</td></tr>
-          <tr><td><code>SUPABASE_DB_URL</code></td><td>Dokploy <strong>y</strong> Vercel</td><td>conexión del proceso: session mode (5432) o directa, nunca el pooler 6543</td></tr>
-          <tr><td><code>SUPABASE_DB_URL_DIRECT</code></td><td>solo donde corre <code>drizzle-kit</code> / copia</td><td>conexión directa para DDL</td></tr>
-          <tr><td><code>SUPABASE_URL</code> + <code>SERVICE_ROLE_KEY</code></td><td>Dokploy</td><td>solo el camino HTTP de la RPC; no es conexión SQL</td></tr>
-        </tbody>
-      </table>
-
-      <h2>0.3 · Por qué el worker VPS se queda</h2>
-      <p>No es comodidad: es la única pieza que puede hacer lo que Supabase no ofrece.</p>
-      <ul>
-        <li><strong>Proceso Node de larga vida</strong> con estado en memoria (throttles, reintentos, carriles, backoff de 429) y un <strong>servidor HTTP</strong> (<code>/ingest/sheets</code>) que Apps Script y Vercel llaman.</li>
-        <li>Habla con <strong>Google Sheets, Calendar, Slack, PeopleForce y la API de captcha</strong>: credenciales propias y llamadas de segundos a minutos.</li>
-        <li><strong>Edge Functions</strong>: 400 s de pared en pago, pero <strong>2 s de CPU por request</strong>, 256 MB y 150 s de idle. Para tareas cortas, no para un pull de planillas.</li>
-        <li><strong>Supabase Cron</strong>: corre SQL o dispara una Edge Function. Sirve dentro de la base, no para orquestar APIs externas.</li>
-      </ul>
-      <p>
-        Con el cutover, el worker deja de hacer <em>solo</em> el sync de la plataforma por HTTP (pasa a consulta local
-        por SQL, sin credenciales REST y sin copiar tablas de la plataforma). Calendar, Slack, captcha, PeopleForce,
-        el outbox y la última planilla siguen necesitando el VPS.
-      </p>
-
-      <h2>1 · Flujo completo</h2>
-      <p>Primero staging hasta que la verificación de datos dé PASS; después la ventana de mantenimiento en producción.</p>
+      <h2>El mapa</h2>
+      <p>Seis etapas. Las tres primeras no tocan nada vivo; la cuarta es la ventana de cambio; las dos últimas son probar y cerrar.</p>
       <div class="diagram">
         <pre class="mermaid">
 flowchart TD
-    subgraph F0["Fase 0 · Ensayo en staging (sin apuro)"]
-        A0["drizzle-kit migrate<br/>crea schema tracker"] --> A1["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
-        A1 --> A2["migrate-data-to-supabase.ts<br/>Turso → tracker"]
-        A2 --> A3["verify-data-parity.ts<br/>94/94"]
-        A3 --> A4{"¿PASS?"}
-        A4 -- "no" --> A5["Analizar la tabla que difiere<br/>el verifier dice cuál"] --> A2
+    subgraph P1["1 · Preparar (sin apuro)"]
+        A0["Crear el cajón tracker<br/>y sus 97 tablas"] --> A1["Aplicar permisos"]
+        A1 --> A2["Chequeo en seco<br/>de la copia"]
     end
 
-    A4 -- "sí" --> B0
+    P1 --> P2
 
-    subgraph F1["Fase 1 · Ventana de mantenimiento (producción)"]
-        B0["CONGELAR escrituras<br/>parar worker + pausar deploy Vercel"]
-        B0 --> B1["DDL: drizzle-kit migrate<br/>0000 → 0006"]
-        B1 --> B2["slices 01 → 04<br/>como owner"]
-        B2 --> B3["Copiar datos<br/>Turso (solo lectura) → tracker"]
-        B3 --> B4["verify-data-parity<br/>94/94"]
-        B4 --> B5{"¿PASS?"}
-        B5 -- "no" --> B6["NO avanzar<br/>Turso sigue intacto"]
-        B5 -- "sí" --> B7["slice-05<br/>seeds que el DDL no lleva"]
-        B7 --> B8["FLIP: DB_DRIVER=supabase<br/>+ SUPABASE_DB_URL (SQL, no HTTP)"]
-        B8 --> B9["arrancar el worker<br/>con el MISMO driver"]
-        B9 --> B10["smoke: login · baches<br/>analytics · wordle"]
-        B10 --> B11{"¿OK?"}
-        B11 -- "sí" --> B12["DESCONGELAR<br/>producción en Supabase"]
-        B11 -- "no" --> R1["ROLLBACK:<br/>DB_DRIVER=libsql"]
+    subgraph P2["2 · Copiar (los datos)"]
+        B0["Leer Turso<br/>en solo lectura"] --> B1["Escribir en tracker"]
+        B1 --> B2["Verificar contenido<br/>PASS 94/94"]
+        B2 --> B3{"¿Igual?"}
+        B3 -- "no" --> B4["Parar.<br/>Turso sigue intacto"]
+        B3 -- "sí" --> B5["Completar lo que<br/>el DDL no lleva"]
     end
 
-    R1 --> R2["Turso intacto<br/>cero pérdida"]
+    P2 --> P3
+
+    subgraph P3["3 · El día del cambio"]
+        C0["Congelar:<br/>worker, Vercel, Turso"] --> C1["Copiar datos finales"]
+        C1 --> C2["Verificar de nuevo"]
+        C2 --> C3["Encender app<br/>y worker en Supabase"]
+        C3 --> C4["Probar lo importante"]
+    end
+
+    P3 --> P4
+
+    subgraph P4["4 · Cerrar"]
+        D0["Turso queda intacto<br/>7 días de red de seguridad"] --> D1["Si todo está bien,<br/>se apaga Turso"]
+    end
+
+    C4 -.->|"algo falla"| R["Volver: DB_DRIVER=libsql<br/>2 minutos"]
         </pre>
       </div>
 
-      <h2>2 · Qué pasa con los datos</h2>
-      <p>Turso se lee, nunca se escribe. La copia cuenta filas; el verifier compara contenido.</p>
+      <h2>Antes de empezar: tené esto a mano</h2>
+      <table>
+        <thead><tr><th>Qué</th><th>De dónde se saca</th></tr></thead>
+        <tbody>
+          <tr><td>La conexión de Supabase</td><td>Supabase → <em>Connect</em> → <strong>Session / Direct</strong> (puerto <strong>5432</strong>). Guardala dos veces: una para migrar y otra para la app.</td></tr>
+          <tr><td>El token de Turso</td><td>Turso → tu base → <em>Tokens</em>.</td></tr>
+          <tr><td>Acceso a Dokploy</td><td>Donde corre el worker del VPS.</td></tr>
+          <tr><td>Acceso a Vercel</td><td>Donde corre la app del tracker.</td></tr>
+          <tr><td>El código nuevo</td><td>La rama <code>migrations-supabase</code>. El deploy que vayas a encender tiene que salir de ahí.</td></tr>
+        </tbody>
+      </table>
+
+      <div class="note warn">
+        <strong>Ojo con las dos URL.</strong> La de <strong>5432</strong> es la que funciona para migrar y para la app.
+        La de <strong>6543</strong> (el pooler) no sirve: el sistema la rechaza a propósito porque puede colgar las
+        consultas. Si copiás la URL equivocada, el primer síntoma es un comando que se queda pensando para siempre.
+      </div>
+
+      <h2>El paso a paso</h2>
+
+      <div class="phase">Etapa 1 · Preparar (30 minutos, sin tocar nada vivo)</div>
+
+      <div class="step">
+        <div class="title"><span class="num">1</span><h3>Guardá las conexiones en tu máquina</h3></div>
+        <p>En la raíz del proyecto, creá (o completá) el archivo <code>.env.local</code>. Los scripts lo leen solos:</p>
+        <pre><code>SUPABASE_DB_URL=&lt;URL-5432&gt;
+SUPABASE_DB_URL_DIRECT=&lt;URL-5432&gt;
+TURSO_DATABASE_URL=&lt;URL-DE-TURSO&gt;
+TURSO_AUTH_TOKEN=&lt;TOKEN-DE-TURSO&gt;</code></pre>
+        <div class="done">✅ Listo si el archivo existe y no tiene comillas ni espacios de más.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">2</span><h3>Creá el cajón <code>tracker</code> con sus 97 tablas</h3></div>
+        <p>Un solo comando. Crea el schema y todas las tablas, en orden. No toca <code>public</code>.</p>
+        <pre><code>npx drizzle-kit migrate</code></pre>
+        <div class="done">✅ Salió bien si termina sin errores y en Supabase → <em>Table Editor</em> aparece el schema <strong>tracker</strong> con sus tablas.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">3</span><h3>Aplicá los permisos (4 archivos)</h3></div>
+        <p>
+          En Supabase abrí el <strong>SQL Editor</strong> y pegá, uno por uno, el contenido de
+          <code>scripts/supabase-slice-01.sql</code>, <code>-02</code>, <code>-03</code> y <code>-04</code>.
+          Esto deja el schema cerrado: nadie de afuera lo ve.
+        </p>
+        <div class="done">✅ Salió bien si cada uno termina sin error. El schema <code>tracker</code> queda sin acceso público (es lo buscado).</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">4</span><h3>Hacé un chequeo en seco de la copia</h3></div>
+        <p>Cuenta todo lo que hay en Turso, sin escribir nada en Supabase. Sirve para confirmar que las dos conexiones responden.</p>
+        <pre><code>npx tsx scripts/migrate-data-to-supabase.ts --dry-run</code></pre>
+        <div class="done">✅ Salió bien si lista 93 tablas con su cantidad de filas y termina sin escribir nada.</div>
+      </div>
+
+      <div class="phase">Etapa 2 · El día del cambio (la ventana)</div>
+
+      <div class="note warn">
+        Elegí un día de semana a la mañana. Avisá 15 minutos antes. La ventana real se mide en minutos: copiar y verificar.
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">5</span><h3>Congelá todo, en este orden</h3></div>
+        <ol>
+          <li><strong>Worker:</strong> en Dokploy, detené el servicio.</li>
+          <li><strong>App:</strong> en Vercel, pausá el deployment de producción.</li>
+          <li><strong>Turso:</strong> dejala en modo solo lectura.</li>
+        </ol>
+        <div class="done">✅ Listo si nadie está escribiendo: ni la app, ni el worker, ni Turso.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">6</span><h3>Copiá los datos</h3></div>
+        <p>Una sola corrida, ya con todo congelado. Lee Turso y escribe en <code>tracker</code>. Si algo falla, esa tabla se revierte completa: no queda nada a medias.</p>
+        <pre><code>npx tsx scripts/migrate-data-to-supabase.ts</code></pre>
+        <div class="done">✅ Salió bien si dice <strong>PASS</strong>, 93 tablas y 0 fallas.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">7</span><h3>Verificá que quedó igual, dato por dato</h3></div>
+        <p>No alcanza con que haya la misma cantidad de filas: este paso compara el <strong>contenido</strong> de cada tabla.</p>
+        <pre><code>npx tsx scripts/verify-data-parity.ts</code></pre>
+        <div class="done">✅ Salió bien si dice <strong>PASS 94/94</strong>.</div>
+        <div class="note bad" style="margin-top:10px">
+          <strong>Si no da PASS, se para acá.</strong> No se enciende nada. El comando te dice qué tabla difiere y volvés
+          a correr la copia. Turso sigue intacta y nadie vio nada.
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">8</span><h3>Completá lo que las tablas no traen</h3></div>
+        <p>Algunas filas fijas (plantillas del bot de captcha, activación de avisos) no vienen de Turso: las siembra el último archivo. Pegalo en el SQL Editor <strong>después</strong> de los datos.</p>
+        <pre><code>scripts/supabase-slice-05.sql</code></pre>
+        <div class="done">✅ Salió bien si termina sin error. Está protegido: solo siembra si la tabla está vacía.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">9</span><h3>Encendé la app</h3></div>
+        <p>En Vercel, en el proyecto del tracker, agregá o cambiá estas dos variables y volvé a desplegar:</p>
+        <pre><code>DB_DRIVER=supabase
+SUPABASE_DB_URL=&lt;URL-5432&gt;</code></pre>
+        <div class="done">✅ Salió bien si entrás con Google y el login funciona.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">10</span><h3>Encendé el worker</h3></div>
+        <p>En Dokploy, en el servicio del worker, las <strong>mismas dos variables</strong>, y reiniciá el servicio.</p>
+        <div class="done">✅ Salió bien si el log dice <code>supabase: N iniciativas</code> y el <code>/health</code> del worker responde.</div>
+      </div>
+
+      <div class="phase">Etapa 3 · Probar y cerrar</div>
+
+      <div class="step">
+        <div class="title"><span class="num">11</span><h3>Probá lo importante (10 minutos)</h3></div>
+        <ul>
+          <li>Login con Google.</li>
+          <li>Inicio y <code>/seguimiento</code>: se ven los baches del día.</li>
+          <li>Justificar un bache y anularlo.</li>
+          <li><code>/analytics</code>: tiempo neto y efectivo por iniciativa.</li>
+          <li><code>/captchas</code>: histórico.</li>
+          <li><code>/mis-tareas/wordle</code>: una partida completa.</li>
+        </ul>
+        <div class="done">✅ Salió bien si los seis puntos funcionan. Ahí se descongela: producción ya está en Supabase.</div>
+      </div>
+
+      <div class="step">
+        <div class="title"><span class="num">12</span><h3>Dejá Turso quieta 7 días</h3></div>
+        <p>No la borres ni la apagues todavía. Es la red de seguridad. Si en la semana aparece cualquier cosa rara, se vuelve atrás en dos minutos.</p>
+        <div class="done">✅ Pasada la semana sin incidentes, se apaga Turso y termina el trabajo.</div>
+      </div>
+
+      <h2>Cómo viajan los datos</h2>
       <div class="diagram">
         <pre class="mermaid">
 sequenceDiagram
     autonumber
-    participant OP as Operador
-    participant SRC as Turso (producción)
-    participant MIG as migrate-data-to-supabase.ts
-    participant PG as Supabase · schema tracker
-    participant VER as verify-data-parity.ts
+    participant OP as Vos
+    participant SRC as Turso (solo lectura)
+    participant MIG as Copia
+    participant PG as Supabase · tracker
+    participant VER as Verificación
 
-    OP->>MIG: TURSO_DATABASE_URL + SUPABASE_DB_URL
-    MIG->>SRC: SELECT * por tabla (solo lectura)
+    OP->>MIG: conexiones de Turso y Supabase
+    MIG->>SRC: leer tabla por tabla
     SRC-->>MIG: 93 tablas · ~1,09 M filas
     loop una transacción por tabla
-        MIG->>PG: INSERT en chunks de 1000<br/>synchronous_commit=off
+        MIG->>PG: escribir de a 1000 filas
     end
-    MIG-->>OP: PASS — 93 tablas · 0 fallas
-    OP->>VER: verificación de contenido
-    VER->>SRC: SELECT * (todas las filas)
-    VER->>PG: SELECT * (todas las filas)
+    MIG-->>OP: PASS · 93 tablas · 0 fallas
+    OP->>VER: comparar contenido
+    VER->>SRC: leer todo
+    VER->>PG: leer todo
     VER-->>OP: PASS 94/94 · checksums iguales
         </pre>
       </div>
-      <div class="note warn">
-        Un conteo igual no prueba nada: dos tablas con las mismas filas pueden tener valores distintos. Por eso el
-        verifier compara <strong>dos checksums de 64 bits por tabla</strong> (conteo + contenido, independiente del orden).
+      <div class="note">
+        Misma cantidad de filas no prueba nada: dos tablas pueden tener los mismos registros con valores distintos. Por eso
+        la verificación compara el <strong>contenido</strong> con un checksum por tabla, y no un simple conteo.
       </div>
 
-      <h2>3 · Arquitectura destino</h2>
+      <h2>Cómo queda armado</h2>
       <div class="diagram">
         <pre class="mermaid">
 flowchart LR
-    subgraph APP["Deploy del tracker"]
-        W["App Next.js<br/>DB_DRIVER=supabase"]
-        K["Worker<br/>DB_DRIVER=supabase"]
+    subgraph APP["Lo que corre hoy"]
+        W["App Next.js"]
+        K["Worker del VPS"]
     end
 
     subgraph SB["Supabase · Proyecto Web Matcheador"]
-        subgraph PUB["schema public"]
-            P1["tablas de las<br/>otras herramientas"]
-        end
-        subgraph TRK["schema tracker · 97 tablas"]
-            T1["users · people · members · tasks"]
-            T2["initiative_* · gap_* · analytics"]
-            T3["captcha_* · wordle · manual_loads"]
-            T4["RLS deny-by-default<br/>sin políticas"]
-        end
+        PUB["schema public<br/>otras herramientas"]
+        TRK["schema tracker<br/>97 tablas del tracker"]
     end
 
-    W -->|"search_path=tracker<br/>pinned en el startup packet"| TRK
-    K -->|"mismo search_path"| TRK
-    W -.->|"NO toca"| PUB
-    K -.->|"NO toca"| PUB
+    W -->|"lee y escribe"| TRK
+    K -->|"lee y escribe"| TRK
+    W -.->|"no toca"| PUB
+    K -.->|"no toca"| PUB
         </pre>
       </div>
+      <p class="sub">
+        El worker se queda: es lo único que puede tener un proceso largo con estado y hablar con Google Sheets, Calendar,
+        Slack, PeopleForce y el captcha. Lo que cambia es que ahora lee la plataforma por SQL, sin HTTP y sin copiar sus tablas.
+      </p>
 
-      <h2>4 · Orden de migraciones</h2>
+      <h2>Orden correcto (para no romper nada)</h2>
       <div class="diagram">
         <pre class="mermaid">
 flowchart LR
-    D["DDL<br/>drizzle/0000 → 0006"] --> S["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
-    S --> C["datos reales<br/>Turso → tracker"]
-    C --> V["verify-data-parity"]
-    V --> F["slice-05<br/>seeds"]
-    F --> L["flip"]
+    A["Crear tablas"] --> B["Permisos"]
+    B --> C["Copiar datos"]
+    C --> D["Verificar"]
+    D --> E["Fila fijas<br/>slice-05"]
+    E --> F["Encender"]
         </pre>
       </div>
       <div class="note">
-        <code>slice-05</code> siembra lo que el DDL no lleva (plantillas del bot de captcha, activación de avisos).
-        Si corriera antes de los datos, sus filas fijas chocan con las reales. Hoy está protegido (siembra solo si la
-        tabla está vacía), pero el orden correcto es el del diagrama.
+        Las filas fijas van <strong>después</strong> de los datos. Si van antes, chocan con las reales y quedan duplicados.
       </div>
 
-      <h2>5 · Variables del deploy</h2>
+      <h2>Qué puede salir mal (y qué hacer)</h2>
       <table>
-        <thead>
-          <tr><th>Variable</th><th>Para qué</th><th>Nota</th></tr>
-        </thead>
+        <thead><tr><th>Síntoma</th><th>Qué hacer</th></tr></thead>
         <tbody>
-          <tr><td><code>DB_DRIVER=supabase</code></td><td>elige el motor</td><td>obligatorio en app <strong>y</strong> worker</td></tr>
-          <tr><td><code>SUPABASE_DB_URL</code></td><td>conexión del proceso</td><td><strong>URI Postgres</strong> (<code>postgres://…</code>), session mode (5432) o directa, <strong>no</strong> el pooler 6543</td></tr>
-          <tr><td><code>SUPABASE_URL</code></td><td>REST/Auth (la RPC por HTTP)</td><td><strong>no sirve</strong> como conexión SQL: es <code>https://&lt;ref&gt;.supabase.co</code></td></tr>
-          <tr><td><code>SUPABASE_DB_URL_DIRECT</code></td><td>migraciones</td><td>conexión directa para <code>drizzle-kit</code></td></tr>
-          <tr><td><code>SUPABASE_DB_SSL</code></td><td>TLS</td><td>default <code>require</code>; <code>disable</code> solo para un Postgres local</td></tr>
-          <tr><td><code>SUPABASE_DB_MAX_CONNECTIONS</code></td><td>pool por instancia</td><td>default 5; sumar instancias contra <code>max_connections</code></td></tr>
-          <tr><td><code>TURSO_*</code></td><td><strong>solo</strong> el script de copia</td><td>el deploy nuevo no las necesita</td></tr>
-          <tr><td><code>PLATFORM_TRANSPORT</code></td><td>transporte de la RPC</td><td><code>auto</code> (default) = SQL si hay conexión y driver <code>supabase</code>; <code>http</code>/<code>sql</code> para forzar</td></tr>
+          <tr><td>La verificación no da PASS 94/94</td><td><strong>No enciendas nada.</strong> El comando dice qué tabla difiere. Volvés a copiar y verificás de nuevo. Turso sigue intacta.</td></tr>
+          <tr><td>Un comando se queda pensando para siempre</td><td>Estás usando la URL del pooler (6543). Cambiala por la de <strong>5432</strong>.</td></tr>
+          <tr><td>La app no conecta después del cambio</td><td>Revisá que <code>DB_DRIVER=supabase</code> y <code>SUPABASE_DB_URL</code> estén en el deploy correcto, y volvé a desplegar.</td></tr>
+          <tr><td>El worker no sincroniza</td><td>Falta <code>SUPABASE_DB_URL</code> en Dokploy, o el servicio no se reinició. El log lo dice.</td></tr>
+          <tr><td>Aparecen tareas repetidas</td><td>No debería: el identificador de cada tarea es el mismo. Revisá que no quede un segundo worker viejo apuntando a Turso.</td></tr>
+          <tr><td>Algo raro en general</td><td><strong>Volver atrás:</strong> <code>DB_DRIVER=libsql</code> en Vercel y en Dokploy, y redesplegá. Dos minutos, sin pérdida.</td></tr>
         </tbody>
       </table>
 
-      <h2>6 · Checklist ejecutable</h2>
-      <pre><code># Fase 0 · staging (repetir hasta PASS)
-SUPABASE_DB_URL_DIRECT=&lt;directa&gt; npx drizzle-kit migrate
-# slices 01→04 a mano en el SQL Editor (como owner)
-TURSO_DATABASE_URL=&lt;turso&gt; TURSO_AUTH_TOKEN=&lt;token&gt; \
-SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/migrate-data-to-supabase.ts
-SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/verify-data-parity.ts
-# slice-05 a mano
-DB_DRIVER=supabase SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/verify-wordle.ts
-DB_DRIVER=supabase SUPABASE_DB_URL=&lt;staging&gt; npx tsx scripts/sync-worker.ts --once
-
-# Fase 1 · producción (dentro de la ventana)
-#   1. parar el worker · pausar el deploy de Vercel
-#   2. mismos comandos contra la URL de producción
-#   3. verify-data-parity → PASS 94/94
-#   4. slice-05
-#   5. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
-#   6. smoke del punto 7 · descongelar
-#
-# No hay paso de "limpiar el solape": el transporte SQL recompone el timestamp
-# byte a byte como PostgREST, así que el event_id del solape es el mismo y el
-# upsert pisa la fila existente en vez de duplicarla.</code></pre>
-
-      <h2>7 · Smoke después del flip</h2>
+      <h2>Recomendaciones</h2>
       <ul>
-        <li>Login con Google (usa <code>login_logs</code> + IP intel).</li>
-        <li><code>/</code> y <code>/seguimiento</code> (baches del día).</li>
-        <li>Justificar un bache y anularlo.</li>
-        <li><code>/analytics</code> (tiempo neto y efectivo por iniciativa).</li>
-        <li><code>/captchas</code> (histórico).</li>
-        <li><code>/mis-tareas/wordle</code> (partida completa).</li>
-        <li>Worker: <code>/health</code> del intake y un <code>--once</code> limpio.</li>
+        <li><strong>Un solo worker encendido</strong> durante la prueba. Dos workers con drivers distintos escriben en dos bases y eso sí es un problema.</li>
+        <li><strong>No borres Turso</strong> hasta que pase una semana completa sin incidentes.</li>
+        <li><strong>Si podés ensayar antes</strong>, hacelo en un proyecto de Supabase de prueba, nunca en producción: así no quedan filas viejas cuando hacés la copia real.</li>
+        <li><strong>Anotá la hora del corte</strong> y el resultado de la verificación. Si algo se investiga después, ese dato vale oro.</li>
+        <li><strong>Probá el login primero.</strong> Si el login funciona, el resto de la app ya tiene base.</li>
+        <li><strong>No cambies nada más ese día.</strong> Un cambio a la vez: si algo falla, sabés qué fue.</li>
       </ul>
 
-      <h2>8 · Rollback</h2>
-      <div class="note bad">
-        Mientras Turso exista y no se borre, el rollback es una variable: <code>DB_DRIVER=libsql</code>. Sin pérdida:
-        el cutover es aditivo y la copia es de solo lectura sobre Turso.
-      </div>
+      <h2>Las variables, de un vistazo</h2>
+      <table>
+        <thead><tr><th>Variable</th><th>Dónde va</th><th>Para qué</th></tr></thead>
+        <tbody>
+          <tr><td><code>DB_DRIVER=supabase</code></td><td>Vercel <strong>y</strong> Dokploy</td><td>le dice al sistema que use Supabase en vez de Turso</td></tr>
+          <tr><td><code>SUPABASE_DB_URL</code></td><td>Vercel <strong>y</strong> Dokploy</td><td>la conexión del día a día (puerto 5432)</td></tr>
+          <tr><td><code>SUPABASE_DB_URL_DIRECT</code></td><td>solo tu máquina (para migrar)</td><td>la conexión que crea las tablas</td></tr>
+          <tr><td><code>TURSO_DATABASE_URL</code> / <code>TURSO_AUTH_TOKEN</code></td><td>solo tu máquina (para copiar)</td><td>de dónde salen los datos; no se usan después</td></tr>
+          <tr><td><code>SUPABASE_URL</code> / <code>SERVICE_ROLE_KEY</code></td><td>Dokploy (worker)</td><td>acceso a la API de Supabase; no es una conexión de base</td></tr>
+          <tr><td><code>PLATFORM_TRANSPORT</code></td><td>opcional</td><td>fuerza cómo se lee la plataforma: automático, SQL o HTTP</td></tr>
+        </tbody>
+      </table>
 
       <footer>
-        Fuente versionada del runbook: <code>docs/supabase-cutover.md</code>. Este HTML es la vista imprimible del
-        mismo contenido (los diagramas se renderizan con Mermaid desde CDN, necesita internet la primera vez).
+        Versión técnica y fuente versionada: <code>docs/supabase-cutover.md</code>. Los diagramas se dibujan con Mermaid
+        desde CDN, así que necesitan internet la primera vez que abrís el archivo.
       </footer>
     </main>
 

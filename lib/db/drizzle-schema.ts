@@ -1036,7 +1036,10 @@ export const initiativeDeliveryDaily = tracker.table(
     firstStartAt: timestamp("first_start_at", { withTimezone: true, mode: "string" }),
     // 104: valid gross seconds (spans crossing ART midnight excluded).
     // `sum_duration` stays untouched for the previous consumers.
-    sumValidDuration: integer("sum_valid_duration").notNull().default(0),
+    // DOUBLE, not integer: it is a computed duration and the fold produces
+    // fractional seconds (the real data has 29822.49); an int4 column rejects
+    // the writer's value.
+    sumValidDuration: doublePrecision("sum_valid_duration").notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
@@ -1107,7 +1110,9 @@ export const initiativeDailyGapStats = tracker.table(
     artDate: date("art_date", { mode: "string" }).notNull(),
     schemaId: text("schema_id").notNull(),
     rpcUsername: text("rpc_username").notNull(),
-    bacheSeconds: integer("bache_seconds").notNull(),
+    // Computed gap seconds: DOUBLE for the same reason as sum_valid_duration -
+    // the fold produces fractional seconds and int4 rejects them.
+    bacheSeconds: doublePrecision("bache_seconds").notNull(),
     bacheCount: integer("bache_count").notNull(),
     computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
   },

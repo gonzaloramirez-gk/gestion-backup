@@ -43,6 +43,13 @@
       "when": 1793629208034,
       "tag": "0005_breezy_ravenous",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1793710512429,
+      "tag": "0006_goofy_thunderball",
+      "breakpoints": true
     }
   ]
 }

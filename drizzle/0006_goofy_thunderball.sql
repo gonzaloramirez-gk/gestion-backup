@@ -1,0 +1,2 @@
+ALTER TABLE "tracker"."initiative_daily_gap_stats" ALTER COLUMN "bache_seconds" SET DATA TYPE double precision;--> statement-breakpoint
+ALTER TABLE "tracker"."initiative_delivery_daily" ALTER COLUMN "sum_valid_duration" SET DATA TYPE double precision;

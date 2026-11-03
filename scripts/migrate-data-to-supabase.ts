@@ -1,18 +1,23 @@
 /**
- * Copies every DATA table from the LOCAL data/tracker.db file into TEST
- * Supabase via Drizzle — never touches remote Turso (this module never imports
- * lib/db/connection or lib/db/query; it opens a snapshot COPY of the local
- * file, so the live database file is never even opened for reading). The two
- * deliberate exclusions (ephemeral queue, engine backfill bookkeeping) are
- * documented at the end of the spec list.
+ * Copies every DATA table from the libsql SOURCE into the Postgres target via
+ * Drizzle.
+ *
+ * SOURCE (env-driven):
+ *   - `TURSO_DATABASE_URL` (+ `TURSO_AUTH_TOKEN`): the production database,
+ *     opened READ-ONLY. This script never writes back to it.
+ *   - otherwise: a snapshot COPY of the local `data/tracker.db` (the live file
+ *     is never opened for reading), which is what a rehearsal uses.
  *
  * - Parent-first order (respects FKs, including the >63-char truncated FK
  *   name on vacation_supervisor_blocks — verified separately below).
- * - Chunks of 500 rows per INSERT statement.
+ * - Bulk load: one transaction and 1000-row chunks per table, with
+ *   `synchronous_commit=off` for that transaction. A failed table rolls back
+ *   whole, so a half-copied table cannot happen.
  * - Idempotent: every table has a PK/unique target, so re-runs are
  *   ON CONFLICT DO NOTHING no-ops (the script asserts from the snapshot
  *   that no table lacks unique, and reports any that does).
- * - Parity: prints sqlite vs pg-before vs pg-after per table.
+ * - Parity: prints sqlite vs pg-before vs pg-after per table. This is a COUNT
+ *   check only; the value-level 1:1 proof is `scripts/verify-data-parity.ts`.
  *
  * Reads .env.local on its own; only env var NAMES appear in output.
  * Usage:
@@ -107,13 +112,6 @@ async function pgCount(db: DrizzleDb, table: PgTable): Promise<number> {
   return Number((rows[0] as unknown as { n: number })?.n ?? 0);
 }
 
-async function insertChunk(db: DrizzleDb, spec: TableSpec, chunk: Record<string, unknown>[]): Promise<void> {
-  await db
-    .insert(spec.table as never)
-    .values(chunk as never)
-    .onConflictDoNothing({ target: spec.target as never });
-}
-
 async function main(): Promise<void> {
   loadLocalEnv();
   if (!process.env.SUPABASE_DB_URL && !process.env.DATABASE_URL) {
@@ -129,19 +127,27 @@ async function main(): Promise<void> {
   );
   const dryRun = args.includes("--dry-run");
 
-  // Snapshot copy of the LOCAL file: the live data/tracker.db is never opened.
-  const source = join(process.cwd(), "data", "tracker.db");
-  if (!existsSync(source) || statSync(source).size === 0) {
-    console.error("BLOCKED — data/tracker.db is missing or empty (local file only, remote Turso untouched).");
-    console.error("Fallback: run the dev seeds first, then re-run this script.");
-    process.exit(2);
+  // SOURCE: production Turso when TURSO_DATABASE_URL is set, otherwise the local
+  // replica (needed for a rehearsal). Reading remote is READ-ONLY and the only
+  // network call this script makes; nothing is ever written back to Turso.
+  const remote = process.env.TURSO_DATABASE_URL;
+  let lite: Client;
+  if (remote) {
+    lite = createClient({ url: remote, authToken: process.env.TURSO_AUTH_TOKEN });
+    console.log(`SOURCE — Turso remoto (${remote.replace(/\/\/[^@]*@/, "//***@").split("?")[0]})`);
+  } else {
+    // Snapshot copy of the LOCAL file: the live data/tracker.db is never opened.
+    const source = join(process.cwd(), "data", "tracker.db");
+    if (!existsSync(source) || statSync(source).size === 0) {
+      console.error("BLOCKED — data/tracker.db is missing or empty, and TURSO_DATABASE_URL is not set.");
+      process.exit(2);
+    }
+    mkdirSync(join(tmpdir(), "tracker-migrate"), { recursive: true });
+    const snapshot = join(tmpdir(), "tracker-migrate", `tracker-snapshot-${Date.now()}.db`);
+    copyFileSync(source, snapshot);
+    console.log(`SNAPSHOT — local data/tracker.db copied (${statSync(snapshot).size} bytes), reading the copy.`);
+    lite = createClient({ url: `file:${snapshot}` });
   }
-  mkdirSync(join(tmpdir(), "tracker-migrate"), { recursive: true });
-  const snapshot = join(tmpdir(), "tracker-migrate", `tracker-snapshot-${Date.now()}.db`);
-  copyFileSync(source, snapshot);
-  console.log(`SNAPSHOT — local data/tracker.db copied (${statSync(snapshot).size} bytes), reading the copy.`);
-
-  const lite: Client = createClient({ url: `file:${snapshot}` });
 
   // Parent-first (FK-safe) order.
   const specs: TableSpec[] = [
@@ -351,7 +357,7 @@ async function main(): Promise<void> {
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
       doneCount: num0(r.done_count), retryCount: num0(r.retry_count), sumDuration: num0(r.sum_duration),
       rpcFullName: str(r.rpc_full_name), lastSubmittedAt: str(r.last_submitted_at),
-      firstStartAt: str(r.first_start_at), sumValidDuration: int0(r.sum_valid_duration),
+      firstStartAt: str(r.first_start_at), sumValidDuration: num(r.sum_valid_duration),
     }) },
     { name: "initiative_delivery_hourly", table: T("initiative_delivery_hourly"), target: C("initiative_delivery_hourly", "artDate", "schemaId", "rpcUsername", "hour"), map: (r) => ({
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
@@ -360,6 +366,12 @@ async function main(): Promise<void> {
     { name: "initiative_user_time_days", table: T("initiative_user_time_days"), target: C("initiative_user_time_days", "artDate", "source", "scopeId", "userKey"), map: (r) => ({
       artDate: str(r.art_date), source: str(r.source), scopeId: str(r.scope_id), userKey: str(r.user_key),
       unionSeconds: num0(r.union_seconds), intervalsJson: str(r.intervals_json), computedAt: str(r.computed_at),
+      // 114/116: without these the copy left the net/effective aggregates NULL
+      // on Postgres and every historical read fell back to re-deriving them
+      // (or read nothing at all).
+      netSeconds: num(r.net_seconds), netIntervalsJson: str(r.net_intervals_json),
+      effectiveUnionSeconds: num(r.effective_union_seconds), effectiveIntervalsJson: str(r.effective_intervals_json),
+      netEffectiveSeconds: num(r.net_effective_seconds), netEffectiveIntervalsJson: str(r.net_effective_intervals_json),
     }) },
     // Same rule as initiative_delivery_daily above: the aggregates/projection
     // below are populated on the libsql side by JS folds and the projection
@@ -376,7 +388,7 @@ async function main(): Promise<void> {
     }) },
     { name: "initiative_daily_gap_stats", table: T("initiative_daily_gap_stats"), target: C("initiative_daily_gap_stats", "artDate", "schemaId", "rpcUsername"), map: (r) => ({
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
-      bacheSeconds: int0(r.bache_seconds), bacheCount: int0(r.bache_count),
+      bacheSeconds: num(r.bache_seconds), bacheCount: int0(r.bache_count),
       computedAt: str(r.computed_at),
     }) },
     { name: "initiative_delivery_projection", table: T("initiative_delivery_projection"), target: C("initiative_delivery_projection", "artDate", "schemaId", "rpcUsername", "chunkIndex"), map: (r) => ({
@@ -419,6 +431,13 @@ async function main(): Promise<void> {
     { name: "login_logs", table: T("login_logs"), target: C("login_logs", "id"), map: (r) => ({
       id: str(r.id), personId: str(r.person_id), email: str(r.email), loggedInAt: str(r.logged_in_at),
       ip: str(r.ip), location: str(r.location), userAgent: str(r.user_agent), matched: num0(r.matched),
+      // IP intel (migration 108): without these 11 columns the copy silently
+      // dropped every VPN/proxy verdict, which is exactly the geo/risk history
+      // the supervisor alert reads.
+      ipCountry: str(r.ip_country), ipAsn: str(r.ip_asn), ipOrg: str(r.ip_org),
+      ipIsVpn: num(r.ip_is_vpn), ipIsProxy: num(r.ip_is_proxy), ipVerdict: str(r.ip_verdict),
+      ipScore: num(r.ip_score), ipConfidence: num(r.ip_confidence), ipSignals: str(r.ip_signals),
+      ipRequestId: str(r.ip_request_id), ipRisk: str(r.ip_risk),
     }) },
     // Late-warning feature (096). employee_warning_meta is the rollout KV;
     // employee_login_days is one first-login per (person, ART day) and
@@ -690,11 +709,21 @@ async function main(): Promise<void> {
       const sqliteCount = liteRows.rows.length;
       const before = await pgCount(db, spec.table);
       if (!dryRun && sqliteCount > 0) {
-        const CHUNK = 500;
+        // Bulk load: one TRANSACTION per table (one WAL flush per table instead
+        // of one per chunk), bigger chunks, and `synchronous_commit=off` for the
+        // duration of that transaction. A failure rolls the whole table back,
+        // so a partially copied table is impossible.
+        const CHUNK = 1000;
         const mapped = (liteRows.rows as unknown as Row[]).map(spec.map);
-        for (let i = 0; i < mapped.length; i += CHUNK) {
-          await insertChunk(db, spec, mapped.slice(i, i + CHUNK));
-        }
+        await db.transaction(async (tx) => {
+          await tx.execute(sql`set local synchronous_commit = off`);
+          for (let i = 0; i < mapped.length; i += CHUNK) {
+            await tx
+              .insert(spec.table as never)
+              .values(mapped.slice(i, i + CHUNK) as never)
+              .onConflictDoNothing({ target: spec.target as never });
+          }
+        });
       }
       const after = dryRun ? before : await pgCount(db, spec.table);
       // Clean first run: after == before + sqlite. Idempotent re-run:

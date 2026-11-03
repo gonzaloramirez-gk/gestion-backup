@@ -792,6 +792,39 @@ Esto destapó un **bloqueo de despliegue**: el worker exigía `TURSO_DATABASE_UR
 **siempre**, así que un deploy con `DB_DRIVER=supabase` no podía ni arrancar. Ahora valida las
 credenciales del driver que realmente usa, y loguea cuál es.
 
+## Migración de datos 1:1 (verificada por contenido)
+
+La copia (`scripts/migrate-data-to-supabase.ts`) ahora:
+- **Lee de producción** cuando `TURSO_DATABASE_URL` está seteada (solo lectura; nunca escribe en Turso);
+  si no, usa la réplica local `data/tracker.db`.
+- **Carga en bloque**: una transacción por tabla, chunks de 1000 filas y `synchronous_commit=off`
+  durante esa transacción. Una tabla que falla se revierte entera.
+- No redondea: `bache_seconds` y `sum_valid_duration` pasaron a `double precision` (migración `0006`),
+  porque el fold produce fracciones y la columna `integer` **las rechazaba también en escritura** — no
+  era solo un problema de la copia.
+
+La prueba de fidelidad es `scripts/verify-data-parity.ts`: lee **todas** las filas de los dos lados,
+canonicaliza con la misma función y compara dos checksums conmutativos de 64 bits por tabla (conteo +
+contenido, independiente del orden). Reglas de canonicalización: números a 6 decimales (float8 vs
+REAL), bigint como número (postgres.js lo devuelve string), timestamps sin zona interpretados como UTC,
+fechas solas comparadas como día, y **columnas identity excluidas** (`deliveries.seq`, `task_sheet_rows.id`:
+Postgres las regenera).
+
+Resultado en el ensayo: **PASS 94/94**, con tres avisos honestos:
+
+```
+WARN tracking_records: el origen tiene `focus`, `next_follow_up_date` que el schema no declara (no se copian)
+WARN tracking_tasks:   el origen tiene `due_date`, `owner`, `status` que el schema no declara (no se copian)
+WARN initiative_deliveries: el destino tiene `seq` sin origen (identity, se regenera)
+```
+Los cinco campos de `tracking_*` son **drift de producción**: existen en la base real pero ninguna
+migración ni tipo del código los declara, y nada los lee. Se pierden, y queda escrito.
+
+La verificación por contenido encontró **cuatro huecos reales** en la copia, todos corregidos:
+`login_logs` no llevaba las 11 columnas `ip_*` (108), e `initiative_user_time_days` no llevaba las 6 de
+net/effective (114/116) — o sea que el histórico de riesgo de IP y los tiempos netos llegaban vacíos.
+
+
 
 
 

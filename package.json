@@ -15,6 +15,7 @@
     "verify:drizzle": "tsx scripts/verify-drizzle-repos.ts",
     "verify:driver": "tsx scripts/verify-driver-switch.ts",
     "db:check": "drizzle-kit check",
+    "db:drift": "node scripts/check-schema-drift.mjs",
     "migrate:supabase": "tsx scripts/migrate-data-to-supabase.ts",
     "seed:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/seed-manual-loads.ts",
     "sync:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts",

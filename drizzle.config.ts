@@ -51,7 +51,9 @@ if (!url) {
 
 export default defineConfig({
   schema: "./lib/db/drizzle-schema.ts",
-  out: "./drizzle",
+  // Overridable so the drift guard can generate into a temp copy instead of
+  // mutating the real migration folder.
+  out: process.env.DRIZZLE_OUT ?? "./drizzle",
   dialect: "postgresql",
   dbCredentials: { url },
   // WHY schemaFilter EXISTS EVEN THOUGH `generate` IGNORES IT

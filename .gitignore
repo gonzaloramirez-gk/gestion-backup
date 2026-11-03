@@ -57,3 +57,6 @@ skills-lock.json
 # dev-only seed (PM admin/admin)
 /scripts/seed-dev-pm.ts
 scripts/*.worker.gs
+
+# Temporary migration copy used by scripts/check-schema-drift.mjs
+.drizzle-drift-*

@@ -383,11 +383,13 @@ ${renderEr(list)}
       h2 { font-size:19px; margin:46px 0 6px; }
       p { margin:6px 0 14px; color:#374151; }
       .sub { color:var(--muted); font-size:13.5px; }
-      .diagram { position:relative; border:1px solid var(--line); border-radius:12px; background:var(--soft); overflow:hidden; height:72vh; min-height:420px; }
+      .diagram { position:relative; border:1px solid var(--line); border-radius:12px; background:var(--soft); overflow:auto; height:72vh; min-height:420px; }
+      .diagram.is-zoomable { overflow:hidden; }
       .diagram .tools { position:absolute; top:10px; right:10px; z-index:6; display:flex; gap:6px; }
       .diagram .tools button { font:600 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif; color:var(--ink); background:#fff; border:1px solid var(--line); border-radius:7px; padding:7px 10px; cursor:pointer; box-shadow:0 1px 2px rgba(15,23,42,0.06); }
       .diagram .tools button:hover { background:#f3f4f6; }
       .diagram svg { display:block; width:100%; height:100%; cursor:grab; touch-action:none; }
+      .diagram.is-zoomable pre.mermaid { width:100%; height:100%; margin:0; padding:0; display:block; overflow:hidden; }
       .diagram svg:active { cursor:grabbing; }
       .diagram:fullscreen { height:100vh; max-height:none; border:0; border-radius:0; background:#fff; }
       .diagram:fullscreen .tools { top:14px; right:16px; }
@@ -478,10 +480,19 @@ ${sections}
         const svg = container.querySelector("svg");
         if (!svg) continue;
         svg.removeAttribute("style");
+        // Explicit pixel size from the CONTAINER (not "100%"): the SVG's parent
+        // is a <pre> with auto height, so a percentage resolves against the
+        // diagram's natural height and gets clipped to the top half. With a
+        // concrete viewport, fit() can scale the whole figure into the box.
+        const width = Math.max(1, container.clientWidth);
+        const height = Math.max(1, container.clientHeight);
+        svg.setAttribute("width", String(width));
+        svg.setAttribute("height", String(height));
         svg.style.width = "100%";
         svg.style.height = "100%";
         svg.style.maxWidth = "none";
         if (!window.svgPanZoom) continue;
+        container.classList.add("is-zoomable");
         const panZoom = window.svgPanZoom(svg, {
           zoomEnabled: true,
           controlIconsEnabled: true,
@@ -492,13 +503,25 @@ ${sections}
           minZoom: 0.15,
           maxZoom: 12,
         });
-        panners.set(container, panZoom);
+        const entry = {
+          panZoom,
+          fit: () => {
+            const w = Math.max(1, container.clientWidth);
+            const h = Math.max(1, container.clientHeight);
+            svg.setAttribute("width", String(w));
+            svg.setAttribute("height", String(h));
+            panZoom.resize();
+            panZoom.fit();
+            panZoom.center();
+          },
+        };
+        panners.set(container, entry);
 
-        container.querySelector('[data-action="fit"]')?.addEventListener("click", () => {
-          panZoom.resize();
-          panZoom.fit();
-          panZoom.center();
-        });
+        // Run fit/center once layout has settled: at init the container may not
+        // have its final height yet (fullscreen, web font, viewport resize).
+        requestAnimationFrame(() => entry.fit());
+
+        container.querySelector('[data-action="fit"]')?.addEventListener("click", () => entry.fit());
         container.querySelector('[data-action="fullscreen"]')?.addEventListener("click", () => {
           if (document.fullscreenElement === container) {
             document.exitFullscreen?.().catch(() => {});
@@ -509,21 +532,17 @@ ${sections}
       }
 
       // Exposed for debugging and for automated checks.
-      window.__schemaPanners = [...panners.values()];
+      window.__schemaPanners = [...panners.values()].map((entry) => entry.panZoom);
 
       document.addEventListener("fullscreenchange", () => {
         const container = document.fullscreenElement;
-        const panZoom = container ? panners.get(container) : undefined;
-        if (!panZoom) return;
-        requestAnimationFrame(() => {
-          panZoom.resize();
-          panZoom.fit();
-          panZoom.center();
-        });
+        const entry = container ? panners.get(container) : undefined;
+        if (!entry) return;
+        requestAnimationFrame(() => entry.fit());
       });
 
       window.addEventListener("resize", () => {
-        for (const panZoom of panners.values()) panZoom.resize();
+        for (const entry of panners.values()) entry.panZoom.resize();
       });
     </script>
   </body>

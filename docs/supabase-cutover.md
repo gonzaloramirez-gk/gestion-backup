@@ -107,7 +107,7 @@ flowchart TD
 
     subgraph F1["Fase 1 · Ventana de mantenimiento (producción)"]
         B0["CONGELAR escrituras<br/>parar worker + pausar deploy Vercel"]
-        B0 --> B1["DDL: drizzle-kit migrate<br/>0000 → 0006"]
+        B0 --> B1["DDL: drizzle-kit migrate<br/>0000 → 0007"]
         B1 --> B2["slices 01 → 04<br/>como owner"]
         B2 --> B3["Copiar datos<br/>Turso (solo lectura) → tracker"]
         B3 --> B4["verify-data-parity<br/>94/94"]
@@ -192,7 +192,7 @@ siguen leyendo y escribiendo en `public` sin enterarse del cutover.
 
 ```mermaid
 flowchart LR
-    D["DDL<br/>drizzle/0000 → 0006"] --> S["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
+    D["DDL<br/>drizzle/0000 → 0007"] --> S["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
     S --> C["datos reales<br/>Turso → tracker"]
     C --> V["verify-data-parity"]
     V --> F["slice-05<br/>seeds"]

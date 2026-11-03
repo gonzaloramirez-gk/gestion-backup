@@ -230,6 +230,9 @@ TURSO_DATABASE_URL=<turso> TURSO_AUTH_TOKEN=<token> \
 SUPABASE_DB_URL=<staging> npx tsx scripts/migrate-data-to-supabase.ts
 SUPABASE_DB_URL=<staging> npx tsx scripts/verify-data-parity.ts
 # slice-05 a mano
+# slice-06 (OPCIONAL, no bloquea el cutover): habilita pg_cron, pg_net y
+#   pg_stat_statements. Solo hace falta cuando se muevan jobs a Supabase o
+#   para diagnosticar consultas lentas.
 DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/verify-wordle.ts
 DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/sync-worker.ts --once
 

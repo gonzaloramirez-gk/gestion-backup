@@ -200,3 +200,27 @@ export function getPostgresSslMode(): PostgresSslMode {
       `Postgres with no certificate.`,
   );
 }
+
+/**
+ * Optional server-side statement timeout, in milliseconds.
+ *
+ * Unset means "no timeout", which is Postgres' own default: the data-copy and
+ * parity scripts issue full-table scans that legitimately take minutes, and a
+ * blanket default would abort them. The app deployment SHOULD set it (30_000 is
+ * a reasonable value) so a runaway query cannot hold a pooled connection
+ * forever. `0` disables it explicitly.
+ */
+export function getStatementTimeoutMs(): number | null {
+  const raw = optional("SUPABASE_DB_STATEMENT_TIMEOUT_MS");
+  if (!raw) return null;
+  // `Number`, not `parseInt`: "30000abc" and "1.5" must be rejected, not
+  // silently truncated into a valid-looking timeout.
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(
+      `Invalid environment variable SUPABASE_DB_STATEMENT_TIMEOUT_MS: expected a non-negative ` +
+        `integer (milliseconds), got "${raw}".`,
+    );
+  }
+  return parsed === 0 ? null : parsed;
+}

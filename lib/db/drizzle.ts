@@ -56,6 +56,7 @@ import {
   getPostgresSslMode,
   getRuntimeConnectionMode,
   getRuntimeDatabaseUrl,
+  getStatementTimeoutMs,
 } from "./env";
 
 export type DrizzleDb = PostgresJsDatabase<typeof schema>;
@@ -88,20 +89,30 @@ const globalForDrizzle = globalThis as typeof globalThis & {
  *   named postgres.js option (not part of the `connection` bag, which is
  *   reserved for raw GUCs — an unrecognized key there risks being rejected).
  */
-function clientOptions(purpose: "runtime" | "migrations") {
+function clientOptions(purpose: "runtime" | "migrations", mode: ReturnType<typeof classifyConnection>) {
   // postgres.js takes `false` to mean "no TLS"; its string values describe a
   // REQUIRED TLS mode. Mapping here keeps the env vocabulary ("require" |
   // "prefer" | "disable") out of the driver's.
   const sslMode = getPostgresSslMode();
+  const statementTimeoutMs = getStatementTimeoutMs();
   return {
-    // Supabase's pooler rejects the extended query protocol's named prepared
-    // statements; without this, a pooled connection fails at execute time.
-    prepare: false,
+    // Prepared statements are only unsafe under the transaction-mode pooler,
+    // and both callers refuse that mode before reaching here. Leaving them on
+    // avoids a parse/plan per query on the modes actually supported.
+    prepare: mode !== "transaction-pooler",
     // Hosted Supabase always speaks TLS; a local rehearsal cluster may not have
     // a certificate, which is what SUPABASE_DB_SSL=disable is for.
     ssl: sslMode === "disable" ? (false as const) : sslMode,
     max: getMaxPoolConnections(),
     application_name: purpose === "runtime" ? "tracker-app" : "tracker-migrations",
+    // Seconds. A dead backend is detected in ~10s instead of hanging a request.
+    connect_timeout: 10,
+    // Seconds. Sockets the pool is not using are closed, which matters on a
+    // serverless host that keeps instances warm between requests.
+    idle_timeout: 30,
+    // Seconds. Recycles connections so a long-lived process never keeps a
+    // half-broken socket, a stale DNS result or a stale plan cache forever.
+    max_lifetime: 30 * 60,
     // Startup-packet parameters (postgres.js `connection` option). The value is
     // the same for pooled and direct connections, so the two paths cannot
     // disagree about which schema the raw SQL resolves against.
@@ -113,6 +124,12 @@ function clientOptions(purpose: "runtime" | "migrations") {
       // and `date` round-trips could shift a day. Pinning it in the startup
       // packet makes every connection agree, exactly like `search_path`.
       timezone: "UTC",
+      // Milliseconds (GUC). Kills a transaction abandoned mid-flight so it
+      // cannot hold row locks and a pool slot until the socket dies.
+      idle_in_transaction_session_timeout: 60_000,
+      // Opt-in: the copy/parity scripts run full-table scans that legitimately
+      // take minutes, so there is no safe blanket default.
+      ...(statementTimeoutMs === null ? {} : { statement_timeout: statementTimeoutMs }),
     },
   } as const;
 }
@@ -136,7 +153,7 @@ function runtimeClient(): ReturnType<typeof postgres> {
     );
   }
 
-  return postgres(url, clientOptions("runtime"));
+  return postgres(url, clientOptions("runtime", mode));
 }
 
 /**
@@ -181,7 +198,7 @@ export function getDrizzleDirectDb(): DrizzleDb {
           `Supabase dashboard's "Direct connection" row. See .env.example.`,
       );
     }
-    globalForDrizzle.__trackerDrizzleDirectClient = postgres(url, clientOptions("migrations"));
+    globalForDrizzle.__trackerDrizzleDirectClient = postgres(url, clientOptions("migrations", mode));
     globalForDrizzle.__trackerDrizzleDb ??= drizzle(globalForDrizzle.__trackerDrizzleDirectClient, {
       schema,
     });

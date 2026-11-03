@@ -30,10 +30,18 @@ loadLocalEnv();
 // the URL used to create the schema, so an indirect or pooled connection here
 // is the difference between a migration that completes and one that hangs with
 // no output.
+const command = process.argv[2] ?? "";
+// `generate` and `check` never open a connection: they diff the schema files
+// against the migration folder. Requiring a real URL there would make CI (and a
+// local drift check) impossible without production secrets, so an explicit
+// offline placeholder is used instead. Every command that DOES connect
+// (`migrate`, `push`, `pull`, `studio`) still refuses to run without one.
+const offline = command === "generate" || command === "check";
 const url =
   process.env.SUPABASE_DB_URL_DIRECT ||
   process.env.SUPABASE_DB_URL ||
-  process.env.DATABASE_URL;
+  process.env.DATABASE_URL ||
+  (offline ? "postgres://offline@localhost:5432/offline" : "");
 if (!url) {
   throw new Error(
     "Missing SUPABASE_DB_URL_DIRECT (preferred: direct connection for migrations) or " +

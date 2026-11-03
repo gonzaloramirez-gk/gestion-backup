@@ -445,12 +445,21 @@ export function buildSingleModalGaps(
       justifications: exact?.justifications ?? [],
       ...(gap.kind === "self" && gap.pieces && gap.pieces.length > 1
         ? {
-            pieces: gap.pieces.map((p) => ({
-              from: toArgTime(new Date(p.fromMs)),
-              to: toArgTime(new Date(p.toMs)),
-              minutes: bacheMinutes(p.seconds),
-              cuts: [...p.cuts],
-            })),
+            // Solo tramos legibles: las piezas de 0′ (microcortes por cobertura
+            // prorrateada) no se listan — el bache muestra su total y, si hay
+            // más de un tramo real, recién ahí el desglose.
+            ...(gap.pieces.filter((p) => p.seconds >= 60).length > 1
+              ? {
+                  pieces: gap.pieces
+                    .filter((p) => p.seconds >= 60)
+                    .map((p) => ({
+                      from: toArgTime(new Date(p.fromMs)),
+                      to: toArgTime(new Date(p.toMs)),
+                      minutes: bacheMinutes(p.seconds),
+                      cuts: [...p.cuts],
+                    })),
+                }
+              : null),
             ...(gap.cuts && gap.cuts.length > 0 ? { cuts: [...gap.cuts] } : { cuts: [...(gap.pieces[0]?.cuts ?? [])] }),
           }
         : null),
@@ -1015,12 +1024,12 @@ export function MemberDayDialog({
                               Justificado
                             </span>
                           ) : null}
-                          {gap.pieces && gap.pieces.length > 1 ? (
+                          {(gap.cuts?.length ?? 0) > 0 ? (
                             <span
                               title="El bache cruza una pausa: se cuenta neto por tramos, nunca continuo"
                               className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                             >
-                              {pauseCutHeaderLabel(gap.cuts ?? gap.pieces[0]?.cuts ?? [])}
+                              {pauseCutHeaderLabel(gap.cuts ?? [])}
                             </span>
                           ) : null}
                           {gap.fromInitiative || gap.toInitiative ? (

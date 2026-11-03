@@ -415,6 +415,27 @@ describe("tolerancia de la iniciativa vista (paridad buckets/header)", () => {
 })
 
 /**
+ * Legibilidad (2026-11-03, caso Santiago Salinas): la cobertura prorrateada
+ * parte el hueco en decenas de microtramos y el modal listaba 33 filas de "0′".
+ * El desglose solo lleva tramos ≥ 1′; el resto no se lista (los totales no
+ * cambian).
+ */
+describe("desglose legible: el modal nunca lista tramos de 0′", () => {
+  it("un self partido por el almuerzo conserva sus 2 tramos reales", () => {
+    taskSeq = 4000
+    // 10:50→11:25 cruza el break 11:00–11:15: neto 20′ en dos tramos de 10′.
+    const rows = [task(10, 50, 0, 60), task(11, 25, 0, 2100)]
+    const modal = buildSingleModalGaps(rows, DAY, [], [], [])
+    const gap = modal.gaps[0]
+    assert.ok(gap, "el self que cruza el almuerzo es bache")
+    assert.equal(gap.pieces?.length, 2, "los dos tramos netos reales siguen visibles")
+    for (const piece of gap.pieces ?? []) {
+      assert.ok(piece.minutes >= 1, `tramo ${piece.from}-${piece.to} tiene que tener ≥ 1′`)
+    }
+  })
+})
+
+/**
  * Reuniones de Calendar (2026-11-03, caso Maria Moyano): el header/timeline ya
  * las resta del hueco (`buildDayTimeline` → `buildNetGaps({ busy })`), pero el
  * modal armaba su lista ≥10′ sin esa data y contaba los minutos de reunión como

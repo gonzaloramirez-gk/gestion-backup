@@ -673,6 +673,9 @@ export function MemberTimeline({
     pendingParts.length > 0
       ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas pendientes"
+  // Filas del listado: los tramos sub-minuto (microcortes de cobertura) no se
+  // listan; un justificado siempre se ve.
+  const visibleGaps = timeline.gaps.filter((gap) => gap.seconds >= 60 || gap.justified === true)
 
   return (
     <div>
@@ -868,18 +871,24 @@ export function MemberTimeline({
 
       {/* Cards cronológicas por bache, sincronizadas con la barra (solo
           drill-down). El almuerzo y los breaks no tienen card: quedan como
-          tramo gris. */}
-      {!compact && timeline.gaps.length > 0 ? (
+          tramo gris. Los tramos de 0′ (microcortes de cobertura prorrateada) no
+          se listan: eran decenas de filas ilegibles (Santiago Salinas
+          2026-11-03). Un justificado siempre se lista. */}
+      {!compact && visibleGaps.length > 0 ? (
         <div className="mt-3 space-y-1.5">
-          {timeline.gaps.map((gap) => {
+          {visibleGaps.map((gap) => {
             const covered = gap.coveredBySwitch === true
             const justified = gap.justified === true
             const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const gapKey = `${gap.fromIso}|${gap.toIso}`
             const highlighted = highlightedGap === gapKey
             // Cortes UI: el self partido en barra mantiene UNA card (totales
-            // intactos) con nota "corta en …" + subfilas por tramo neto.
-            const cuts = gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
+            // intactos) con nota "corta en …" + subfilas por tramo neto. Solo
+            // los tramos de ≥1′: los microcortes de 0′ (cobertura prorrateada)
+            // hacían la lista ilegible (caso Santiago Salinas 2026-11-03).
+            const allCuts = gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
+            const cuts = allCuts ? allCuts.filter((piece) => piece.seconds >= 60) : null
+            const showCuts = cuts !== null && cuts.length > 1
             return (
               <div
                 key={gapKey}
@@ -962,7 +971,7 @@ export function MemberTimeline({
                   </span>
                 ) : null}
               </div>
-              {cuts ? (
+              {showCuts && cuts ? (
                 <div className="pl-6">
                   <p className={cn("text-[11px]", paint.text)}>
                     {pauseCutHeaderLabel(gap.cuts ?? cuts[0]?.cuts ?? [])} · {pauseCutPieceLabel(cuts[0]?.cuts ?? gap.cuts ?? [])}

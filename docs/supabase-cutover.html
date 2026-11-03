@@ -434,7 +434,7 @@ flowchart LR
       <h2>¿Se puede eliminar el worker y usar solo Supabase?</h2>
       <p>
         <strong>No, no entero.</strong> Una parte se muda sin tocar nada y otra parte se puede mover, pero hay que
-        reescribirla como una función. Solo tres tareas necesitan un rediseño que hoy no está hecho.
+        reescribirla como una función. Solo <strong>una</strong> tarea necesita un rediseño que hoy no está hecho.
       </p>
 
       <h3>🟢 Se mudan a Supabase (cron + SQL)</h3>
@@ -462,42 +462,42 @@ flowchart LR
           <tr><td><code>captcha-pending</code> / <code>captcha-ranking</code> / <code>daily-guardia</code></td><td>Armar el mensaje y mandarlo a Slack. La lógica ya es SQL.</td></tr>
           <tr><td><code>weekend-poll</code> / <code>weekend-queue</code></td><td>Llamar a la API de Slack y guardar el estado en una tabla. Es un flujo, pero se puede escribir como función.</td></tr>
           <tr><td><code>manual-loads</code></td><td>Escribir en la planilla de Google. Requiere la cuenta de servicio, que ya está configurada.</td></tr>
+          <tr><td><code>meetings</code></td><td>Dos llamadas por persona (renovar el token y pedir el día). Hoy son <strong>106 personas vinculadas</strong>, así que se hace por tandas con un cursor: cada corrida toma un grupo y el cron avanza. El propio código ya tiene el corte por presupuesto.</td></tr>
+          <tr><td><code>sync</code> (planillas)</td><td>Hoy son <strong>2 planillas activas</strong>. Es una descarga y un guardado por planilla: entra cómodo en una función.</td></tr>
         </tbody>
       </table>
 
-      <h3>🔴 Requieren un rediseño que hoy no está hecho</h3>
+      <h3>🔴 Requiere un rediseño que hoy no está hecho</h3>
       <table>
         <thead><tr><th>Tarea</th><th>Qué hace falta además de una función</th></tr></thead>
         <tbody>
-          <tr><td><code>ingest</code></td><td>Recibir el push de Apps Script y drenar una cola con hasta 3 carriles en paralelo. Una función suelta puede recibir el push, pero hay que construir la cola, el reclamo y el reintento. Es un sistema, no una llamada.</td></tr>
-          <tr><td><code>sync</code> (planillas)</td><td>Recorre varias planillas con la cuenta de servicio, reintenta y respeta tiempos de espera. Se puede partir en una función por planilla, pero el fan-out y el control de errores hay que escribirlos.</td></tr>
-          <tr><td><code>meetings</code></td><td>Actualizar el calendario de cada persona con su token. Con poca gente entra en una función; si son muchas, hay que paginarlo en varias invocaciones.</td></tr>
+          <tr><td><code>ingest</code></td><td>Recibir el push de Apps Script y drenar una cola con hasta 3 carriles en paralelo. Una función puede recibir el push, pero hay que construir la cola, el reclamo y el reintento. Es un sistema, no una llamada.</td></tr>
         </tbody>
       </table>
 
       <div class="note">
-        <strong>La aclaración importante:</strong> captcha, PeopleForce y Slack <strong>sí se pueden</strong> hacer desde
-        Supabase. No es una limitación de capacidad: es una limitación de tiempo de cómputo y de que no hay reintentos
-        automáticos. Por eso se pueden mover, pero hay que escribirlos de nuevo.
+        <strong>La aclaración importante:</strong> captcha, PeopleForce, Slack, calendarios y planillas <strong>sí se
+        pueden</strong> hacer desde Supabase. No es una limitación de capacidad: es que cada una hay que reescribirla, y
+        conviene hacerlo por tandas para no pasarse del tiempo de cómputo.
       </div>
 
       <div class="note bad">
-        <strong>El veredicto, sin vueltas:</strong> el worker se puede reducir, pero no eliminar gratis. Mientras existan
-        planillas de Google, ingesta por push y calendarios, hace falta un proceso propio. Lo realista es dejar el worker
-        con <strong>3 cosas</strong> (planillas, ingesta y calendario) y mudar las <strong>14 restantes</strong>.
+        <strong>El veredicto, sin vueltas:</strong> se puede llegar a dejar el worker con <strong>una sola cosa</strong>
+        (la ingesta por push) y mudar las <strong>16 restantes</strong>. Eliminarlo del todo también es posible, pero eso ya
+        es construir una cola de trabajos dentro de Supabase: es un proyecto aparte, no un paso de la migración.
       </div>
 
       <h3>Los límites concretos de Supabase</h3>
       <ul>
-        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Una llamada y un guardado entran cómodos; procesar miles de filas o recorrer decenas de calendarios, no.</li>
+        <li><strong>Edge Functions</strong>: 400 s de pared en planes pagos, pero <strong>2 s de CPU</strong> por invocación, 256 MB y se apagan a los 150 s sin actividad. Una llamada y un guardado entran cómodos; por eso las tareas con volumen se parten en tandas.</li>
         <li><strong>Cron</strong>: corre SQL o dispara una función u otro HTTP. <strong>No reintenta solo</strong> y no guarda estado entre corridas: el estado va en una tabla.</li>
         <li><strong>Sin reintentos automáticos</strong>: si Slack o el proveedor fallan en ese segundo, el aviso se pierde. Para que no se pierda hay que guardarlo en una tabla y reintentar desde el cron.</li>
       </ul>
 
       <h3>Cuándo sí se podría eliminar</h3>
       <p>
-        El día que mueran la última planilla, la ingesta por push y el calendario, el worker queda sin trabajo. Ahí sí se
-        apaga. Mientras tanto, es más barato dejarlo reducido que reemplazar cada integración con una pieza nueva.
+        Con la ingesta resuelta, el worker queda sin trabajo. Ahí sí se apaga. Mientras tanto, es más barato dejarlo
+        reducido que reemplazar cada integración con una pieza nueva.
       </p>
       <div class="note">
         Lo que el cutover <strong>sí</strong> le saca al worker es la consulta HTTP a la plataforma: ahora es una consulta

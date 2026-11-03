@@ -21,13 +21,53 @@
 
 **No es bloqueante** y puede quedar para después:
 
-- Leer la RPC por SQL en vez de HTTP (`PLATFORM_TRANSPORT=sql`). El worker ya la consume
-  por HTTP y funciona. El cambio ahorra el POST, pero no hace falta para salir.
-- `ensurePlatformFresh` (sacar el tick de 10 min).
+- `ensurePlatformFresh` (sacar el tick de 10 min y sincronizar bajo demanda).
 - `pg_cron` para los jobs que son SQL puro.
 - Reducir lo que se copia.
 
-## 0.1 Por qué el worker VPS se queda
+## 0.1 El sync de la plataforma ya lee por SQL (sin HTTP y sin duplicar)
+
+El worker **ya no hace un POST a PostgREST**. Con `DB_DRIVER=supabase` y `SUPABASE_DB_URL`
+presentes, `lib/services/supabase-sync.ts` ejecuta la función directo por la conexión
+Postgres que el proceso ya tiene:
+
+```sql
+select status, assignee_id, assignee_full_name, assignee_username,
+       <timestamp canónico> as captured_at,
+       <timestamp canónico> as completed_at,
+       table_name
+from public.get_task_times_from_schema($1::uuid, $2::date, $3::time, $4::time)
+```
+
+`get_task_times_from_schema` es `SECURITY DEFINER`, así que **no hace falta** darle acceso
+al worker a `app_data` ni a `dynamic_data`, y **no se copia ninguna tabla de la
+plataforma**. Lo único que se persiste es la proyección derivada
+(`tracker.initiative_deliveries`: `event_id`, usuario, duración), que es de donde el motor
+de baches calcula los huecos.
+
+**El timestamp es la pieza crítica.** `event_id` es un hash de los strings de
+`captured_at`/`completed_at`. PostgREST devuelve `2026-11-02T15:24:04.439777+00:00`; SQL
+devuelve, por defecto, `2026-11-02 15:24:04.439777+00`. Si eso cambiara, el sync
+reinsertaría ayer y hoy con ids nuevos. La consulta los recompone **byte a byte** con
+`regexp_replace(to_char(<ts> at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),'\.?0+$','') || '+00:00'`,
+verificado contra los 714.432 timestamps del snapshot: todos UTC, 1–6 decimales, sin ceros
+finales. **Con eso, el `event_id` no cambia y no hay que borrar ni re-keyear el solape.**
+
+Control: `PLATFORM_TRANSPORT=auto|http|sql` (default `auto` = SQL si hay conexión Postgres
+y el driver es `supabase`, HTTP si no).
+
+## 0.2 Dónde va cada variable
+
+"El entorno" es **el del proceso que corre el código**, no la máquina del que lo escribe:
+
+| Variable | Dónde | Para qué |
+|---|---|---|
+| `DB_DRIVER=supabase` | Dokploy (servicio del worker) **y** Vercel (proyecto de la app) | elige el motor |
+| `SUPABASE_DB_URL` | Dokploy **y** Vercel | conexión que usa el proceso: session mode (5432) o directa, nunca el pooler 6543 |
+| `SUPABASE_DB_URL_DIRECT` | solo donde corre `drizzle-kit migrate` / scripts de copia | conexión directa para DDL y `pg_dump` |
+| `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` | Dokploy (worker) | solo el camino HTTP de la RPC y las rutas REST; no es una conexión SQL |
+
+## 0.3 Por qué el worker VPS se queda
 
 No es una decisión de comodidad: es la única pieza que puede hacer lo que Supabase **no**
 ofrece.
@@ -43,11 +83,11 @@ ofrece.
 - **Supabase Cron** (`pg_cron`) corre SQL o dispara una Edge Function: sirve para trabajo
   dentro de la base, no para orquestar APIs externas.
 
-Lo que **sí** deja de hacer el worker con el cutover es el "sync de la plataforma": si se
-cambia el transporte a SQL, esa parte pasa a ser una consulta local (y más adelante
-`pg_cron`). Pero Calendar, Slack, captcha, PeopleForce, el outbox de cargas manuales y la
-última planilla siguen necesitando el VPS. Cuando muera la última planilla, el worker se
-reduce; no desaparece por el cutover.
+Lo que **sí** deja de hacer el worker con el cutover es el "sync de la plataforma" por
+HTTP: pasa a ser una consulta local por SQL, sin credenciales REST y sin copiar las tablas
+de la plataforma. Pero Calendar, Slack, captcha, PeopleForce, el outbox de cargas manuales
+y la última planilla siguen necesitando el VPS. Cuando muera la última planilla, el worker
+se reduce; no desaparece por el cutover.
 
 ---
 
@@ -74,8 +114,7 @@ flowchart TD
         B4 --> B5{"¿PASS?"}
         B5 -- "no" --> B6["NO avanzar<br/>Turso sigue intacto"]
         B5 -- "sí" --> B7["slice-05<br/>seeds que el DDL no lleva"]
-        B7 --> B7B["limpiar el solape del sync<br/>DELETE de ayer y hoy en deliveries"]
-        B7B --> B8["FLIP: DB_DRIVER=supabase<br/>+ SUPABASE_DB_URL"]
+        B7 --> B8["FLIP: DB_DRIVER=supabase<br/>+ SUPABASE_DB_URL (SQL, no HTTP)"]
         B8 --> B9["arrancar el worker<br/>con el MISMO driver"]
         B9 --> B10["smoke: login · baches<br/>analytics · wordle"]
         B10 --> B11{"¿OK?"}
@@ -177,6 +216,7 @@ duplicados. Ya está protegido (siembra solo si la tabla está vacía), pero el 
 | `SUPABASE_DB_SSL` | TLS | default `require`; `disable` solo para un Postgres local |
 | `SUPABASE_DB_MAX_CONNECTIONS` | pool por instancia | default 5; sumar instancias contra `max_connections` |
 | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | **solo** el script de copia | el deploy nuevo no las necesita |
+| `PLATFORM_TRANSPORT` | transporte de la RPC | `auto` (default) = SQL si `DB_DRIVER=supabase` y hay `SUPABASE_DB_URL`; `http` o `sql` para forzar |
 
 ---
 
@@ -198,10 +238,12 @@ DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/sync-worker.ts --on
 #   2. mismos comandos contra la URL de producción
 #   3. verify-data-parity → PASS 94/94
 #   4. slice-05
-#   5. limpiar el solape que el sync va a re-pedir (ayer + hoy):
-#      DELETE FROM tracker.initiative_deliveries WHERE art_date >= current_date - 1;
-#   6. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
-#   7. smoke del punto 7 · descongelar
+#   5. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
+#   6. smoke del punto 7 · descongelar
+#
+# No hay paso de "limpiar el solape": el transporte SQL recompone el timestamp
+# byte a byte como PostgREST, así que el event_id del solape es el mismo y el
+# upsert pisa la fila existente en vez de duplicarla.
 ```
 
 ## 7. Smoke mínimo después del flip

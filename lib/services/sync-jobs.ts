@@ -23,7 +23,7 @@
  * las cadencias quedan EXACTAMENTE iguales.
  */
 import { recomputeForMeetingChanges, rolloverDailyGoals, syncAllTaskSheets } from "./task-sheets"
-import { syncAllInitiatives } from "./supabase-sync"
+import { syncAllInitiatives, resolvePlatformTransport } from "./supabase-sync"
 import { detectAccumulatedBache } from "./bache-accumulated"
 import { detectSupabaseLongGaps } from "./seguimiento"
 import { notificationsEnabled } from "./notifications"
@@ -184,10 +184,18 @@ export const SYNC_JOBS: readonly SyncJob[] = [
     name: "supabase",
     isDue(ctx) {
       if (!isWorkTime(ctx.now)) return false
-      if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      // SQL no usa la key REST: con DB_DRIVER=supabase + SUPABASE_DB_URL la RPC
+      // se lee por la conexión que el worker ya tiene. Solo el camino HTTP
+      // exige las credenciales de PostgREST.
+      const configured =
+        resolvePlatformTransport() === "sql" ||
+        Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY)
+      if (!configured) {
         if (!warnedSupabaseEnv) {
           warnedSupabaseEnv = true
-          console.warn("[sync-worker] supabase: skip (sin SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)")
+          console.warn(
+            "[sync-worker] supabase: skip (sin SUPABASE_DB_URL en modo SQL ni SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY en modo HTTP)",
+          )
         }
         return false
       }

@@ -8,12 +8,16 @@
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 
+import { PgDialect } from "drizzle-orm/pg-core"
+
 import { listDeliveriesByDate, listInitiatives, upsertInitiative } from "@/lib/db/repos/initiatives"
 import {
   __resetSupabaseSyncWindowStateForTests,
+  buildPlatformRpcQuery,
   buildSupabaseFullHistoryWindows,
   buildSupabaseSyncWindows,
   isValidSchemaId,
+  resolvePlatformTransport,
   SUPABASE_RPC_FUNCTION,
   SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF,
   syncAllInitiatives,
@@ -746,5 +750,110 @@ describe("syncInitiativeDeliveries — windowed fetch with full fallback", () =>
     assert.equal(bodies.length, 1 + SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF)
     assert.equal(SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF, 7)
     assert.ok((bodies.at(-1)?.p_date ?? "") < "2026-10-30", "retrocedio dias vacios y corto")
+  })
+})
+
+describe("buildPlatformRpcQuery — el timestamp SQL es idéntico al de PostgREST", () => {
+  it("compone UTC con microsegundos, recorta ceros finales y agrega +00:00", () => {
+    const dialect = new PgDialect()
+    const { sql: text } = dialect.sqlToQuery(
+      buildPlatformRpcQuery({
+        p_schema_id: SCHEMA_A,
+        p_date: "2026-11-02",
+        p_start_time: "08:00",
+        p_end_time: "18:00",
+      }),
+    )
+    // Invariante: si esto cambia, el hash de event_id cambia y el solape se
+    // reinserta con ids nuevos (duplicados). No es un detalle de estilo.
+    for (const column of ["captured_at", "completed_at"]) {
+      assert.ok(
+        text.includes(
+          `regexp_replace(to_char(${column} at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),'\\.?0+$','') || '+00:00'`,
+        ),
+        `${column} debe recompensarse byte a byte como PostgREST`,
+      )
+    }
+    assert.match(text, /from public\.get_task_times_from_schema\(/)
+  })
+})
+
+describe("resolvePlatformTransport — elige SQL cuando hay Postgres, HTTP si no", () => {
+  const saved = {
+    driver: process.env.DB_DRIVER,
+    dbUrl: process.env.SUPABASE_DB_URL,
+    legacyUrl: process.env.DATABASE_URL,
+    mode: process.env.PLATFORM_TRANSPORT,
+  }
+
+  function restore(): void {
+    for (const [key, value] of [
+      ["DB_DRIVER", saved.driver],
+      ["SUPABASE_DB_URL", saved.dbUrl],
+      ["DATABASE_URL", saved.legacyUrl],
+      ["PLATFORM_TRANSPORT", saved.mode],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+
+  it("con fetchFn inyectado siempre es http (tests y caminos existentes no cambian)", () => {
+    process.env.DB_DRIVER = "supabase"
+    process.env.SUPABASE_DB_URL = "postgres://localhost:5432/x"
+    delete process.env.PLATFORM_TRANSPORT
+    try {
+      assert.equal(resolvePlatformTransport({ fetchFn: okFetch([]) }), "http")
+    } finally {
+      restore()
+    }
+  })
+
+  it("auto usa sql con DB_DRIVER=supabase y conexión Postgres", () => {
+    process.env.DB_DRIVER = "supabase"
+    process.env.SUPABASE_DB_URL = "postgres://localhost:5432/x"
+    delete process.env.DATABASE_URL
+    delete process.env.PLATFORM_TRANSPORT
+    try {
+      assert.equal(resolvePlatformTransport(), "sql")
+    } finally {
+      restore()
+    }
+  })
+
+  it("auto cae a http sin conexión Postgres (aunque el driver sea supabase)", () => {
+    process.env.DB_DRIVER = "supabase"
+    delete process.env.SUPABASE_DB_URL
+    delete process.env.DATABASE_URL
+    delete process.env.PLATFORM_TRANSPORT
+    try {
+      assert.equal(resolvePlatformTransport(), "http")
+    } finally {
+      restore()
+    }
+  })
+
+  it("auto con driver libsql es http (nunca abre un cliente Postgres que no existe)", () => {
+    delete process.env.DB_DRIVER
+    process.env.SUPABASE_DB_URL = "postgres://localhost:5432/x"
+    delete process.env.PLATFORM_TRANSPORT
+    try {
+      assert.equal(resolvePlatformTransport(), "http")
+    } finally {
+      restore()
+    }
+  })
+
+  it("PLATFORM_TRANSPORT fuerza el camino pedido", () => {
+    process.env.DB_DRIVER = "supabase"
+    process.env.SUPABASE_DB_URL = "postgres://localhost:5432/x"
+    try {
+      process.env.PLATFORM_TRANSPORT = "sql"
+      assert.equal(resolvePlatformTransport(), "sql")
+      process.env.PLATFORM_TRANSPORT = "http"
+      assert.equal(resolvePlatformTransport(), "http")
+    } finally {
+      restore()
+    }
   })
 })

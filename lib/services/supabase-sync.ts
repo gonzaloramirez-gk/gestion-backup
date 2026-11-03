@@ -57,7 +57,11 @@
  *     task_events, por eso se usa service_role SOLO server-side, nunca al
  *     client)
  */
+import { sql, type SQL } from "drizzle-orm"
+
 import { query } from "@/lib/db/query-switch"
+import { getDrizzleDb } from "@/lib/db/drizzle"
+import { isSupabaseDriver } from "@/lib/db/driver"
 import {
   getInitiative,
   listActiveInitiatives,
@@ -221,6 +225,40 @@ function supabaseConfig(): { url: string; key: string } {
   }
   return { url, key }
 }
+
+/**
+ * Transporte de la RPC. `sql` lee la función por la conexión Postgres que el
+ * proceso YA tiene (`SUPABASE_DB_URL` / `DATABASE_URL`), sin POST HTTP y sin
+ * depender de la key de servicio. `http` es el camino histórico (PostgREST).
+ *
+ * `auto` (default) usa SQL cuando hay conexión Postgres configurada y cae a
+ * HTTP cuando no. Un `fetchFn` inyectado (tests) fuerza HTTP.
+ */
+export type PlatformTransport = "http" | "sql"
+export function resolvePlatformTransport(deps: Pick<SyncDeps, "fetchFn"> = {}): PlatformTransport {
+  if (deps.fetchFn) return "http"
+  const forced = (process.env.PLATFORM_TRANSPORT ?? "auto").trim().toLowerCase()
+  if (forced === "http") return "http"
+  if (forced === "sql") return "sql"
+  return hasPostgresConnection() ? "sql" : "http"
+}
+
+function hasPostgresConnection(): boolean {
+  if (!isSupabaseDriver()) return false
+  return Boolean((process.env.SUPABASE_DB_URL ?? process.env.DATABASE_URL ?? "").trim())
+}
+
+/** Resuelve el transporte concreto de una corrida (SQL o HTTP con credenciales). */
+function resolveRpcTransport(deps: SyncDeps): RpcTransport {
+  if (resolvePlatformTransport(deps) === "sql") return { mode: "sql" }
+  const { url, key } = supabaseConfig()
+  return { mode: "http", url, key, fetchFn: deps.fetchFn ?? fetch }
+}
+
+/** Datos de una llamada a la RPC, ya resueltos para su transporte. */
+type RpcTransport =
+  | { mode: "http"; url: string; key: string; fetchFn: typeof fetch }
+  | { mode: "sql" }
 
 /**
  * Fila cruda de la RPC `get_task_times_from_schema` (forma real validada
@@ -498,15 +536,82 @@ async function logRpcFailure(response: Response, schemaId: string, label: string
  * payload no-array). Solo el fetch completo traduce fallos a los errores
  * históricos (ver fetchFullHistoryOrThrow).
  */
+/**
+ * Formato de timestamp IDÉNTICO al que devuelve PostgREST por HTTP:
+ * `2026-11-02T15:24:04.439777+00:00` (UTC, 6 decimales, ceros finales
+ * recortados, `.` omitido si no queda fracción).
+ *
+ * Es la pieza crítica: `event_id` es un hash de estos STRINGS. Si SQL
+ * devolviera `Date` o `2026-11-02 15:24:04.439777+00`, el hash cambiaría y el
+ * sync reinsertaría ayer y hoy con ids nuevos (duplicados).
+ */
+const RPC_TIMESTAMP_SQL = `regexp_replace(to_char(%s at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),'\\.?0+$','') || '+00:00'`
+
+/**
+ * Lee `public.get_task_times_from_schema` por SQL. Devuelve las filas con la
+ * MISMA forma y los MISMOS strings que el JSON de PostgREST, para que
+ * `normalizeDeliveredTaskRow` produzca los mismos `event_id`.
+ *
+ * La función es SECURITY DEFINER: no hace falta exponer `app_data` ni
+ * `dynamic_data` al rol del worker. Devuelve null ante cualquier anomalía
+ * (misma semántica que el camino HTTP), para que el caller decida el fallback.
+ */
+/**
+ * SELECT de la RPC por SQL. Exportada para que un test fije el invariante
+ * crítico (el formato del timestamp debe seguir siendo idéntico a PostgREST).
+ */
+export function buildPlatformRpcQuery(body: SupabaseRpcBody): SQL {
+  const captured = RPC_TIMESTAMP_SQL.replace("%s", "captured_at")
+  const completed = RPC_TIMESTAMP_SQL.replace("%s", "completed_at")
+  return sql`
+      select
+        status,
+        assignee_id,
+        assignee_full_name,
+        assignee_username,
+        ${sql.raw(captured)} as captured_at,
+        ${sql.raw(completed)} as completed_at,
+        table_name
+      from public.get_task_times_from_schema(
+        ${body.p_schema_id}::uuid,
+        ${body.p_date ?? null}::date,
+        ${body.p_start_time ?? null}::time,
+        ${body.p_end_time ?? null}::time
+      )
+    `
+}
+
+async function fetchTaskTimesViaSql(body: SupabaseRpcBody): Promise<TaskTimesFromSchemaRow[] | null> {
+  try {
+    const rows = await getDrizzleDb().execute(buildPlatformRpcQuery(body))
+    return toRpcRows(rows)
+  } catch (error) {
+    console.error(
+      `[supabase-sync] RPC SQL falló para ${body.p_schema_id}: ${error instanceof Error ? error.message : "error desconocido"}`,
+    )
+    return null
+  }
+}
+
+/**
+ * Normaliza el resultado de `execute()` a la forma de fila de la RPC.
+ * postgres.js devuelve un array; algunos drivers lo envuelven en `{ rows }`.
+ */
+function toRpcRows(payload: unknown): TaskTimesFromSchemaRow[] | null {
+  const candidate =
+    Array.isArray(payload) ? payload : (payload as { rows?: unknown } | null)?.rows
+  if (!Array.isArray(candidate)) return null
+  return candidate as TaskTimesFromSchemaRow[]
+}
+
 async function postSupabaseRpc(
-  url: string,
-  key: string,
-  fetchFn: typeof fetch,
+  transport: RpcTransport,
   body: SupabaseRpcBody,
 ): Promise<TaskTimesFromSchemaRow[] | null> {
+  if (transport.mode === "sql") return fetchTaskTimesViaSql(body)
   let response: Response
   try {
-    response = await rawPostSupabaseRpc(url, key, fetchFn, body)
+    response = await rawPostSupabaseRpc(transport.url, transport.key, transport.fetchFn, body)
   } catch {
     return null
   }
@@ -533,9 +638,7 @@ async function postSupabaseRpc(
  * abajo = filas deduplicadas de la caminata.
  */
 async function fetchFullHistoryOrThrow(
-  url: string,
-  key: string,
-  fetchFn: typeof fetch,
+  transport: RpcTransport,
   schemaId: string,
   now: Date = new Date(),
   cutoff: string = SUPABASE_SYNC_HISTORY_CUTOFF,
@@ -544,14 +647,32 @@ async function fetchFullHistoryOrThrow(
   const seenIds = new Set<number>()
   let emptyStreak = 0
   for (const w of buildSupabaseFullHistoryWindows(now, cutoff)) {
+    const body: SupabaseRpcBody = {
+      p_schema_id: schemaId,
+      p_date: w.date,
+      p_start_time: w.startTime,
+      p_end_time: w.endTime,
+    }
+
+    // SQL: sin status HTTP ni fallback de firma. Un null es un fallo real
+    // (conexión o función), no una respuesta vacía.
+    if (transport.mode === "sql") {
+      const raw = await postSupabaseRpc(transport, body)
+      if (raw === null) {
+        throw new Error(`No se pudo leer la RPC de Supabase por SQL para la iniciativa ${schemaId}`)
+      }
+      if (!accumulateRows(raw, schemaId, seenIds, combined)) {
+        emptyStreak += 1
+        if (emptyStreak >= SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF) break
+        continue
+      }
+      emptyStreak = 0
+      continue
+    }
+
     let response: Response
     try {
-      response = await rawPostSupabaseRpc(url, key, fetchFn, {
-        p_schema_id: schemaId,
-        p_date: w.date,
-        p_start_time: w.startTime,
-        p_end_time: w.endTime,
-      })
+      response = await rawPostSupabaseRpc(transport.url, transport.key, transport.fetchFn, body)
     } catch (error) {
       throw new Error(
         `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
@@ -562,7 +683,9 @@ async function fetchFullHistoryOrThrow(
       const fragment = await logRpcFailure(response, schemaId, `full-walk:${w.date}`)
       if (isRpcSignatureMismatch(response.status, fragment)) {
         try {
-          response = await rawPostSupabaseRpc(url, key, fetchFn, { p_schema_id: schemaId })
+          response = await rawPostSupabaseRpc(transport.url, transport.key, transport.fetchFn, {
+            p_schema_id: schemaId,
+          })
         } catch (error) {
           throw new Error(
             `No se pudo contactar a Supabase: ${error instanceof Error ? error.message : "error de red"}`,
@@ -585,20 +708,35 @@ async function fetchFullHistoryOrThrow(
     if (!Array.isArray(payload)) {
       throw new Error(`Supabase devolvió una respuesta inesperada para la iniciativa ${schemaId}`)
     }
-    const rows = normalizeDeliveredTaskRows(payload as TaskTimesFromSchemaRow[], schemaId)
-    if (rows.length === 0) {
+    if (!accumulateRows(payload as TaskTimesFromSchemaRow[], schemaId, seenIds, combined)) {
       emptyStreak += 1
       if (emptyStreak >= SUPABASE_SYNC_FULL_WALK_EMPTY_DAYS_CUTOFF) break
       continue
     }
     emptyStreak = 0
-    for (const row of rows) {
-      if (seenIds.has(row.event_id)) continue
-      seenIds.add(row.event_id)
-      combined.push(row)
-    }
   }
   return combined
+}
+
+/**
+ * Normaliza y agrega filas deduplicadas por `event_id` (first-wins).
+ * Devuelve false cuando no aportó ninguna fila (día vacío), para que la
+ * caminata cuente el streak de días vacíos.
+ */
+function accumulateRows(
+  raw: readonly TaskTimesFromSchemaRow[],
+  schemaId: string,
+  seenIds: Set<number>,
+  combined: InitiativeTaskTimeRow[],
+): boolean {
+  const rows = normalizeDeliveredTaskRows(raw, schemaId)
+  if (rows.length === 0) return false
+  for (const row of rows) {
+    if (seenIds.has(row.event_id)) continue
+    seenIds.add(row.event_id)
+    combined.push(row)
+  }
+  return true
 }
 
 /**
@@ -610,15 +748,13 @@ async function fetchFullHistoryOrThrow(
  * nuevas); los primeros syncs nunca llegan acá (van directo a full).
  */
 async function tryFetchWindowRows(
-  url: string,
-  key: string,
-  fetchFn: typeof fetch,
+  transport: RpcTransport,
   schemaId: string,
   windows: SupabaseSyncWindow[],
 ): Promise<InitiativeTaskTimeRow[] | null> {
   const combined: InitiativeTaskTimeRow[] = []
   for (const w of windows) {
-    const raw = await postSupabaseRpc(url, key, fetchFn, {
+    const raw = await postSupabaseRpc(transport, {
       p_schema_id: schemaId,
       p_date: w.date,
       p_start_time: w.startTime,
@@ -677,8 +813,7 @@ export async function syncInitiativeDeliveries(
   // A prior sync may have committed raw events but failed while rebuilding
   // its aggregate/projection. Repair before dedupe can skip those event IDs.
   await repairDirtyDeliveryProjection(normalized)
-  const { url, key } = supabaseConfig()
-  const fetchFn = deps.fetchFn ?? fetch
+  const transport = resolveRpcTransport(deps)
   const now = deps.now ?? new Date()
   const todayArt = toArgDate(now.toISOString())
 
@@ -696,7 +831,7 @@ export async function syncInitiativeDeliveries(
 
   let rows: InitiativeTaskTimeRow[] | null = null
   if (!deps.forceFull && hasHistory && lastFullSyncDayBySchema.get(normalized) === todayArt) {
-    rows = await tryFetchWindowRows(url, key, fetchFn, normalized, buildSupabaseSyncWindows(now))
+    rows = await tryFetchWindowRows(transport, normalized, buildSupabaseSyncWindows(now))
     if (rows === null) {
       // Sin secretos: solo schema + causa genérica (el detalle con status
       // vive en el log del full si ese también falla).
@@ -704,7 +839,7 @@ export async function syncInitiativeDeliveries(
     }
   }
   if (rows === null) {
-    rows = await fetchFullHistoryOrThrow(url, key, fetchFn, normalized, now, deps.historyCutoff)
+    rows = await fetchFullHistoryOrThrow(transport, normalized, now, deps.historyCutoff)
     lastFullSyncDayBySchema.set(normalized, todayArt)
   }
 

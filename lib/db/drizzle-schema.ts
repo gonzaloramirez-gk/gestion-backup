@@ -382,32 +382,6 @@ export const taskGoals = tracker.table(
 // ---------------------------------------------------------------------------
 
 // task_progress: pre-tracking progress entries (001/002/011, unused by app).
-export const taskProgress = tracker.table(
-  "task_progress",
-  {
-    id: text("id").primaryKey(),
-    taskId: text("task_id")
-      .notNull()
-      .references(() => tasks.id, { onDelete: "cascade" }),
-    value: integer("value").notNull(),
-    progressDate: date("progress_date", { mode: "string" }).notNull(),
-    note: text("note"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }),
-    createdSequence: integer("created_sequence"),
-    userId: text("user_id"),
-  },
-  (t) => [
-    check("task_progress_value_check", sql`value >= 0 AND value <= 100`),
-    index("idx_progress_task_date").on(t.taskId, t.progressDate),
-    index("idx_progress_created_order").on(
-      t.taskId,
-      t.progressDate,
-      t.createdAt,
-      t.createdSequence,
-    ),
-  ],
-);
-
 // feedback: migrated into tracking_records by 005 (kept for history).
 export const feedback = tracker.table(
   "feedback",
@@ -998,6 +972,17 @@ export const initiativeDeliveryDaily = tracker.table(
     // fractional seconds (the real data has 29822.49); an int4 column rejects
     // the writer's value.
     sumValidDuration: doublePrecision("sum_valid_duration").notNull().default(0),
+    // 084 merged: bache aggregate for the SAME grain (day, initiative, user).
+    // Before this, initiative_daily_gap_stats had an identical PK; keeping two
+    // tables meant two writes and a join for a row that always exists together.
+    bacheSeconds: doublePrecision("bache_seconds").notNull().default(0),
+    bacheCount: integer("bache_count").notNull().default(0),
+    // Freshness of the fold. Replaces initiative_delivery_daily_meta (backfill
+    // completion) and the dirty markers: one timestamp per row answers "is this
+    // day up to date?" without auxiliary tables.
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" })
+      .notNull()
+      .defaultNow(),
   },
   (t) => [
     primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
@@ -1019,20 +1004,6 @@ export const initiativeDeliveryDaily = tracker.table(
     ),
   ],
 );
-
-// initiative_delivery_daily_meta: COMPLETION marker for the 077 boot backfill
-// (078), same shape as peopleforce_sync_meta.
-//
-// A "the aggregate already has rows" guard is NOT a completion signal: if the
-// process dies between insert chunks during the FIRST post-deploy boot, the
-// table is left PARTIAL and that guard then skips it forever — silent
-// under-counting in production. This KV records completion instead: the
-// backfill writes `backfill-complete` only after the final chunk, so a partial
-// table has no marker and is rebuilt.
-export const initiativeDeliveryDailyMeta = tracker.table("initiative_delivery_daily_meta", {
-  key: text("key").primaryKey(),
-  value: text("value").notNull(),
-});
 
 // initiative_user_metrics: per-(initiative, user) supervision metrics, DDL
 // only (084).
@@ -1061,37 +1032,9 @@ export const initiativeUserMetrics = tracker.table(
   (t) => [primaryKey({ columns: [t.initiativeId, t.userKey] })],
 );
 
-// initiative_daily_gap_stats: daily Supabase gap aggregate, DDL only (084).
-// Hangs off recomputeDeliveryDaily (same raw-row load) and mirrors
-// initiative_delivery_daily (077), with `rpc_username` NORMALIZED by the same
-// JS key the read path uses.
-export const initiativeDailyGapStats = tracker.table(
-  "initiative_daily_gap_stats",
-  {
-    artDate: date("art_date", { mode: "string" }).notNull(),
-    schemaId: text("schema_id").notNull(),
-    rpcUsername: text("rpc_username").notNull(),
-    // Computed gap seconds: DOUBLE for the same reason as sum_valid_duration -
-    // the fold produces fractional seconds and int4 rejects them.
-    bacheSeconds: doublePrecision("bache_seconds").notNull(),
-    bacheCount: integer("bache_count").notNull(),
-    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
-  },
-  (t) => [
-    primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
-    // 088: listInitiativeDailyGapStats reads the FULL history of ONE
-    // initiative (`WHERE schema_id = ? ORDER BY art_date, rpc_username`). The
-    // PK leads with art_date, so without this index the planner cannot seek
-    // `schema_id = ?`: full table SCAN plus a TEMP B-TREE for the ORDER BY.
-    // This turns the filter into a bounded SEARCH; the leading (schema_id,
-    // art_date) order still serves the date ordering.
-    index("idx_initiative_gap_stats_schema_date").on(t.schemaId, t.artDate),
-  ],
-);
-
 // initiative_delivery_projection: lossless, bounded read projection for
-// delivery detail (090). The raw table stays authoritative for sync, audit and
-// recomputation. One JSON row holds at most 256 events, avoiding both the
+// delivery detail (090). It is DERIVED from the platform RPC: the raw rows are
+// never stored. One JSON row holds at most 256 events, avoiding both the
 // 205k-row range read and huge JSON cells.
 export const initiativeDeliveryProjection = tracker.table(
   "initiative_delivery_projection",
@@ -1106,26 +1049,6 @@ export const initiativeDeliveryProjection = tracker.table(
   (t) => [
     primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername, t.chunkIndex] }),
     index("idx_initiative_delivery_projection_schema_date").on(t.schemaId, t.artDate),
-  ],
-);
-
-// initiative_delivery_projection_dirty: interrupted-refresh marker (090).
-//
-// A raw write and its projection refresh are separate batches. This marker is
-// set atomically WITH the raw write and cleared atomically WITH the refresh, so
-// readers fall back to raw on any interrupted refresh instead of showing stale
-// numbers. A later sync repairs these partitions.
-export const initiativeDeliveryProjectionDirty = tracker.table(
-  "initiative_delivery_projection_dirty",
-  {
-    schemaId: text("schema_id").notNull(),
-    artDate: date("art_date", { mode: "string" }).notNull(),
-    generation: integer("generation").notNull().default(0),
-    dirty: integer("dirty").notNull().default(1),
-  },
-  (t) => [
-    primaryKey({ columns: [t.schemaId, t.artDate] }),
-    index("idx_initiative_delivery_projection_dirty_date").on(t.artDate, t.dirty),
   ],
 );
 
@@ -1932,21 +1855,6 @@ export const captchaBotMessages = tracker.table(
   (t) => [uniqueIndex("idx_captcha_bot_messages_slot").on(t.slot)],
 );
 
-// initiative_delivery_hourly: valid gross seconds per ART start hour, per
-// (day, schema, user) (105). WITHOUT ROWID is a SQLite storage detail with no
-// Postgres counterpart.
-export const initiativeDeliveryHourly = tracker.table(
-  "initiative_delivery_hourly",
-  {
-    artDate: date("art_date", { mode: "string" }).notNull(),
-    schemaId: text("schema_id").notNull(),
-    rpcUsername: text("rpc_username").notNull(),
-    hour: integer("hour").notNull(),
-    seconds: integer("seconds").notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername, t.hour] })],
-);
-
 // initiative_user_time_days: merged daily intervals per (day, source, scope,
 // user) (106) — /analytics reads this aggregate instead of raw rows.
 export const initiativeUserTimeDays = tracker.table(
@@ -2152,7 +2060,6 @@ export const TABLE_NAMES = [
   "task_sheet_derived",
   "task_hourly_starts",
   "task_goals",
-  "task_progress",
   "feedback",
   "snippets",
   "check_ins",
@@ -2179,11 +2086,8 @@ export const TABLE_NAMES = [
   "vacation_supervisor_config",
   "initiatives",
   "initiative_delivery_daily",
-  "initiative_delivery_daily_meta",
   "initiative_user_metrics",
-  "initiative_daily_gap_stats",
   "initiative_delivery_projection",
-  "initiative_delivery_projection_dirty",
   "seguimiento_prefs",
   "rpc_person_links",
   "slack_assign_greeted",
@@ -2223,7 +2127,6 @@ export const TABLE_NAMES = [
   "captcha_bot_config",
   "captcha_bot_templates",
   "captcha_bot_messages",
-  "initiative_delivery_hourly",
   "initiative_user_time_days",
   "attempts",
   "daily_words",

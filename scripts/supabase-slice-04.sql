@@ -185,7 +185,6 @@ ALTER TABLE "Gestion_supervisores".task_goals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_group_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_groups ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_open_events ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "Gestion_supervisores".task_progress ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_sheet_derived ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_sheet_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_sheet_rows ENABLE ROW LEVEL SECURITY;
@@ -286,14 +285,6 @@ ON "Gestion_supervisores".initiative_delivery_daily (
     sum_duration, rpc_full_name, last_submitted_at
   );
 
--- 078: COMPLETION marker for the 077 boot backfill. A "has rows" guard is not
--- a completion signal (a partial first boot would be skipped forever), so the
--- backfill records completion here instead.
-CREATE TABLE IF NOT EXISTS "Gestion_supervisores".initiative_delivery_daily_meta (
-  key   text PRIMARY KEY,
-  value text NOT NULL
-);
-
 -- 079: async ingest queue for Sheets pushes (worker VPS intake). Mirror of
 -- weekend_sync_requests: global FIFO by created_at, per-planilla lock,
 -- attempts budget for transient failures.
@@ -374,22 +365,6 @@ CREATE TABLE IF NOT EXISTS "Gestion_supervisores".initiative_user_metrics (
   PRIMARY KEY (initiative_id, user_key)
 );
 
--- 084: daily Supabase gap aggregate, mirroring initiative_delivery_daily.
-CREATE TABLE IF NOT EXISTS "Gestion_supervisores".initiative_daily_gap_stats (
-  art_date      date   NOT NULL,
-  schema_id     text   NOT NULL,
-  rpc_username  text   NOT NULL,
-  bache_seconds integer NOT NULL,
-  bache_count   integer NOT NULL,
-  computed_at   timestamptz NOT NULL,
-  PRIMARY KEY (art_date, schema_id, rpc_username)
-);
--- 088: listInitiativeDailyGapStats reads one initiative's full history
--- (WHERE schema_id = ? ORDER BY art_date, ...). The PK leads with art_date, so
--- this index turns a full SCAN + TEMP B-TREE into a bounded SEARCH.
-CREATE INDEX IF NOT EXISTS idx_initiative_gap_stats_schema_date
-ON "Gestion_supervisores".initiative_daily_gap_stats (schema_id, art_date);
-
 -- 090: lossless, bounded read projection for delivery detail. The raw table
 -- stays authoritative for sync, audit and recomputation; one JSON row holds at
 -- most 256 events, avoiding both the 205k-row range read and huge JSON cells.
@@ -404,20 +379,6 @@ CREATE TABLE IF NOT EXISTS "Gestion_supervisores".initiative_delivery_projection
 );
 CREATE INDEX IF NOT EXISTS idx_initiative_delivery_projection_schema_date
 ON "Gestion_supervisores".initiative_delivery_projection (schema_id, art_date);
-
--- 090: interrupted-refresh marker. A raw write and its projection refresh are
--- separate batches, so this marker is set atomically WITH the raw write and
--- cleared atomically WITH the refresh; readers fall back to raw on an
--- interrupted refresh instead of showing stale numbers.
-CREATE TABLE IF NOT EXISTS "Gestion_supervisores".initiative_delivery_projection_dirty (
-  schema_id  text    NOT NULL,
-  art_date   date    NOT NULL,
-  generation integer NOT NULL DEFAULT 0,
-  dirty      integer NOT NULL DEFAULT 1,
-  PRIMARY KEY (schema_id, art_date)
-);
-CREATE INDEX IF NOT EXISTS idx_initiative_delivery_projection_dirty_date
-ON "Gestion_supervisores".initiative_delivery_projection_dirty (art_date, dirty);
 
 -- 085: initiative management surface. max_gap_tolerance_seconds is the base of
 -- the excess model for that initiative (DEFAULT 120 is a DDL backstop, like
@@ -446,11 +407,8 @@ ALTER TABLE "Gestion_supervisores".time_off ADD CONSTRAINT time_off_type_check
 
 ALTER TABLE "Gestion_supervisores".gap_excess_buckets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".ingest_jobs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "Gestion_supervisores".initiative_daily_gap_stats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".initiative_delivery_daily ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "Gestion_supervisores".initiative_delivery_daily_meta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".initiative_delivery_projection ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "Gestion_supervisores".initiative_delivery_projection_dirty ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".initiative_user_metrics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".seguimiento_prefs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_hourly_starts ENABLE ROW LEVEL SECURITY;

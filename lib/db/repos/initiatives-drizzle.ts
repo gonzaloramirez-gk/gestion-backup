@@ -20,10 +20,8 @@ import { and, asc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
-  initiativeDailyGapStats,
   initiativeDeliveryDaily,
   initiativeDeliveryProjection,
-  initiativeDeliveryProjectionDirty,
   initiatives,
 } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
@@ -283,24 +281,6 @@ async function readDeliveryProjectionDrizzle(
 ): Promise<ReturnType<typeof toDelivery>[]> {
   const db = getDrizzleDb();
 
-  const dirty = await db
-    .select({
-      schemaId: initiativeDeliveryProjectionDirty.schemaId,
-      artDate: initiativeDeliveryProjectionDirty.artDate,
-    })
-    .from(initiativeDeliveryProjectionDirty)
-    .where(
-      and(
-        gte(initiativeDeliveryProjectionDirty.artDate, desde),
-        lte(initiativeDeliveryProjectionDirty.artDate, hasta),
-        eq(initiativeDeliveryProjectionDirty.dirty, 1),
-        schemaId ? eq(initiativeDeliveryProjectionDirty.schemaId, schemaId) : undefined,
-      ),
-    );
-  for (const partition of dirty) {
-    await recomputeDeliveryDailyDrizzle(partition.schemaId, [partition.artDate]);
-  }
-
   const rows = await db
     .select({
       eventsJson: initiativeDeliveryProjection.eventsJson,
@@ -468,11 +448,7 @@ export async function deleteInitiativeDrizzle(schemaId: string): Promise<void> {
     await tx
       .delete(initiativeDeliveryProjection)
       .where(eq(initiativeDeliveryProjection.schemaId, schemaId));
-    await tx
-      .delete(initiativeDeliveryProjectionDirty)
-      .where(eq(initiativeDeliveryProjectionDirty.schemaId, schemaId));
     await tx.delete(initiativeDeliveryDaily).where(eq(initiativeDeliveryDaily.schemaId, schemaId));
-    await tx.delete(initiativeDailyGapStats).where(eq(initiativeDailyGapStats.schemaId, schemaId));
   });
   await db.delete(initiatives).where(eq(initiatives.schemaId, schemaId));
 }
@@ -533,9 +509,16 @@ export async function listDeliveryDailyForSchemaDrizzle(
   return rows.map((row) => toDeliveryDaily({ ...row.daily, initiativeName: row.initiativeName }));
 }
 
-type GapStatsRow = typeof initiativeDailyGapStats.$inferSelect;
+type GapStatsSource = {
+  artDate: string;
+  schemaId: string;
+  rpcUsername: string;
+  bacheSeconds: number;
+  bacheCount: number;
+  computedAt: string;
+};
 
-function toInitiativeGapStats(row: GapStatsRow): InitiativeDailyGapStatsRow {
+function toInitiativeGapStats(row: GapStatsSource): InitiativeDailyGapStatsRow {
   return normalizeRowTimestamps({
     art_date: row.artDate,
     schema_id: row.schemaId,
@@ -546,16 +529,23 @@ function toInitiativeGapStats(row: GapStatsRow): InitiativeDailyGapStatsRow {
   });
 }
 
-/** Daily bache aggregate rows of ONE initiative (084, T6.1). */
+/** Daily bache aggregate rows of ONE initiative (084, merged into the daily row). */
 export async function listInitiativeDailyGapStatsDrizzle(
   schemaId: string,
 ): Promise<InitiativeDailyGapStatsRow[]> {
   const db = getDrizzleDb();
   const rows = await db
-    .select()
-    .from(initiativeDailyGapStats)
-    .where(eq(initiativeDailyGapStats.schemaId, schemaId))
-    .orderBy(asc(initiativeDailyGapStats.artDate), asc(initiativeDailyGapStats.rpcUsername));
+    .select({
+      artDate: initiativeDeliveryDaily.artDate,
+      schemaId: initiativeDeliveryDaily.schemaId,
+      rpcUsername: initiativeDeliveryDaily.rpcUsername,
+      bacheSeconds: initiativeDeliveryDaily.bacheSeconds,
+      bacheCount: initiativeDeliveryDaily.bacheCount,
+      computedAt: initiativeDeliveryDaily.computedAt,
+    })
+    .from(initiativeDeliveryDaily)
+    .where(eq(initiativeDeliveryDaily.schemaId, schemaId))
+    .orderBy(asc(initiativeDeliveryDaily.artDate), asc(initiativeDeliveryDaily.rpcUsername));
   return rows.map(toInitiativeGapStats);
 }
 
@@ -571,18 +561,25 @@ export async function listInitiativeDailyGapStatsByRangeDrizzle(
 ): Promise<InitiativeDailyGapStatsRow[]> {
   const db = getDrizzleDb();
   const rows = await db
-    .select()
-    .from(initiativeDailyGapStats)
+    .select({
+      artDate: initiativeDeliveryDaily.artDate,
+      schemaId: initiativeDeliveryDaily.schemaId,
+      rpcUsername: initiativeDeliveryDaily.rpcUsername,
+      bacheSeconds: initiativeDeliveryDaily.bacheSeconds,
+      bacheCount: initiativeDeliveryDaily.bacheCount,
+      computedAt: initiativeDeliveryDaily.computedAt,
+    })
+    .from(initiativeDeliveryDaily)
     .where(
       and(
-        gte(initiativeDailyGapStats.artDate, desde),
-        lte(initiativeDailyGapStats.artDate, hasta),
+        gte(initiativeDeliveryDaily.artDate, desde),
+        lte(initiativeDeliveryDaily.artDate, hasta),
       ),
     )
     .orderBy(
-      asc(initiativeDailyGapStats.artDate),
-      asc(initiativeDailyGapStats.schemaId),
-      asc(initiativeDailyGapStats.rpcUsername),
+      asc(initiativeDeliveryDaily.artDate),
+      asc(initiativeDeliveryDaily.schemaId),
+      asc(initiativeDeliveryDaily.rpcUsername),
     );
   return rows.map(toInitiativeGapStats);
 }
@@ -755,18 +752,23 @@ export async function recomputeInitiativeGapStatsForDatesDrizzle(
         raw.filter((row) => row.art_date === date),
         coverage,
       );
-      await tx.delete(initiativeDailyGapStats).where(eq(initiativeDailyGapStats.artDate, date));
-      if (stats.length > 0) {
-        await tx.insert(initiativeDailyGapStats).values(
-          stats.map((row) => ({
-            artDate: row.art_date,
-            schemaId: row.schema_id,
-            rpcUsername: row.rpc_username,
+      // El bache vive en la MISMA fila del diario (mismo grano): se actualiza
+      // en lugar de borrar/insertar una tabla paralela.
+      for (const row of stats) {
+        await tx
+          .update(initiativeDeliveryDaily)
+          .set({
             bacheSeconds: row.bache_seconds,
             bacheCount: row.bache_count,
             computedAt,
-          })),
-        );
+          })
+          .where(
+            and(
+              eq(initiativeDeliveryDaily.artDate, row.art_date),
+              eq(initiativeDeliveryDaily.schemaId, row.schema_id),
+              eq(initiativeDeliveryDaily.rpcUsername, row.rpc_username),
+            ),
+          );
       }
       written += stats.length;
     }

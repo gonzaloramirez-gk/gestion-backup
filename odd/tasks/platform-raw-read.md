@@ -46,3 +46,15 @@ Branch: `migrations-supabase` · Runner: `npx tsx tests/*.test.ts` + `tsc`.
   `initiative_deliveries` se eliminó del schema; la migración `0008_dazzling_wong`
   la dropea. Ajustes: `TABLE_NAMES`, spec de copia, slice-03/04 y los tripwires
   de paridad/namespace (allowlist documentado para la tabla libsql-only).
+- L3 (2026-11-04): consolidación pedida (1-4).
+  1. Se dropean `initiative_delivery_hourly` y `task_progress` (0 referencias).
+  2. `scripts/purge-retired-sheets.ts` (dry-run por defecto, `--apply`) para
+     borrar las planillas retiradas y sus filas; conserva Shipping e IgnaWeb.
+  3. `initiative_daily_gap_stats` se fusionó en `initiative_delivery_daily`
+     (misma PK): columnas `bache_seconds`/`bache_count`. Un write y cero joins.
+  4. `initiative_delivery_daily_meta` y `initiative_delivery_projection_dirty`
+     se eliminan; `computed_at` en la fila diaria reemplaza el bookkeeping. La
+     proyección se recalcula por el sync para los días con filas nuevas.
+  Migración `0010_dark_genesis` (drops + columnas). La copia recalcula los
+  baches desde la proyección al final, porque la tabla diaria de libsql no
+  tiene esas columnas. Verificado: `tsc`, tripwires, `db:check` y `db:drift`.

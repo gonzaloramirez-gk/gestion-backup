@@ -80,14 +80,11 @@ import { testDb } from "./helpers/db"
 const MIGRATION_ONLY_TABLES: { table: string; migration: string }[] = [
   { table: "task_hourly_starts", migration: "075_task_hourly_starts.sql" },
   { table: "initiative_delivery_daily", migration: "077_initiative_delivery_daily.sql" },
-  { table: "initiative_delivery_daily_meta", migration: "078_initiative_delivery_daily_meta.sql" },
   { table: "ingest_jobs", migration: "079_ingest_jobs.sql" },
   { table: "seguimiento_prefs", migration: "080_seguimiento_prefs.sql" },
   { table: "gap_excess_buckets", migration: "082_gap_excess_buckets.sql" },
   { table: "initiative_user_metrics", migration: "084_initiative_metrics.sql" },
-  { table: "initiative_daily_gap_stats", migration: "084_initiative_metrics.sql" },
   { table: "initiative_delivery_projection", migration: "090_initiative_delivery_projection.sql" },
-  { table: "initiative_delivery_projection_dirty", migration: "090_initiative_delivery_projection.sql" },
 ]
 
 /** Columns added by a migration to a table that already existed. */
@@ -114,9 +111,7 @@ const INDEX_NAME_CONTRACTS: { table: string; index: string; source: string }[] =
   { table: "gap_excess_buckets", index: "idx_gap_excess_buckets_key", source: "082_gap_excess_buckets.sql" },
   { table: "gap_excess_buckets", index: "idx_gap_excess_buckets_range", source: "082_gap_excess_buckets.sql" },
   { table: "gap_justifications", index: "idx_gap_justifications_excess_lookup", source: "083_gap_justifications_excess_anchor.sql" },
-  { table: "initiative_daily_gap_stats", index: "idx_initiative_gap_stats_schema_date", source: "088_initiative_gap_stats_schema_date_index.sql" },
   { table: "initiative_delivery_projection", index: "idx_initiative_delivery_projection_schema_date", source: "090_initiative_delivery_projection.sql" },
-  { table: "initiative_delivery_projection_dirty", index: "idx_initiative_delivery_projection_dirty_date", source: "090_initiative_delivery_projection.sql" },
   { table: "ingest_jobs", index: "idx_ingest_jobs_status", source: "079_ingest_jobs.sql" },
 ]
 
@@ -248,7 +243,14 @@ describe("drizzle-schema parity with the migrated SQLite schema", () => {
     // retiró a propósito y el crudo se lee de la RPC de la plataforma. La regla
     // sigue siendo estricta para el resto: cualquier otra tabla de SQLite que
     // falte en Postgres hace fallar el test.
-    const LIBSQL_ONLY_TABLES = new Set(["initiative_deliveries"])
+    const LIBSQL_ONLY_TABLES = new Set([
+      "initiative_deliveries",
+      "initiative_delivery_hourly",
+      "task_progress",
+      "initiative_daily_gap_stats",
+      "initiative_delivery_daily_meta",
+      "initiative_delivery_projection_dirty",
+    ])
     const missing = sqliteTables.filter((t) => !pgByName.has(t) && !LIBSQL_ONLY_TABLES.has(t)).sort()
     assert.deepEqual(missing, [], `tables in SQLite but missing from lib/db/drizzle-schema.ts`)
     assert.ok(sqliteTables.length > 0)

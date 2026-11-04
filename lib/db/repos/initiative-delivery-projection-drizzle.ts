@@ -37,10 +37,8 @@ import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { getDrizzleDb } from "../drizzle";
 import {
   gapExcessBuckets,
-  initiativeDailyGapStats,
   initiativeDeliveryDaily,
   initiativeDeliveryProjection,
-  initiativeDeliveryProjectionDirty,
   initiativeUserTimeDays,
   initiatives,
   people,
@@ -102,18 +100,6 @@ function deliveryTuple(row: RawDeliveryRow): DeliveryTuple {
   ];
 }
 
-/** Records a touched `(schema_id, art_date)` partition; blank dates are ignored. */
-export function addTouchedPartition(
-  touched: Map<string, Set<string>>,
-  schemaId: string,
-  artDate: string | null | undefined,
-): void {
-  if (typeof artDate !== "string" || artDate.length === 0) return;
-  const dates = touched.get(schemaId);
-  if (dates) dates.add(artDate);
-  else touched.set(schemaId, new Set([artDate]));
-}
-
 /** Deduplicated, non-empty art dates of one call — libsql's `dates` preamble. */
 function normalizeDates(artDates: Array<string | null | undefined>): string[] {
   return [
@@ -121,25 +107,6 @@ function normalizeDates(artDates: Array<string | null | undefined>): string[] {
       artDates.filter((date): date is string => typeof date === "string" && date.length > 0),
     ),
   ];
-}
-
-/**
- * Marks partitions dirty: `generation = generation + 1, dirty = 1`, upserted by
- * `(schema_id, art_date)`. Mirrors initiatives.ts `dirtyProjectionStatement`.
- * Runs inside the caller's transaction so the marker is atomic WITH the raw
- * write, exactly like the original's batch.
- */
-export async function dirtyProjectionDrizzle(tx: DrizzleTx, schemaId: string, artDate: string): Promise<void> {
-  await tx
-    .insert(initiativeDeliveryProjectionDirty)
-    .values({ schemaId, artDate, generation: 1, dirty: 1 })
-    .onConflictDoUpdate({
-      target: [
-        initiativeDeliveryProjectionDirty.schemaId,
-        initiativeDeliveryProjectionDirty.artDate,
-      ],
-      set: { generation: sql`${initiativeDeliveryProjectionDirty.generation} + 1`, dirty: 1 },
-    });
 }
 
 /**
@@ -409,23 +376,6 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
   if (dates.length === 0) return;
   const db = getDrizzleDb();
 
-  // Capture generations BEFORE loading raw. A concurrent raw write bumps its
-  // generation atomically; the guarded transaction below then aborts instead of
-  // publishing a stale projection and falsely clearing dirty.
-  const versionRows = await db
-    .select({
-      artDate: initiativeDeliveryProjectionDirty.artDate,
-      generation: initiativeDeliveryProjectionDirty.generation,
-    })
-    .from(initiativeDeliveryProjectionDirty)
-    .where(
-      and(
-        eq(initiativeDeliveryProjectionDirty.schemaId, schemaId),
-        inArray(initiativeDeliveryProjectionDirty.artDate, dates),
-      ),
-    );
-  const versionByDate = new Map(versionRows.map((row) => [row.artDate, Number(row.generation)]));
-
   const aggregates = foldDeliveryDaily(raw);
   const gapStats = foldDeliveryGapStats(raw);
   const excessBuckets = await buildSupabaseExcessBuckets(schemaId, raw);
@@ -433,29 +383,16 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
   const computedAt = new Date().toISOString();
   const excessTaskId = `supabase:${schemaId}`;
 
-  await db.transaction(async (tx) => {
-    // Generation guard: lock each marker row for the rest of the transaction and
-    // verify it still carries the generation captured before the raw read.
-    for (const date of dates) {
-      const expected = versionByDate.get(date) ?? 0;
-      const locked = await tx
-        .select({ generation: initiativeDeliveryProjectionDirty.generation })
-        .from(initiativeDeliveryProjectionDirty)
-        .where(
-          and(
-            eq(initiativeDeliveryProjectionDirty.schemaId, schemaId),
-            eq(initiativeDeliveryProjectionDirty.artDate, date),
-          ),
-        )
-        .for("update");
-      const current = locked[0] ? Number(locked[0].generation) : 0;
-      if (current !== expected) {
-        throw new Error(
-          `[initiatives] ${schemaId} ${date}: la partición cambió durante el refresco (generation ${expected} -> ${current}); se aborta para no publicar una proyección vieja.`,
-        );
-      }
-    }
+  // El bache comparte el grano del diario (día, iniciativa, usuario): se guarda
+  // en la MISMA fila en vez de una tabla paralela. Un write, cero joins.
+  const gapsByKey = new Map(
+    gapStats.map((row) => [
+      `${row.art_date}\u0000${row.schema_id}\u0000${row.rpc_username}`,
+      row,
+    ]),
+  );
 
+  await db.transaction(async (tx) => {
     await tx
       .delete(initiativeDeliveryProjection)
       .where(
@@ -480,49 +417,31 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
       );
     for (let i = 0; i < aggregates.length; i += 500) {
       await tx.insert(initiativeDeliveryDaily).values(
-        aggregates.slice(i, i + 500).map((row) => ({
-          artDate: row.art_date,
-          schemaId: row.schema_id,
-          rpcUsername: row.rpc_username,
-          doneCount: row.done_count,
-          retryCount: row.retry_count,
-          sumDuration: row.sum_duration,
-          rpcFullName: row.rpc_full_name,
-          lastSubmittedAt: row.last_submitted_at,
-          // 103/104: derived columns written by the libsql path too — the
-          // folding pure layer already computes them, so omitting them here
-          // left them at the schema defaults (NULL / 0) and diverged /analytics.
-          firstStartAt: row.first_start_at,
-          sumValidDuration: row.sum_valid_duration,
-        })),
-      );
-    }
-
-    await tx
-      .delete(initiativeDailyGapStats)
-      .where(
-        and(
-          eq(initiativeDailyGapStats.schemaId, schemaId),
-          inArray(initiativeDailyGapStats.artDate, dates),
-        ),
-      );
-    for (let i = 0; i < gapStats.length; i += 500) {
-      await tx.insert(initiativeDailyGapStats).values(
-        gapStats.slice(i, i + 500).map((row) => ({
-          artDate: row.art_date,
-          schemaId: row.schema_id,
-          rpcUsername: row.rpc_username,
-          bacheSeconds: row.bache_seconds,
-          bacheCount: row.bache_count,
-          computedAt,
-        })),
+        aggregates.slice(i, i + 500).map((row) => {
+          const gap = gapsByKey.get(
+            `${row.art_date}\u0000${row.schema_id}\u0000${row.rpc_username}`,
+          );
+          return {
+            artDate: row.art_date,
+            schemaId: row.schema_id,
+            rpcUsername: row.rpc_username,
+            doneCount: row.done_count,
+            retryCount: row.retry_count,
+            sumDuration: row.sum_duration,
+            rpcFullName: row.rpc_full_name,
+            lastSubmittedAt: row.last_submitted_at,
+            firstStartAt: row.first_start_at,
+            sumValidDuration: row.sum_valid_duration,
+            bacheSeconds: gap?.bache_seconds ?? 0,
+            bacheCount: gap?.bache_count ?? 0,
+            computedAt,
+          };
+        }),
       );
     }
 
     // 106: daily platform unions per (day, schema, user). DELETE the refreshed
-    // dates + INSERT the fresh folds in the SAME transaction (libsql does this
-    // in its batch). `foldDeliveryUserDayUnion` is a real UNION of intervals,
-    // so a stale/removed delivery never survives the partition rewrite.
+    // dates + INSERT the fresh folds in the SAME transaction.
     const userDayUnions = foldDeliveryUserDayUnion(raw);
     await tx
       .delete(initiativeUserTimeDays)
@@ -549,7 +468,6 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
 
     // Excess buckets for `supabase:<schemaId>`: DELETE by (task_id, bucket_date)
     // + INSERT the fresh ones, so re-running never leaves a stale bucket behind.
-    // Skipped entirely when the maintenance decided not to run (see above).
     if (excessBuckets) {
       await tx
         .delete(gapExcessBuckets)
@@ -578,42 +496,15 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
           });
       }
     }
-
-    for (const date of dates) {
-      await tx
-        .update(initiativeDeliveryProjectionDirty)
-        .set({ dirty: 0 })
-        .where(
-          and(
-            eq(initiativeDeliveryProjectionDirty.schemaId, schemaId),
-            eq(initiativeDeliveryProjectionDirty.artDate, date),
-            eq(initiativeDeliveryProjectionDirty.generation, versionByDate.get(date) ?? 0),
-          ),
-        );
-    }
   });
 }
 
 /**
- * Retry an interrupted raw-write → aggregate/projection refresh on the next sync.
- * Mirrors initiatives.ts `repairDirtyDeliveryProjection`.
+ * The dirty-partition marker no longer exists: the projection is recomputed
+ * from the platform RPC for the days with new rows, so there is nothing to
+ * repair on read. Kept as a no-op so the switched facade keeps its shape.
  */
-export async function repairDirtyDeliveryProjectionDrizzle(schemaId: string): Promise<void> {
-  const db = getDrizzleDb();
-  const dirty = await db
-    .select({ artDate: initiativeDeliveryProjectionDirty.artDate })
-    .from(initiativeDeliveryProjectionDirty)
-    .where(
-      and(
-        eq(initiativeDeliveryProjectionDirty.schemaId, schemaId),
-        eq(initiativeDeliveryProjectionDirty.dirty, 1),
-      ),
-    )
-    .orderBy(asc(initiativeDeliveryProjectionDirty.artDate));
-  if (dirty.length > 0) {
-    await recomputeDeliveryDailyDrizzle(
-      schemaId,
-      dirty.map((row) => row.artDate),
-    );
-  }
+export async function repairDirtyDeliveryProjectionDrizzle(_schemaId: string): Promise<void> {
+  // intentionally empty
 }
+

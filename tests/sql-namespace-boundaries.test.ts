@@ -164,6 +164,22 @@ const LIBSQL_ONLY_TABLES = new Map<string, readonly string[]>([
       "lib/db/backfill-initiative-metrics.ts",
     ],
   ],
+  [
+    "initiative_daily_gap_stats",
+    [
+      "lib/db/repos/initiatives.ts",
+      "lib/db/backfill-initiative-metrics.ts",
+    ],
+  ],
+  [
+    "initiative_delivery_daily_meta",
+    [
+      "lib/db/backfill-delivery-daily.ts",
+      "lib/db/backfill-initiative-metrics.ts",
+      "lib/db/backfill-sheet-user-time.ts",
+    ],
+  ],
+  ["initiative_delivery_projection_dirty", ["lib/db/repos/initiatives.ts"]],
 ])
 
 /**

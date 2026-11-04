@@ -35,6 +35,8 @@ import { count, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import { getDrizzleDb, closeDrizzle, type DrizzleDb } from "../lib/db/drizzle";
+import { TRACKER_SCHEMA } from "../lib/db/env";
+import { recomputeInitiativeGapStatsForDatesDrizzle } from "../lib/db/repos/initiatives-drizzle";
 import * as schema from "../lib/db/drizzle-schema";
 
 function loadLocalEnv(): void {
@@ -247,11 +249,6 @@ async function main(): Promise<void> {
       memberIds: str(r.member_ids) ?? "[]", startDate: str(r.start_date), endDate: str(r.end_date),
       createdAt: str(r.created_at),
     }) },
-    { name: "task_progress", table: T("task_progress"), target: C("task_progress", "id"), map: (r) => ({
-      id: str(r.id), taskId: str(r.task_id), value: num0(r.value), progressDate: str(r.progress_date),
-      note: str(r.note), createdAt: str(r.created_at), createdSequence: num(r.created_sequence),
-      userId: str(r.user_id),
-    }) },
     { name: "feedback", table: T("feedback"), target: C("feedback", "id"), map: (r) => ({
       id: str(r.id), memberId: str(r.member_id), rating: num0(r.rating), content: str(r.content),
       category: str(r.category), createdAt: str(r.created_at), createdSequence: num(r.created_sequence),
@@ -352,10 +349,6 @@ async function main(): Promise<void> {
       rpcFullName: str(r.rpc_full_name), lastSubmittedAt: str(r.last_submitted_at),
       firstStartAt: str(r.first_start_at), sumValidDuration: num(r.sum_valid_duration),
     }) },
-    { name: "initiative_delivery_hourly", table: T("initiative_delivery_hourly"), target: C("initiative_delivery_hourly", "artDate", "schemaId", "rpcUsername", "hour"), map: (r) => ({
-      artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
-      hour: int0(r.hour), seconds: int0(r.seconds),
-    }) },
     { name: "initiative_user_time_days", table: T("initiative_user_time_days"), target: C("initiative_user_time_days", "artDate", "source", "scopeId", "userKey"), map: (r) => ({
       artDate: str(r.art_date), source: str(r.source), scopeId: str(r.scope_id), userKey: str(r.user_key),
       unionSeconds: num0(r.union_seconds), intervalsJson: str(r.intervals_json), computedAt: str(r.computed_at),
@@ -379,18 +372,9 @@ async function main(): Promise<void> {
       bacheDays: num0(r.bache_days), avgBacheSeconds: num0(r.avg_bache_seconds),
       computedAt: str(r.computed_at),
     }) },
-    { name: "initiative_daily_gap_stats", table: T("initiative_daily_gap_stats"), target: C("initiative_daily_gap_stats", "artDate", "schemaId", "rpcUsername"), map: (r) => ({
-      artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
-      bacheSeconds: num(r.bache_seconds), bacheCount: int0(r.bache_count),
-      computedAt: str(r.computed_at),
-    }) },
     { name: "initiative_delivery_projection", table: T("initiative_delivery_projection"), target: C("initiative_delivery_projection", "artDate", "schemaId", "rpcUsername", "chunkIndex"), map: (r) => ({
       artDate: str(r.art_date), schemaId: str(r.schema_id), rpcUsername: str(r.rpc_username),
       chunkIndex: num0(r.chunk_index), eventCount: num0(r.event_count), eventsJson: str(r.events_json),
-    }) },
-    { name: "initiative_delivery_projection_dirty", table: T("initiative_delivery_projection_dirty"), target: C("initiative_delivery_projection_dirty", "schemaId", "artDate"), map: (r) => ({
-      schemaId: str(r.schema_id), artDate: str(r.art_date),
-      generation: num0(r.generation), dirty: num0(r.dirty, 1),
     }) },
     { name: "rpc_person_links", table: T("rpc_person_links"), target: C("rpc_person_links", "rpcUsername"), map: (r) => ({
       rpcUsername: str(r.rpc_username), personId: str(r.person_id), createdBy: str(r.created_by),
@@ -748,6 +732,30 @@ async function main(): Promise<void> {
   }
 
   // Refresh planner statistics for every copied table. Without this, Postgres
+  // Las columnas de bache viven ahora en `initiative_delivery_daily`, pero la
+  // tabla diaria de libsql no las tiene: se recalculan desde la proyección
+  // (que SÍ se copió) después de la carga, para que el target quede igual que
+  // los `initiative_daily_gap_stats` del origen.
+  if (!dryRun && selected.length > 0) {
+    try {
+      const dateRows = (await db.execute(sql`
+        select distinct art_date
+          from ${sql.raw(`"${TRACKER_SCHEMA}"."initiative_delivery_projection"`)}
+         order by art_date
+      `)) as unknown as Array<{ art_date: string }>;
+      const result = await recomputeInitiativeGapStatsForDatesDrizzle(
+        dateRows.map((row) => row.art_date),
+      );
+      console.log(
+        `GAP STATS — ${result.rows} filas recalculadas en ${result.dates} día(s) desde la proyección`,
+      );
+    } catch (error) {
+      console.log(
+        `GAP STATS FAIL — ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+
   // plans against empty-table stats right after a bulk load, which is exactly
   // when the worst plans get chosen on the big tables (initiative_deliveries).
   if (!dryRun && selected.length > 0) {

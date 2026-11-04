@@ -236,6 +236,11 @@ SUPABASE_DB_URL_DIRECT=<directa> npx drizzle-kit migrate
 TURSO_DATABASE_URL=<turso> TURSO_AUTH_TOKEN=<token> \
 SUPABASE_DB_URL=<staging> npx tsx scripts/migrate-data-to-supabase.ts
 SUPABASE_DB_URL=<staging> npx tsx scripts/verify-data-parity.ts
+# La copia recalcula sola los baches desde la proyección (la tabla diaria de
+# libsql no tiene bache_seconds/bache_count).
+# Purga de planillas retiradas (dry-run primero; conserva Shipping e IgnaWeb):
+DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/purge-retired-sheets.ts
+DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/purge-retired-sheets.ts --apply
 # slice-05 a mano
 # slice-06 (OPCIONAL, no bloquea el cutover): habilita pg_cron, pg_net y
 #   pg_stat_statements. Solo hace falta cuando se muevan jobs a Supabase o
@@ -246,10 +251,11 @@ DB_DRIVER=supabase SUPABASE_DB_URL=<staging> npx tsx scripts/sync-worker.ts --on
 # Fase 1 · producción (dentro de la ventana)
 #   1. parar el worker · pausar el deploy de Vercel
 #   2. mismos comandos contra la URL de producción
-#   3. verify-data-parity → PASS 94/94
-#   4. slice-05
-#   5. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
-#   6. smoke del punto 7 · descongelar
+#   3. verify-data-parity → PASS (sin initiative_deliveries)
+#   4. purgar planillas retiradas (dry-run y --apply)
+#   5. slice-05
+#   6. DB_DRIVER=supabase + SUPABASE_DB_URL en app y worker, redeploy
+#   7. smoke del punto 7 · descongelar
 #
 # No hay paso de "limpiar el solape": el transporte SQL recompone el timestamp
 # byte a byte como PostgREST, así que el event_id del solape es el mismo y el

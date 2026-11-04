@@ -15,6 +15,7 @@
     "verify:drizzle": "tsx scripts/verify-drizzle-repos.ts",
     "verify:driver": "tsx scripts/verify-driver-switch.ts",
     "verify:schema": "tsx scripts/verify-supabase-schema.ts",
+    "purge:sheets": "tsx scripts/purge-retired-sheets.ts",
     "db:check": "drizzle-kit check",
     "db:drift": "node scripts/check-schema-drift.mjs",
     "schema:diagram": "tsx scripts/generate-schema-diagram.ts",

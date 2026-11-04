@@ -200,6 +200,38 @@ npx tsx scripts/verify-data-parity.ts --skip=$SKIP
 - El catálogo `initiatives` **sí** debe copiarse: sin él el sync no sabe qué leer.
 - La purga de planillas no hace falta: no se copiaron filas de planillas.
 
+### Ensayo hoy vs copia final
+
+Un snapshot de fin de jornada sirve para el **ensayo**: valida todo el flujo con
+datos reales sin tocar Turso. Nombralo `data/tracker.db` (el script lo usa como
+fuente cuando no hay `TURSO_DATABASE_URL`).
+
+La **copia final** se hace en la ventana. Como la copia usa `ON CONFLICT DO
+NOTHING`, no refresca filas que cambiaron desde el ensayo; por eso el target se
+limpia primero:
+
+```sql
+-- SOLO en la ventana, antes de la copia final.
+-- No toca el schema ni drizzle_migrations.
+do $$
+declare r record;
+begin
+  for r in
+    select tablename from pg_tables
+    where schemaname = 'Gestion_supervisores'
+      and tablename <> 'drizzle_migrations'
+  loop
+    execute format(
+      'truncate table "Gestion_supervisores".%I restart identity cascade',
+      r.tablename
+    );
+  end loop;
+end $$;
+```
+
+Después: copia completa desde el snapshot del corte (o Turso en vivo) y
+`verify-data-parity` con el mismo `--skip`.
+
 ---
 
 ## 3. Arquitectura destino en el proyecto Matcheador

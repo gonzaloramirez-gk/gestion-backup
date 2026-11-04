@@ -55,7 +55,19 @@ async function main(): Promise<void> {
     select nspname from pg_namespace where nspname = ${schema}
   `)) as unknown as Array<{ nspname: string }>;
   if (schemaRows.length === 0) {
+    // A mixed-case name is easy to get wrong: Postgres folds unquoted
+    // identifiers, so the UI may have stored it lowercase. Say exactly that
+    // instead of only "does not exist".
+    const similar = (await db.execute(sql`
+      select nspname from pg_namespace where lower(nspname) = lower(${schema})
+    `)) as unknown as Array<{ nspname: string }>;
     console.log(`FAIL — el schema "${schema}" no existe. Corré "npx drizzle-kit migrate".`);
+    if (similar.length > 0) {
+      console.log(
+        `ATENCIÓN — existe con otro casing: ${similar.map((row) => `"${row.nspname}"`).join(", ")}. ` +
+          `Ajustá TRACKER_SCHEMA en lib/db/env.ts (y el pgSchema de lib/db/drizzle-schema.ts) a ese nombre exacto.`,
+      );
+    }
     process.exitCode = 1;
     return;
   }

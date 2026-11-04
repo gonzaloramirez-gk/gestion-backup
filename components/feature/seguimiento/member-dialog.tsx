@@ -869,6 +869,10 @@ export function MemberDayDialog({
                 artDate={artDate}
                 toleranceSeconds={toleranceSeconds ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS}
                 justifiedExcessSeconds={justifiedExcessSeconds}
+                // Compacto: en el modal la lista ≥10′ de abajo YA es el detalle
+                // de cada bache. Sin esto el mismo gap se leía dos veces (cards
+                // arriba + filas abajo).
+                compact
               />
             ) : null}
             {deliveries === null || deliveries.length === 0 ? (

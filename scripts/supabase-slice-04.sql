@@ -100,12 +100,10 @@ CREATE SCHEMA IF NOT EXISTS "Gestion_supervisores";
 -- 1. NOCASE functional indexes
 -- ---------------------------------------------------------------------------
 
--- members.name / members.role: replace the plain indexes of 004_member_crud.sql
--- (SQLite `COLLATE NOCASE`) with functional LOWER() indexes of the same name.
-DROP INDEX IF EXISTS "Gestion_supervisores".idx_members_name;
-DROP INDEX IF EXISTS "Gestion_supervisores".idx_members_role;
-CREATE INDEX IF NOT EXISTS idx_members_name ON "Gestion_supervisores".members (lower(name));
-CREATE INDEX IF NOT EXISTS idx_members_role ON "Gestion_supervisores".members (lower(role));
+-- members.name / members.role: el DDL de Drizzle ya las crea como índices
+-- funcionales `lower(...)` con el mismo nombre (ver `drizzle-schema.ts`).
+-- No hace falta dropearlas ni recrearlas: este bloque existe solo como
+-- documentación de la paridad NOCASE.
 
 -- libsql/seguimiento.ts:105 `WHERE username = ? COLLATE NOCASE`
 -- + users.ts:97/109 `ORDER BY username COLLATE NOCASE`.
@@ -393,9 +391,8 @@ ALTER TABLE "Gestion_supervisores".initiatives ADD COLUMN IF NOT EXISTS archived
 -- lib/db/repos/timeoff.ts happily writes type='sanction'. lib/db/schema.ts
 -- TIME_OFF_TYPES is the source of truth; tests/drizzle-schema-parity.test.ts
 -- fails if the two ever diverge again. Drop-then-add keeps this re-runnable.
-ALTER TABLE "Gestion_supervisores".time_off DROP CONSTRAINT IF EXISTS time_off_type_check;
-ALTER TABLE "Gestion_supervisores".time_off ADD CONSTRAINT time_off_type_check
-  CHECK (type IN ('vacation', 'license', 'sickness', 'holiday', 'sanction'));
+-- El DDL de Drizzle ya crea `time_off_type_check` con la lista completa
+-- (TIME_OFF_TYPES). No hace falta drop-earla ni re-agregarla.
 
 -- ---------------------------------------------------------------------------
 -- 4. RLS for the tables added in section 3
@@ -412,6 +409,23 @@ ALTER TABLE "Gestion_supervisores".initiative_delivery_projection ENABLE ROW LEV
 ALTER TABLE "Gestion_supervisores".initiative_user_metrics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".seguimiento_prefs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".task_hourly_starts ENABLE ROW LEVEL SECURITY;
+
+-- Tablas agregadas después de la redacción original del slice (107-118 y el
+-- bloque de captcha). Sin esto quedaban accesibles por la API si el schema se
+-- expusiera. RLS sin políticas = deny-all, igual que el resto.
+ALTER TABLE "Gestion_supervisores".api_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".api_feedback_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".task_recompute_queue ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".employee_warning_meta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".employee_login_days ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".employee_late_warning_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".captcha_tasks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".captcha_sync_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".captcha_email_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".captcha_bot_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".captcha_bot_templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".captcha_bot_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "Gestion_supervisores".initiative_user_time_days ENABLE ROW LEVEL SECURITY;
 
 -- ---------------------------------------------------------------------------
 -- 5. PostgREST exposure of the `tracker` schema  (NOT auto-executed)

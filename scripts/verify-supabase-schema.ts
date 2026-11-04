@@ -21,6 +21,7 @@ import { sql } from "drizzle-orm";
 
 import { closeDrizzle, getDrizzleDirectDb } from "../lib/db/drizzle";
 import { TRACKER_SCHEMA, TRACKER_SCHEMA_SQL } from "../lib/db/env";
+import { TABLE_NAMES } from "../lib/db/drizzle-schema";
 
 function loadLocalEnv(): void {
   if (!existsSync(".env.local")) return;
@@ -47,7 +48,7 @@ async function count(db: ReturnType<typeof getDrizzleDirectDb>, query: ReturnTyp
 
 async function main(): Promise<void> {
   loadLocalEnv();
-  const expected = Number(arg("expected-tables") ?? "96");
+  const expected = Number(arg("expected-tables") ?? String(TABLE_NAMES.length));
   const db = getDrizzleDirectDb();
   const schema = TRACKER_SCHEMA;
 

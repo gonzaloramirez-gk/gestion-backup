@@ -35,7 +35,7 @@ import { useMemo, useState } from "react"
 import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { DayTimeline, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
+import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, activePctOfPending, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
 import type { SheetDayReconcile } from "@/lib/domain/bache-summary"
@@ -297,6 +297,48 @@ function activeTone(pct: number): string {
   if (pct >= 80) return "bg-green-500/10 text-green-700 dark:text-green-300"
   if (pct >= 50) return "bg-amber-500/10 text-amber-700 dark:text-amber-300"
   return "bg-red-500/10 text-red-700 dark:text-red-300"
+}
+
+/**
+ * Coalesce los tramos cubiertos por la MISMA iniciativa en una sola fila de
+ * display (2026-11-04, caso Franco Gegon): la cobertura prorrateada parte un
+ * bloque de "trabajó en otra iniciativa" en decenas de tramos contiguos y el
+ * modal listaba una card por tramo (9 filas de 1-7 min en vez de una de 36).
+ *
+ * SOLO display: no toca `timeline.gaps` ni ningún total — el header, el
+ * reconcile y el modal siguen leyendo la lista original. Se fusionan tramos
+ * contiguos (o separados por menos de `mergeGapSeconds`, que son los
+ * sub-minuto ocultos) con el MISMO conjunto de iniciativas.
+ */
+export function coalesceCoveredGaps(
+  gaps: ReadonlyArray<DayTimelineGap>,
+  mergeGapSeconds = 60,
+): DayTimelineGap[] {
+  const out: DayTimelineGap[] = []
+  const namesOf = (gap: DayTimelineGap): string =>
+    gap.coveredBySwitch === true
+      ? `switch:${gap.fromInitiative ?? gap.coverFromName ?? ""}>${gap.toInitiative ?? gap.coverToName ?? ""}`
+      : [...(gap.coveredByInitiative ?? [])].sort().join(" / ")
+  for (const gap of gaps) {
+    const names = namesOf(gap)
+    const prev = out[out.length - 1]
+    if (prev && names.length > 0 && namesOf(prev) === names) {
+      const prevEndMs = new Date(prev.toIso).getTime()
+      const startMs = new Date(gap.fromIso).getTime()
+      if (Number.isFinite(prevEndMs) && Number.isFinite(startMs) && startMs - prevEndMs <= mergeGapSeconds * 1000) {
+        out[out.length - 1] = {
+          ...prev,
+          toIso: gap.toIso,
+          seconds: prev.seconds + gap.seconds,
+          minutes: prev.minutes + gap.minutes,
+          severity: prev.severity,
+        }
+        continue
+      }
+    }
+    out.push(gap)
+  }
+  return out
 }
 
 /** "2026-08-12" → "12 de ago" (fecha local, sin parsing UTC). */
@@ -674,8 +716,12 @@ export function MemberTimeline({
       ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas pendientes"
   // Filas del listado: los tramos sub-minuto (microcortes de cobertura) no se
-  // listan; un justificado siempre se ve.
-  const visibleGaps = timeline.gaps.filter((gap) => gap.seconds >= 60 || gap.justified === true)
+  // listan; un justificado siempre se ve. Además los tramos cubiertos por la
+  // MISMA iniciativa se muestran como UN bloque (una card de 36′ en vez de 9
+  // de 1-7′): solo display, `timeline.gaps` queda intacto para los totales.
+  const visibleGaps = coalesceCoveredGaps(
+    timeline.gaps.filter((gap) => gap.seconds >= 60 || gap.justified === true),
+  )
 
   return (
     <div>

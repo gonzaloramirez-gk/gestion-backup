@@ -32,7 +32,7 @@ import { countCountedPauses } from "@/lib/domain/baches"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import { buildDayTimeline, msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
-import { MemberTimeline, timelinePauseReconcile } from "@/components/feature/seguimiento/member-timeline"
+import { MemberTimeline, coalesceCoveredGaps, timelinePauseReconcile } from "@/components/feature/seguimiento/member-timeline"
 import { buildSingleModalGaps } from "@/components/feature/seguimiento/member-dialog"
 import {
   excessBucketFormKey,
@@ -411,6 +411,44 @@ describe("tolerancia de la iniciativa vista (paridad buckets/header)", () => {
       /pauseToleranceSeconds: supabaseToleranceSeconds/,
       "la vista PM propaga la misma tolerancia (paridad supervisor/PM)",
     )
+  })
+})
+
+/**
+ * UI del modal (2026-11-04, caso Franco Gegon): un bloque de "trabajó en otra
+ * iniciativa" prorrateado en 9 tramos contiguos generaba 9 cards de 1-7′.
+ * Debe mostrarse como UNA card de 36′ — sin tocar la lista original.
+ */
+describe("cards del timeline: los tramos cubiertos se muestran como un bloque", () => {
+  const covered = (from: string, to: string, minutes: number, name: string) => ({
+    fromIso: `2026-11-03T${from}:00.000Z`,
+    toIso: `2026-11-03T${to}:00.000Z`,
+    seconds: minutes * 60,
+    minutes,
+    severity: "micro" as const,
+    coveredByInitiative: [name],
+  })
+
+  it("fusiona tramos contiguos de la misma iniciativa en una sola fila", () => {
+    const merged = coalesceCoveredGaps([
+      covered("17:12", "17:13", 1, "M6 Plataforma"),
+      covered("17:13", "17:14", 1, "M6 Plataforma"),
+      covered("17:14", "17:20", 6, "M6 Plataforma"),
+      covered("17:20", "17:27", 7, "M6 Plataforma"),
+    ] as never)
+    assert.equal(merged.length, 1, "un solo bloque")
+    assert.equal(merged[0]?.seconds, 15 * 60, "los minutos se suman")
+    assert.equal(merged[0]?.fromIso, "2026-11-03T17:12:00.000Z")
+    assert.equal(merged[0]?.toIso, "2026-11-03T17:27:00.000Z")
+  })
+
+  it("no fusiona iniciativas distintas ni bloques separados por más de 1′", () => {
+    const merged = coalesceCoveredGaps([
+      covered("17:12", "17:13", 1, "M6 Plataforma"),
+      covered("17:13", "17:14", 1, "Otra Iniciativa"),
+      covered("18:00", "18:10", 10, "M6 Plataforma"),
+    ] as never)
+    assert.equal(merged.length, 3, "cada bloque queda como card propia")
   })
 })
 

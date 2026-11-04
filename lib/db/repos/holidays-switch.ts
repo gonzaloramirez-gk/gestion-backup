@@ -91,3 +91,11 @@ export async function listManualHolidayDates(...args: Parameters<typeof live.lis
   }
   return live.listManualHolidayDates(...args);
 }
+
+export async function deleteOverridesNotIn(...args: Parameters<typeof live.deleteOverridesNotIn>): ReturnType<typeof live.deleteOverridesNotIn> {
+  if (useSupabase()) {
+    const mod = await import("./holidays-drizzle");
+    return mod.deleteOverridesNotInDrizzle(...args);
+  }
+  return live.deleteOverridesNotIn(...args);
+}

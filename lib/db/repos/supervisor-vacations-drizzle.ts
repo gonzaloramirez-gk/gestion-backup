@@ -198,7 +198,7 @@ export async function insertSupervisorVacationRequestDrizzle(
       id,
       userId: input.userId,
       celula: input.celula,
-      status: "pending",
+      status: input.status ?? "pending",
       cancelledAt: null,
       createdAt: now,
       updatedAt: now,

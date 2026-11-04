@@ -6,7 +6,7 @@
  * onConflictDoNothing, range reads ordered by date). The libsql functions
  * stay the live path — nothing here is called by production code yet.
  */
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte, lte, notInArray } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { holidayRemovals, holidays, holidaysCacheMeta } from "../drizzle-schema";
@@ -114,4 +114,21 @@ export async function listManualHolidayDatesDrizzle(): Promise<string[]> {
     .from(holidays)
     .where(eq(holidays.source, "manual"));
   return rows.map((row) => row.date);
+}
+
+/**
+ * Borra del cache los feriados `override` que ya no están en el set actual.
+ * Los overrides viven en el código: si uno se retira (calendario oficial
+ * corregido), el upsert no lo saca nunca y el día quedaría marcado como
+ * feriado para siempre. `manual` y `api` no se tocan.
+ */
+export async function deleteOverridesNotInDrizzle(dates: string[]): Promise<void> {
+  const db = getDrizzleDb();
+  if (dates.length === 0) {
+    await db.delete(holidays).where(eq(holidays.source, "override"));
+    return;
+  }
+  await db
+    .delete(holidays)
+    .where(and(eq(holidays.source, "override"), notInArray(holidays.date, dates)));
 }

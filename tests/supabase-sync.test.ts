@@ -10,9 +10,11 @@ import assert from "node:assert/strict"
 
 import { PgDialect } from "drizzle-orm/pg-core"
 
+import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import { listDeliveriesByDate, listInitiatives, upsertInitiative } from "@/lib/db/repos/initiatives"
 import {
   __resetSupabaseSyncWindowStateForTests,
+  buildPlatformDeliveriesQuery,
   buildPlatformRpcQuery,
   buildSupabaseFullHistoryWindows,
   buildSupabaseSyncWindows,
@@ -775,6 +777,25 @@ describe("buildPlatformRpcQuery — el timestamp SQL es idéntico al de PostgRES
       )
     }
     assert.match(text, /from public\.get_task_times_from_schema\(/)
+  })
+})
+
+describe("buildPlatformDeliveriesQuery — lee la función del schema, citada", () => {
+  it("califica el schema entre comillas y tipa los parámetros", () => {
+    const dialect = new PgDialect()
+    const { sql: text, params } = dialect.sqlToQuery(
+      buildPlatformDeliveriesQuery({
+        schemaId: SCHEMA_A,
+        from: "2026-11-01",
+        to: "2026-11-03",
+      }),
+    )
+    assert.ok(
+      text.includes(`from ${TRACKER_SCHEMA_SQL}.platform_deliveries(`),
+      "la función debe llamarse con el schema citado",
+    )
+    assert.ok(TRACKER_SCHEMA_SQL.startsWith('"'), "el schema mixto debe ir entre comillas")
+    assert.deepEqual(params, [SCHEMA_A, "2026-11-01", "2026-11-03"])
   })
 })
 

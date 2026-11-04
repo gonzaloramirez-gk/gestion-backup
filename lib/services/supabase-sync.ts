@@ -62,6 +62,7 @@ import { sql, type SQL } from "drizzle-orm"
 import { query } from "@/lib/db/query-switch"
 import { getDrizzleDb } from "@/lib/db/drizzle"
 import { isSupabaseDriver } from "@/lib/db/driver"
+import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import {
   getInitiative,
   listActiveInitiatives,
@@ -602,6 +603,61 @@ function toRpcRows(payload: unknown): TaskTimesFromSchemaRow[] | null {
     Array.isArray(payload) ? payload : (payload as { rows?: unknown } | null)?.rows
   if (!Array.isArray(candidate)) return null
   return candidate as TaskTimesFromSchemaRow[]
+}
+
+export function buildPlatformDeliveriesQuery(input: {
+  schemaId: string
+  from: string
+  to: string
+}): SQL {
+  return sql`
+    select * from ${sql.raw(`${TRACKER_SCHEMA_SQL}.platform_deliveries`)}(
+      ${input.schemaId}::uuid,
+      ${input.from}::date,
+      ${input.to}::date
+    )
+  `
+}
+
+/**
+ * Entregas de una iniciativa para un rango de días ART, leídas DE LA PLATAFORMA
+ * y sin persistirlas. Es el reemplazo directo de leer `initiative_deliveries`
+ * para el camino de lectura (baches, seguimiento, analytics).
+ *
+ * Llama a `"Gestion_supervisores".platform_deliveries`, que envuelve la RPC de
+ * la plataforma día por día. Devuelve null ante cualquier fallo, con la misma
+ * semántica que el resto del módulo.
+ */
+export async function fetchPlatformDeliveries(input: {
+  schemaId: string
+  from: string
+  to: string
+}): Promise<TaskTimesFromSchemaRow[] | null> {
+  try {
+    const rows = await getDrizzleDb().execute(buildPlatformDeliveriesQuery(input))
+    return toRpcRows(rows)
+  } catch (error) {
+    console.error(
+      `[supabase-sync] platform_deliveries falló para ${input.schemaId} (${input.from}..${input.to}): ` +
+        `${error instanceof Error ? error.message : "error desconocido"}`,
+    )
+    return null
+  }
+}
+
+/**
+ * Igual que `fetchPlatformDeliveries`, pero normalizado al contrato interno
+ * (`InitiativeTaskTimeRow`): mismas reglas de estado, username, duración y
+ * `event_id` que el sync. Un solo lugar define la traducción.
+ */
+export async function listPlatformDeliveries(input: {
+  schemaId: string
+  from: string
+  to: string
+}): Promise<InitiativeTaskTimeRow[]> {
+  const rows = await fetchPlatformDeliveries(input)
+  if (rows === null) return []
+  return normalizeDeliveredTaskRows(rows, input.schemaId)
 }
 
 async function postSupabaseRpc(

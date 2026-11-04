@@ -35,7 +35,7 @@ import { useMemo, useState } from "react"
 import { ClockIcon, TrendingUpIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import type { DayTimeline, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
+import type { DayTimeline, DayTimelineGap, DayTimelineSeverity, InitiativeSwitch } from "@/lib/domain/seguimiento"
 import { gapCrossSourceLabel, gapRotationLabel, getDayTimelineSeverity, msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS, activePctOfPending, classifyPieceSeconds, excessPeriodOfSecondsOfDay, libresBreakdownParts, pauseCutHeaderLabel, pauseCutPieceLabel, formatBacheMinutes, summarizePauseSplit, type SheetPauseTotals } from "@/lib/domain/baches"
 import type { SheetDayReconcile } from "@/lib/domain/bache-summary"
@@ -297,6 +297,48 @@ function activeTone(pct: number): string {
   if (pct >= 80) return "bg-green-500/10 text-green-700 dark:text-green-300"
   if (pct >= 50) return "bg-amber-500/10 text-amber-700 dark:text-amber-300"
   return "bg-red-500/10 text-red-700 dark:text-red-300"
+}
+
+/**
+ * Coalesce los tramos cubiertos por la MISMA iniciativa en una sola fila de
+ * display (2026-11-04, caso Franco Gegon): la cobertura prorrateada parte un
+ * bloque de "trabajó en otra iniciativa" en decenas de tramos contiguos y el
+ * modal listaba una card por tramo (9 filas de 1-7 min en vez de una de 36).
+ *
+ * SOLO display: no toca `timeline.gaps` ni ningún total — el header, el
+ * reconcile y el modal siguen leyendo la lista original. Se fusionan tramos
+ * contiguos (o separados por menos de `mergeGapSeconds`, que son los
+ * sub-minuto ocultos) con el MISMO conjunto de iniciativas.
+ */
+export function coalesceCoveredGaps(
+  gaps: ReadonlyArray<DayTimelineGap>,
+  mergeGapSeconds = 60,
+): DayTimelineGap[] {
+  const out: DayTimelineGap[] = []
+  const namesOf = (gap: DayTimelineGap): string =>
+    gap.coveredBySwitch === true
+      ? `switch:${gap.fromInitiative ?? gap.coverFromName ?? ""}>${gap.toInitiative ?? gap.coverToName ?? ""}`
+      : [...(gap.coveredByInitiative ?? [])].sort().join(" / ")
+  for (const gap of gaps) {
+    const names = namesOf(gap)
+    const prev = out[out.length - 1]
+    if (prev && names.length > 0 && namesOf(prev) === names) {
+      const prevEndMs = new Date(prev.toIso).getTime()
+      const startMs = new Date(gap.fromIso).getTime()
+      if (Number.isFinite(prevEndMs) && Number.isFinite(startMs) && startMs - prevEndMs <= mergeGapSeconds * 1000) {
+        out[out.length - 1] = {
+          ...prev,
+          toIso: gap.toIso,
+          seconds: prev.seconds + gap.seconds,
+          minutes: prev.minutes + gap.minutes,
+          severity: prev.severity,
+        }
+        continue
+      }
+    }
+    out.push(gap)
+  }
+  return out
 }
 
 /** "2026-08-12" → "12 de ago" (fecha local, sin parsing UTC). */
@@ -673,6 +715,13 @@ export function MemberTimeline({
     pendingParts.length > 0
       ? `Desglose pendiente: ${pendingParts.join(" + ")} (ver cortitos: el aporte es el tramo completo)`
       : "Sin pausas pendientes"
+  // Filas del listado: los tramos sub-minuto (microcortes de cobertura) no se
+  // listan; un justificado siempre se ve. Además los tramos cubiertos por la
+  // MISMA iniciativa se muestran como UN bloque (una card de 36′ en vez de 9
+  // de 1-7′): solo display, `timeline.gaps` queda intacto para los totales.
+  const visibleGaps = coalesceCoveredGaps(
+    timeline.gaps.filter((gap) => gap.seconds >= 60 || gap.justified === true),
+  )
 
   return (
     <div>
@@ -868,18 +917,40 @@ export function MemberTimeline({
 
       {/* Cards cronológicas por bache, sincronizadas con la barra (solo
           drill-down). El almuerzo y los breaks no tienen card: quedan como
-          tramo gris. */}
-      {!compact && timeline.gaps.length > 0 ? (
+          tramo gris. Los tramos de 0′ (microcortes de cobertura prorrateada) no
+          se listan: eran decenas de filas ilegibles (Santiago Salinas
+          2026-11-03). Un justificado siempre se lista. Los tramos cubiertos por
+          la misma iniciativa se agrupan (`coalesceCoveredGaps`) y se pintan como
+          una línea SUTIL, no como card (2026-11-04, caso Franco Gegon). */}
+      {!compact && visibleGaps.length > 0 ? (
         <div className="mt-3 space-y-1.5">
-          {timeline.gaps.map((gap) => {
+          {visibleGaps.map((gap) => {
             const covered = gap.coveredBySwitch === true
             const justified = gap.justified === true
-            const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const gapKey = `${gap.fromIso}|${gap.toIso}`
+            const coveredBy = gap.coveredByInitiative ?? []
+            // Trabajo en otra iniciativa: una línea gris, sin badges ni caja.
+            if (coveredBy.length > 0) {
+              return (
+                <p
+                  key={gapKey}
+                  className="px-3 text-[11px] text-muted-foreground/70 tabular-nums"
+                  title={`Cambio de iniciativa: la persona trabajó en ${coveredBy.join(", ")} en ese rango (no es inactividad)`}
+                >
+                  {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)} ·{" "}
+                  {formatBacheMinutes(gap.seconds)} en {coveredBy.join(", ")}
+                </p>
+              )
+            }
+            const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const highlighted = highlightedGap === gapKey
             // Cortes UI: el self partido en barra mantiene UNA card (totales
-            // intactos) con nota "corta en …" + subfilas por tramo neto.
-            const cuts = gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
+            // intactos) con nota "corta en …" + subfilas por tramo neto. Solo
+            // los tramos de ≥1′: los microcortes de 0′ (cobertura prorrateada)
+            // hacían la lista ilegible (caso Santiago Salinas 2026-11-03).
+            const allCuts = gap.kind === "self" && gap.pieces && gap.pieces.length > 1 ? gap.pieces : null
+            const cuts = allCuts ? allCuts.filter((piece) => piece.seconds >= 60) : null
+            const showCuts = cuts !== null && cuts.length > 1
             return (
               <div
                 key={gapKey}
@@ -962,7 +1033,7 @@ export function MemberTimeline({
                   </span>
                 ) : null}
               </div>
-              {cuts ? (
+              {showCuts && cuts ? (
                 <div className="pl-6">
                   <p className={cn("text-[11px]", paint.text)}>
                     {pauseCutHeaderLabel(gap.cuts ?? cuts[0]?.cuts ?? [])} · {pauseCutPieceLabel(cuts[0]?.cuts ?? gap.cuts ?? [])}

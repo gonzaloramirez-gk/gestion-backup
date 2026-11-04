@@ -32,7 +32,7 @@ import { countCountedPauses } from "@/lib/domain/baches"
 import { justifiedGapViewKey } from "@/lib/domain/gap-justification-keys"
 import { buildDayTimeline, msToArtDaySeconds } from "@/lib/domain/seguimiento"
 import type { InitiativeDeliveryRow } from "@/lib/db/schema"
-import { MemberTimeline, timelinePauseReconcile } from "@/components/feature/seguimiento/member-timeline"
+import { MemberTimeline, coalesceCoveredGaps, timelinePauseReconcile } from "@/components/feature/seguimiento/member-timeline"
 import { buildSingleModalGaps } from "@/components/feature/seguimiento/member-dialog"
 import {
   excessBucketFormKey,
@@ -410,6 +410,112 @@ describe("tolerancia de la iniciativa vista (paridad buckets/header)", () => {
       pm,
       /pauseToleranceSeconds: supabaseToleranceSeconds/,
       "la vista PM propaga la misma tolerancia (paridad supervisor/PM)",
+    )
+  })
+})
+
+/**
+ * UI del modal (2026-11-04, caso Franco Gegon): un bloque de "trabajó en otra
+ * iniciativa" prorrateado en 9 tramos contiguos generaba 9 cards de 1-7′.
+ * Debe mostrarse como UNA card de 36′ — sin tocar la lista original.
+ */
+describe("cards del timeline: los tramos cubiertos se muestran como un bloque", () => {
+  const covered = (from: string, to: string, minutes: number, name: string) => ({
+    fromIso: `2026-11-03T${from}:00.000Z`,
+    toIso: `2026-11-03T${to}:00.000Z`,
+    seconds: minutes * 60,
+    minutes,
+    severity: "micro" as const,
+    coveredByInitiative: [name],
+  })
+
+  it("fusiona tramos contiguos de la misma iniciativa en una sola fila", () => {
+    const merged = coalesceCoveredGaps([
+      covered("17:12", "17:13", 1, "M6 Plataforma"),
+      covered("17:13", "17:14", 1, "M6 Plataforma"),
+      covered("17:14", "17:20", 6, "M6 Plataforma"),
+      covered("17:20", "17:27", 7, "M6 Plataforma"),
+    ] as never)
+    assert.equal(merged.length, 1, "un solo bloque")
+    assert.equal(merged[0]?.seconds, 15 * 60, "los minutos se suman")
+    assert.equal(merged[0]?.fromIso, "2026-11-03T17:12:00.000Z")
+    assert.equal(merged[0]?.toIso, "2026-11-03T17:27:00.000Z")
+  })
+
+  it("no fusiona iniciativas distintas ni bloques separados por más de 1′", () => {
+    const merged = coalesceCoveredGaps([
+      covered("17:12", "17:13", 1, "M6 Plataforma"),
+      covered("17:13", "17:14", 1, "Otra Iniciativa"),
+      covered("18:00", "18:10", 10, "M6 Plataforma"),
+    ] as never)
+    assert.equal(merged.length, 3, "cada bloque queda como card propia")
+  })
+})
+
+/**
+ * Legibilidad (2026-11-03, caso Santiago Salinas): la cobertura prorrateada
+ * parte el hueco en decenas de microtramos y el modal listaba 33 filas de "0′".
+ * El desglose solo lleva tramos ≥ 1′; el resto no se lista (los totales no
+ * cambian).
+ */
+describe("desglose legible: el modal nunca lista tramos de 0′", () => {
+  it("un self partido por el almuerzo conserva sus 2 tramos reales", () => {
+    taskSeq = 4000
+    // 10:50→11:25 cruza el break 11:00–11:15: neto 20′ en dos tramos de 10′.
+    const rows = [task(10, 50, 0, 60), task(11, 25, 0, 2100)]
+    const modal = buildSingleModalGaps(rows, DAY, [], [], [])
+    const gap = modal.gaps[0]
+    assert.ok(gap, "el self que cruza el almuerzo es bache")
+    assert.equal(gap.pieces?.length, 2, "los dos tramos netos reales siguen visibles")
+    for (const piece of gap.pieces ?? []) {
+      assert.ok(piece.minutes >= 1, `tramo ${piece.from}-${piece.to} tiene que tener ≥ 1′`)
+    }
+  })
+})
+
+/**
+ * Reuniones de Calendar (2026-11-03, caso Maria Moyano): el header/timeline ya
+ * las resta del hueco (`buildDayTimeline` → `buildNetGaps({ busy })`), pero el
+ * modal armaba su lista ≥10′ sin esa data y contaba los minutos de reunión como
+ * bache: card 29 min vs modal 58 min para una reunión de 30′ adentro de la
+ * ventana. `buildSingleModalGaps` recibe ahora las mismas reuniones.
+ */
+describe("reunión de Calendar dentro del hueco: header y modal cierran igual", () => {
+  /** Trabajo 14:09→14:30 + self 14:30→15:40 (70′) + reunión 14:50→15:20. */
+  function meetingDayRows(): Delivery[] {
+    taskSeq = 3000
+    return [task(14, 10, 0, 60), ...tile(14, 10, 0, 14, 30, 0), task(15, 40, 0, 4200)]
+  }
+  const meeting = [{ fromMs: artMs(14, 50), toMs: artMs(15, 20) }]
+
+  it("el modal descuenta la reunión: total neto == pendiente del header", () => {
+    const rows = meetingDayRows()
+    const timeline = buildDayTimeline(rows, { date: DAY, busy: meeting })
+    const header = timelinePauseReconcile(timeline, TOL)
+    assert.equal(header.counted.bacheCount, 1, "un bache (el self de 70′)")
+    assert.equal(header.pendingCountedSeconds, 2400, "70′ − 30′ de reunión = 40′")
+
+    const modal = buildSingleModalGaps(rows, DAY, [], [], [], meeting)
+    assert.equal(modal.totals.count, 1)
+    assert.equal(modal.totals.totalNetSeconds, 2400, "el modal usa la MISMA exclusión")
+    assert.equal(modal.totals.pendingNetSeconds, 2400)
+    assert.equal(
+      modal.totals.totalNetSeconds,
+      header.pendingCountedSeconds,
+      "invariante: total del modal == pendiente del header",
+    )
+  })
+
+  it("sin la data de reuniones el modal sobrecuenta (regresión que este fix cierra)", () => {
+    const rows = meetingDayRows()
+    const timeline = buildDayTimeline(rows, { date: DAY, busy: meeting })
+    const header = timelinePauseReconcile(timeline, TOL)
+    const legacy = buildSingleModalGaps(rows, DAY, [], [], [], [])
+    assert.equal(legacy.totals.totalNetSeconds, 4200, "sin reuniones cuenta los 70′ completos")
+    assert.notEqual(
+      legacy.totals.totalNetSeconds,
+      header.pendingCountedSeconds,
+      "por eso el modal divergía del card",
     )
   })
 })

@@ -60,26 +60,32 @@ const cellKey = user.celula ?? userId
   const otherSupervisorRequests = supervisorCellRequests.filter((request) => request.userId !== userId)
   // Resolver el username real por userId (el JOIN del repo no trae username —
   // todas las bandas ajenas llevarían el nombre del propio usuario si se usara
-  // user.username). El nombre incluye la célula de origen para distinguirlos.
-  const supervisorNames = new Map(
+  // user.username). El nombre incluye el origen: la célula para supervisores y
+  // "PM" para la propia PM (que se guarda con su id como célula).
+  const supervisorUsers = new Map(
     (
       await Promise.all(
-        [...new Set(supervisorCellRequests.map((request) => request.userId))].map(async (id) => [
-          id,
-          (await getUserById(id))?.username ?? "Supervisor",
-        ]),
+        [...new Set(supervisorCellRequests.map((request) => request.userId))].map(
+          async (id) => [id, await getUserById(id)] as const,
+        ),
       )
-    ).map(([id, username]) => [id, username]),
+    ).map(([id, user]) => [id, user]),
   )
+  const staffLabel = (requestUserId: string, celula: string): string => {
+    if (requestUserId === userId) return "Vos"
+    const user = supervisorUsers.get(requestUserId)
+    const name = user?.username ?? "Supervisor"
+    return `${name} (${user?.role === "pm" ? "PM" : celula})`
+  }
   // Forma mínima del calendario del planner: TODAS las vacaciones de
-  // supervisores (propias = "Vos", resto = "username (Celula X)") — bandas
-  // por estado + semanas ocupadas deshabilitadas (se bloquean entre ellos).
+  // supervisores (propias = "Vos", resto = "username (Celula X)" / "username (PM)")
+  // — bandas por estado + semanas ocupadas deshabilitadas (se bloquean entre
+  // ellos, PM incluida).
   const plannerCellRequests = supervisorCellRequests.map((request) => ({
     id: request.id,
     status: request.status,
     blocks: request.blocks,
-    memberName:
-      request.userId === userId ? "Vos" : `${supervisorNames.get(request.userId) ?? "Supervisor"} (${request.celula})`,
+    memberName: staffLabel(request.userId, request.celula),
   }))
   const supervisorUsedBlocks = mySupervisorRequests
     .filter((request) => request.status !== "cancelled")

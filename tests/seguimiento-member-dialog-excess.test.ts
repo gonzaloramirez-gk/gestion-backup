@@ -218,14 +218,16 @@ describe("0 queries nuevas (R8) — aserción de fuente del diálogo", () => {
     assert.match(DIALOG_SOURCE, /result\.data\.switches/)
   })
 
-  it("los datos salen del MISMO fetch de justificados (sin query adicional)", () => {
-    // Dos llamadas PRE-EXISTENTES (carga + refresh) — ninguna nueva.
-    const calls = DIALOG_SOURCE.match(/getBacheWindowsAction\(/g) ?? []
-    assert.equal(calls.length, 2)
+  it("los datos salen del MISMO fetch del detalle (sin query adicional)", () => {
+    // UNA sola carga: el payload del detalle ya trae ventanas, switches, exceso,
+    // audit y reuniones (perf 2026-11-03). El refresh de justificados sigue
+    // usando `getBacheWindowsAction` para SU relectura puntual: 1 llamada.
+    assert.equal((DIALOG_SOURCE.match(/getMemberDayDetailAction\(/g) ?? []).length, 1)
+    assert.equal((DIALOG_SOURCE.match(/getBacheWindowsAction\(/g) ?? []).length, 1)
     // Los tres datos del fetch se guardan JUNTOS (una sola fuente).
-    assert.match(DIALOG_SOURCE, /setJustifyWindows\(result\.data\.windows\)/)
-    assert.match(DIALOG_SOURCE, /setSwitchWindows\(result\.data\.switches\)/)
-    assert.match(DIALOG_SOURCE, /setExcessBuckets\(result\.data\.excess\)/)
+    assert.match(DIALOG_SOURCE, /setJustifyWindows\(result\.data\.bache\.windows\)/)
+    assert.match(DIALOG_SOURCE, /setSwitchWindows\(result\.data\.bache\.switches\)/)
+    assert.match(DIALOG_SOURCE, /setExcessBuckets\(result\.data\.bache\.excess\)/)
     // Ninguna lectura nueva de exceso/switches.
     for (const forbidden of [
       "getActiveExcessForRange",

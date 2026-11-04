@@ -145,11 +145,19 @@ export type BacheSwitchWindow = {
   seconds: number
   coveredBy: string[]
   /**
+   * Extremos EXACTOS (ms UTC) de la envolvente. `from`/`to` están truncados al
+   * minuto para el display; la cobertura del diálogo necesita los ms exactos,
+   * si no redondea de más y su total no cierra con el header (27 s de deriva en
+   * el caso Maria Moyano 2026-11-03). Ausente = se deriva de `from`/`to`.
+   */
+  fromMs?: number
+  toMs?: number
+  /**
    * Tramos EXACTOS que componen el switch (prorrateo 2026-10-20). El `from/to`
    * del switch es la envolvente para el display; la cobertura del diálogo usa
    * estos tramos para no sobre-cubrir los huecos intermedios.
    */
-  parts?: Array<{ from: string; to: string; seconds: number }>
+  parts?: Array<{ from: string; to: string; seconds: number; fromMs?: number; toMs?: number }>
 }
 
 /**
@@ -236,11 +244,21 @@ export type BacheWindowsResult =
         auditGaps: BacheAuditGapPiece[]
         /** Máximo tolerable (M) usado en las piezas: etiqueta del tope. */
         auditToleranceSeconds: number
+        /**
+         * Reuniones de Calendar del rango (ms UTC + fecha ART), ya restadas de
+         * `windows`/`excess`. El diálogo las reenvía a `buildSingleModalGaps`
+         * para que su lista ≥10′ use la MISMA exclusión (paridad header ↔ modal:
+         * un bache con reunión no cuenta). Ausente/`[]` = sin reuniones.
+         */
+        meetings?: BacheMeetingWindow[]
         totalMinutes: number
         thresholdMinutes: number
       }
     }
   | { ok: false; error: string }
+
+/** Reunión de Calendar de la persona en una fecha ART (ms UTC). */
+export type BacheMeetingWindow = { date: string; fromMs: number; toMs: number }
 
 /**
  * Fila ACTIVA de justificación de exceso (083) que compone un bucket: lo que
@@ -593,6 +611,10 @@ async function getSupabaseBacheWindows(
       from: toArgTime(new Date(hits[0]!.fromMs)),
       to: toArgTime(new Date(hits[hits.length - 1]!.toMs)),
       seconds,
+      // Extremos exactos: el display va truncado al minuto, la cobertura del
+      // diálogo necesita los ms (ver `BacheSwitchWindow.fromMs`).
+      fromMs: hits[0]!.fromMs,
+      toMs: hits[hits.length - 1]!.toMs,
       coveredBy: names,
       ...(hits.length > 1
         ? {
@@ -600,6 +622,8 @@ async function getSupabaseBacheWindows(
               from: toArgTime(new Date(hit.fromMs)),
               to: toArgTime(new Date(hit.toMs)),
               seconds: hit.seconds,
+              fromMs: hit.fromMs,
+              toMs: hit.toMs,
             })),
           }
         : null),
@@ -878,6 +902,13 @@ async function getSupabaseBacheWindows(
       // Huérfanas del anclaje por persona: cualquier justificación activa
       // cuyo anclaje (exacto o padre) dejó de matchear una ventana vigente.
       orphanJustifications,
+      // Reuniones del día (Calendar): el cliente las reenvía a
+      // `buildSingleModalGaps` para que su lista ≥10′ aplique la MISMA exclusión
+      // que el header/timeline (un bache con reunión no cuenta). Ya estaban
+      // leídas arriba para estas ventanas → 0 queries nuevas.
+      meetings: [...busyByDay.entries()]
+        .filter(([date]) => date >= desde && date <= hasta)
+        .flatMap(([date, windows]) => windows.map((window) => ({ date, fromMs: window.fromMs, toMs: window.toMs }))),
       totalMinutes: bacheMinutes(totalSeconds),
       thresholdMinutes: bacheMinutes(BACHE_MIN_SECONDS),
     },

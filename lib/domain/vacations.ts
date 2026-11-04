@@ -61,27 +61,6 @@ export const EXCLUDED_MONTHS = ["2026-11", "2027-05"] as const
 export const NOTICE_DAYS = 30
 
 /**
- * Fecha límite del autoservicio de vacaciones de los MIEMBROS: se puede pedir
- * hasta el 31 de octubre de 2026 INCLUSIVE (ART). Desde el 1 de noviembre el
- * pedido queda cerrado — las vacaciones se gestionan por supervisor/PM.
- */
-export const VACATION_REQUEST_DEADLINE = "2026-10-31"
-
-/** Mensaje del plazo vencido — error del service y cartel del planner (estado c). */
-export const VACATION_REQUEST_DEADLINE_MESSAGE =
-  "El plazo para pedir vacaciones venció el 31 de octubre de 2026."
-
-/**
- * ¿El autoservicio de vacaciones está abierto para la fecha ART dada? Abierto
- * hasta VACATION_REQUEST_DEADLINE INCLUSIVE (la comparación lexicográfica de
- * ISO YYYY-MM-DD es segura por el zero-padding). `today` inyectable para
- * tests; default: hoy en ART vía todayISO.
- */
-export function vacationRequestsOpen(today: string = todayISO()): boolean {
-  return today <= VACATION_REQUEST_DEADLINE
-}
-
-/**
  * Excepción de octubre (regla confirmada): durante OCTUBRE no se exige la
  * antelación de 30 días — es el mes de planificación del año siguiente.
  * Aplica a pedidos NUEVOS, edición de fechas y cancelación por igual.

@@ -112,6 +112,12 @@ export type NewSupervisorVacationRequest = {
   userId: string
   celula: string
   blocks: SupervisorVacationBlock[]
+  /**
+   * Estado de alta: 'pending' para supervisores (los valida la PM);
+   * 'approved' para la PM, que no tiene quién la valide (decisión con el
+   * usuario: el único resultado no aprobado es cancelar).
+   */
+  status?: "pending" | "approved"
 }
 
 export type SupervisorVacationConfig = {
@@ -192,10 +198,14 @@ function overlapPredicate(blocks: SupervisorVacationBlock[], alias = "b"): { sql
  * "supercélula de supervisores", decisión con el usuario). Devuelve la fila
  * insertada o lanza VacationOwnConflictError / VacationConflictError
  * (rowsAffected === 0 → perdió la carrera).
+ *
+ * `input.status` define el alta: 'pending' (supervisor, lo aprueba la PM) o
+ * 'approved' (la propia PM, sin validación).
  */
 export async function insertSupervisorVacationRequest(input: NewSupervisorVacationRequest): Promise<SupervisorVacationRequest> {
   const id = randomUUID()
   const now = new Date().toISOString()
+  const status = input.status ?? "pending"
   const overlap = overlapPredicate(input.blocks)
 
   // Un statement atómico (autocommit) dentro del mutex: serializa el write
@@ -204,14 +214,14 @@ export async function insertSupervisorVacationRequest(input: NewSupervisorVacati
     const affected = await mutateWithBusyRetry(
       `INSERT INTO vacation_supervisor_requests
         (id, user_id, celula, status, created_at, updated_at)
-       SELECT ?, ?, ?, 'pending', ?, ?
+       SELECT ?, ?, ?, ?, ?, ?
        WHERE NOT EXISTS (
          SELECT 1 FROM vacation_supervisor_blocks b
          JOIN vacation_supervisor_requests r ON r.id = b.request_id
          WHERE r.status != 'cancelled'
            AND ${overlap.sql}
        )`,
-      [id, input.userId, input.celula, now, now, ...overlap.args],
+      [id, input.userId, input.celula, status, now, now, ...overlap.args],
     )
     if (Number(affected) === 0) return false
 

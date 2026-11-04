@@ -1,15 +1,18 @@
 import type { Metadata } from "next"
 
 import { PageHeader } from "@/components/layout/page-header"
-import { AppleCard } from "@/components/feature/card"
+import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
 import { PmVacationsTabs } from "@/components/feature/pm-vacations-tabs"
+import { SupervisorVacationPlanner } from "@/components/feature/supervisor-vacation-planner"
 import { requirePm } from "@/lib/auth-guard"
 import { listSupervisorsForPm } from "@/lib/db/repos/users-switch"
 import { getAllHolidaysCached } from "@/lib/services/holidays"
 import { listVacationsByCelula } from "@/lib/services/vacations"
 import {
   getSupervisorVacationConfig,
+  listAllSupervisorVacations,
   listSupervisorVacationsByCelula,
+  listSupervisorVacationsByUser,
 } from "@/lib/services/supervisor-vacations"
 import { listUnifiedCalendar } from "@/lib/services/timeoff"
 import { listMeetingsByMembers } from "@/lib/services/google-meetings"
@@ -38,7 +41,7 @@ export const runtime = "nodejs"
  * cellKey (users.celula del supervisor, fallback legacy a su id).
  */
 export default async function PmVacationsPage() {
-  await requirePm()
+  const pmUserId = await requirePm()
 
   const [supervisors, holidays, unified] = await Promise.all([
     listSupervisorsForPm(),
@@ -71,6 +74,29 @@ export default async function PmVacationsPage() {
     ),
   )
 
+  // Vacaciones de la PROPIA PM (decisión con el usuario): se cargan desde acá,
+  // quedan 'approved' al instante porque nadie la valida, y comparten el pool
+  // global de supervisores — ellos las ven en su calendario y no pueden pedir
+  // esas semanas.
+  const [myPmRequests, allStaffRequests, pmConfig] = await Promise.all([
+    listSupervisorVacationsByUser(pmUserId),
+    listAllSupervisorVacations(),
+    getSupervisorVacationConfig(pmUserId),
+  ])
+  const pmPlannerCellRequests = allStaffRequests.map((request) => ({
+    id: request.id,
+    status: request.status,
+    blocks: request.blocks,
+    memberName:
+      request.userId === pmUserId
+        ? "Vos"
+        : `${supervisorNames[request.userId] ?? "Supervisor"} (${request.celula})`,
+  }))
+  const otherStaffRequests = allStaffRequests.filter((request) => request.userId !== pmUserId)
+  const pmUsedBlocks = myPmRequests
+    .filter((request) => request.status !== "cancelled")
+    .reduce((total, request) => total + request.blocks.length, 0)
+
   // Google Calendar meetings around today (±45 days so the weekly timeline
   // navigation never runs out of meetings). Same window as the supervisor
   // and PM cell calendars; reads the shared DB cache (no Google fetch).
@@ -102,6 +128,29 @@ export default async function PmVacationsPage() {
           meetingsByMember={meetingsByMember}
         />
       )}
+
+      <AppleCard>
+        <AppleCardHeader>
+          <div>
+            <AppleCardTitle id="pm-self-vacations-heading">Mis vacaciones</AppleCardTitle>
+            <AppleCardDescription>
+              Se confirman al enviar: nadie te valida. Bloquean las semanas de los supervisores
+              igual que las de ellos, y ellos las ven en su calendario.
+            </AppleCardDescription>
+          </div>
+        </AppleCardHeader>
+        <SupervisorVacationPlanner
+          userId={pmUserId}
+          cellRequests={pmPlannerCellRequests}
+          supervisorRequests={otherStaffRequests}
+          myRequests={myPmRequests}
+          config={{ maxBlocks: pmConfig.maxBlocks }}
+          holidays={holidays.map((holiday) => holiday.date)}
+          usedBlocks={pmUsedBlocks}
+          today={today}
+          autoApproved
+        />
+      </AppleCard>
     </div>
   )
 }

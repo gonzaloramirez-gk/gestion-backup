@@ -218,8 +218,18 @@ describe("sin duplicar UI (D7)", () => {
   })
 
   it("0 queries nuevas (R8): el diálogo no agrega lecturas de exceso", () => {
-    const calls = DIALOG_SOURCE.match(/getBacheWindowsAction\(/g) ?? []
-    assert.equal(calls.length, 2, "dos llamadas PRE-EXISTENTES (carga + refresh)")
+    // La carga entra por el payload único del detalle; `getBacheWindowsAction`
+    // queda SOLO para releer justificados después de justificar/anular.
+    assert.equal(
+      (DIALOG_SOURCE.match(/getBacheWindowsAction\(/g) ?? []).length,
+      1,
+      "una sola llamada: el refresh de justificados",
+    )
+    assert.equal(
+      (DIALOG_SOURCE.match(/getMemberDayDetailAction\(/g) ?? []).length,
+      1,
+      "la carga usa la acción única del detalle",
+    )
     for (const forbidden of [
       "getActiveExcessForRange",
       "listActiveExcessForTask",

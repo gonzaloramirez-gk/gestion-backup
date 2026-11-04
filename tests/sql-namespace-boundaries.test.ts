@@ -145,6 +145,28 @@ type Reference = {
 const KNOWN_TABLES = new Set<string>(TABLE_NAMES)
 
 /**
+ * Tablas que existen SOLO en la base libsql (Turso) y no en el schema Postgres.
+ *
+ * `initiative_deliveries` se retiró del schema del tracker: el crudo se lee de
+ * la RPC de la plataforma. Los archivos listados son la implementación libsql
+ * (el camino vivo en Turso), que sigue usando la tabla; bajo `DB_DRIVER=supabase`
+ * no se ejecutan. La regla sigue siendo estricta: si la tabla aparece en
+ * CUALQUIER otro archivo, R1 falla.
+ */
+const LIBSQL_ONLY_TABLES = new Map<string, readonly string[]>([
+  [
+    "initiative_deliveries",
+    [
+      "lib/db/repos/initiatives.ts",
+      "lib/db/repos/tasks.ts",
+      "lib/db/repos/rpc-links.ts",
+      "lib/db/backfill-delivery-daily.ts",
+      "lib/db/backfill-initiative-metrics.ts",
+    ],
+  ],
+])
+
+/**
  * Objects that deliberately live OUTSIDE the `tracker` schema.
  *
  * `public.get_task_times_from_schema` is the HOST PLATFORM's RPC, owned by the
@@ -227,7 +249,13 @@ describe("raw SQL namespace boundaries", () => {
   })
 
   it("references only tables the Drizzle schema declares", () => {
-    const unknown = referenced.filter((t) => !KNOWN_TABLES.has(t) && !PLATFORM_OBJECTS.has(t))
+    const unknown = referenced.filter((table) => {
+      if (KNOWN_TABLES.has(table) || PLATFORM_OBJECTS.has(table)) return false
+      const allowedFiles = LIBSQL_ONLY_TABLES.get(table)
+      if (!allowedFiles) return true
+      const refs = allRefs.filter((ref) => ref.table === table)
+      return !refs.every((ref) => allowedFiles.includes(ref.file))
+    })
     assert.deepEqual(
       unknown,
       [],

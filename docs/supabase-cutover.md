@@ -41,9 +41,10 @@ from public.get_task_times_from_schema($1::uuid, $2::date, $3::time, $4::time)
 
 `get_task_times_from_schema` es `SECURITY DEFINER`, así que **no hace falta** darle acceso
 al worker a `app_data` ni a `dynamic_data`, y **no se copia ninguna tabla de la
-plataforma**. Lo único que se persiste es la proyección derivada
-(`"Gestion_supervisores".initiative_deliveries`: `event_id`, usuario, duración), que es de donde el motor
-de baches calcula los huecos.
+plataforma**. Tampoco se guarda el crudo: el tracker lee la RPC por iniciativa y rango
+de días (`"Gestion_supervisores".platform_deliveries`, slice-07) y persiste **solo los
+agregados** (`initiative_delivery_daily`, proyección, métricas y baches), de donde el
+motor de baches calcula los huecos.
 
 **El timestamp es la pieza crítica.** `event_id` es un hash de los strings de
 `captured_at`/`completed_at`. PostgREST devuelve `2026-11-02T15:24:04.439777+00:00`; SQL
@@ -229,6 +230,9 @@ duplicados. Ya está protegido (siembra solo si la tabla está vacía), pero el 
 # Fase 0 · staging (repetir hasta PASS)
 SUPABASE_DB_URL_DIRECT=<directa> npx drizzle-kit migrate
 # slices 01→04 a mano en el SQL Editor (como owner)
+# slice-07 a mano: crea platform_deliveries(uuid, date, date), la lectura del
+#   crudo por rango SIN copiarlo. La app la necesita; sin ella no arranca el
+#   camino nuevo de entregas.
 TURSO_DATABASE_URL=<turso> TURSO_AUTH_TOKEN=<token> \
 SUPABASE_DB_URL=<staging> npx tsx scripts/migrate-data-to-supabase.ts
 SUPABASE_DB_URL=<staging> npx tsx scripts/verify-data-parity.ts

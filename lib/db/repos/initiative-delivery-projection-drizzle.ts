@@ -38,7 +38,6 @@ import { getDrizzleDb } from "../drizzle";
 import {
   gapExcessBuckets,
   initiativeDailyGapStats,
-  initiativeDeliveries,
   initiativeDeliveryDaily,
   initiativeDeliveryProjection,
   initiativeDeliveryProjectionDirty,
@@ -61,29 +60,8 @@ import { normalizeRpcUsername, rpcEmailOf, type RpcMatch } from "./rpc-links";
 /** The Drizzle transaction handle, inferred from the shared client. */
 type DrizzleTx = Parameters<Parameters<ReturnType<typeof getDrizzleDb>["transaction"]>[0]>[0];
 
-/**
- * Raw `initiative_deliveries` row in the snake_case shape the pure folds and the
- * projection tuple expect — the same projection initiatives.ts reads with its
- * raw SELECT, with `submitted_at` normalized to the libsql ISO form so stored
- * timestamps and JSON tuples are byte-comparable across drivers.
- */
-type RawDeliveryRow = {
-  event_id: number;
-  schema_id: string;
-  task_id: string;
-  rpc_user_id: string | null;
-  rpc_username: string;
-  rpc_full_name: string | null;
-  task_type: string | null;
-  submitted_at: string;
-  art_date: string;
-  duration_seconds: number;
-  attempt_number: number;
-  team_owner: string | null;
-  bu: string | null;
-  track: string | null;
-  activity: string | null;
-};
+export type { RawDeliveryRow } from "./platform-deliveries-drizzle";
+import { readPlatformDeliveries, type RawDeliveryRow } from "./platform-deliveries-drizzle";
 
 /** Positional tuple persisted in `initiative_delivery_projection.events_json`. */
 type DeliveryTuple = [
@@ -146,37 +124,6 @@ function normalizeDates(artDates: Array<string | null | undefined>): string[] {
 }
 
 /**
- * PRE-IMAGE helper: reads the CURRENT `art_date` of every event in the batch
- * and records it as a touched partition, so a batch that moves deliveries
- * between days recomputes the UNION of old and new partitions after the write.
- * Mirrors initiatives.ts `capturePreviousPartitions`.
- */
-export async function capturePreviousPartitionsDrizzle(
-  events: ReadonlyArray<{ schemaId: string; eventId: number }>,
-  touched: Map<string, Set<string>>,
-): Promise<void> {
-  const eventsBySchema = new Map<string, number[]>();
-  for (const { schemaId, eventId } of events) {
-    const ids = eventsBySchema.get(schemaId);
-    if (ids) ids.push(eventId);
-    else eventsBySchema.set(schemaId, [eventId]);
-  }
-  const db = getDrizzleDb();
-  for (const [schemaId, eventIds] of eventsBySchema) {
-    const rows = await db
-      .select({ artDate: initiativeDeliveries.artDate })
-      .from(initiativeDeliveries)
-      .where(
-        and(
-          eq(initiativeDeliveries.schemaId, schemaId),
-          inArray(initiativeDeliveries.eventId, eventIds),
-        ),
-      );
-    for (const row of rows) addTouchedPartition(touched, schemaId, row.artDate);
-  }
-}
-
-/**
  * Marks partitions dirty: `generation = generation + 1, dirty = 1`, upserted by
  * `(schema_id, art_date)`. Mirrors initiatives.ts `dirtyProjectionStatement`.
  * Runs inside the caller's transaction so the marker is atomic WITH the raw
@@ -195,30 +142,14 @@ export async function dirtyProjectionDrizzle(tx: DrizzleTx, schemaId: string, ar
     });
 }
 
+/**
+ * Lee las entregas de los días pedidos desde la plataforma (RPC), sin tocar
+ * ninguna tabla cruda. Devuelve la misma forma y el mismo orden
+ * (`submitted_at` ascendente) que el SELECT anterior, así que los folds de
+ * agregados no cambian.
+ */
 async function readRawRows(schemaId: string, dates: readonly string[]): Promise<RawDeliveryRow[]> {
-  const db = getDrizzleDb();
-  const rows = await db.select().from(initiativeDeliveries).where(
-    and(eq(initiativeDeliveries.schemaId, schemaId), inArray(initiativeDeliveries.artDate, [...dates])),
-  ).orderBy(asc(initiativeDeliveries.submittedAt));
-  return rows.map((row) =>
-    normalizeRowTimestamps({
-      event_id: Number(row.eventId),
-      schema_id: row.schemaId,
-      task_id: row.taskId,
-      rpc_user_id: row.rpcUserId,
-      rpc_username: row.rpcUsername,
-      rpc_full_name: row.rpcFullName,
-      task_type: row.taskType,
-      submitted_at: row.submittedAt,
-      art_date: row.artDate,
-      duration_seconds: Number(row.durationSeconds),
-      attempt_number: Number(row.attemptNumber),
-      team_owner: row.teamOwner,
-      bu: row.bu,
-      track: row.track,
-      activity: row.activity,
-    }),
-  );
+  return readPlatformDeliveries(schemaId, dates);
 }
 
 /** Projection chunks for the refresh: grouped by (art_date, rpc_username), 256 events per row. */
@@ -306,17 +237,17 @@ export async function preloadRpcMatchesDrizzle(
     ];
     const nameRows = await getDrizzleDb()
       .select({
-        rpcUsername: initiativeDeliveries.rpcUsername,
-        rpcFullName: sql<string | null>`max(${initiativeDeliveries.rpcFullName})`,
+        rpcUsername: initiativeDeliveryDaily.rpcUsername,
+        rpcFullName: sql<string | null>`max(${initiativeDeliveryDaily.rpcFullName})`,
       })
-      .from(initiativeDeliveries)
+      .from(initiativeDeliveryDaily)
       .where(
         and(
-          inArray(initiativeDeliveries.rpcUsername, lookupNames),
-          isNotNull(initiativeDeliveries.rpcFullName),
+          inArray(initiativeDeliveryDaily.rpcUsername, lookupNames),
+          isNotNull(initiativeDeliveryDaily.rpcFullName),
         ),
       )
-      .groupBy(initiativeDeliveries.rpcUsername);
+      .groupBy(initiativeDeliveryDaily.rpcUsername);
     for (const row of nameRows) {
       const entry = firstByKey.get(normalizeRpcUsername(row.rpcUsername));
       if (entry && !entry.rpcFullName) entry.rpcFullName = row.rpcFullName;
@@ -460,6 +391,22 @@ export async function recomputeDeliveryDailyDrizzle(
 ): Promise<void> {
   const dates = normalizeDates(artDates);
   if (dates.length === 0) return;
+  const raw = await readRawRows(schemaId, dates);
+  await recomputeDeliveryDailyFromRowsDrizzle(schemaId, dates, raw);
+}
+
+/**
+ * El MISMO fold, pero alimentado con filas que el caller YA tiene (el payload
+ * de la RPC del sync). Evita una segunda lectura a la plataforma en el camino
+ * de escritura; el resto del pipeline (agregados, proyección, baches) no cambia.
+ */
+export async function recomputeDeliveryDailyFromRowsDrizzle(
+  schemaId: string,
+  artDates: Array<string | null | undefined>,
+  raw: RawDeliveryRow[],
+): Promise<void> {
+  const dates = normalizeDates(artDates);
+  if (dates.length === 0) return;
   const db = getDrizzleDb();
 
   // Capture generations BEFORE loading raw. A concurrent raw write bumps its
@@ -479,7 +426,6 @@ export async function recomputeDeliveryDailyDrizzle(
     );
   const versionByDate = new Map(versionRows.map((row) => [row.artDate, Number(row.generation)]));
 
-  const raw = await readRawRows(schemaId, dates);
   const aggregates = foldDeliveryDaily(raw);
   const gapStats = foldDeliveryGapStats(raw);
   const excessBuckets = await buildSupabaseExcessBuckets(schemaId, raw);

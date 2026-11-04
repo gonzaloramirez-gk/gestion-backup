@@ -154,7 +154,6 @@ ALTER TABLE "Gestion_supervisores".hints ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".holiday_removals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".holidays ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".holidays_cache_meta ENABLE ROW LEVEL SECURITY;
-ALTER TABLE "Gestion_supervisores".initiative_deliveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".initiatives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".league_meta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "Gestion_supervisores".login_logs ENABLE ROW LEVEL SECURITY;

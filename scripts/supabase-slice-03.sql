@@ -36,10 +36,10 @@
 -- 1. S1: idx_users_role was missing (SQLite migration 013_pm_roles.sql).
 -- 2. S2: five columns were NOT NULL in PG but nullable in SQLite
 --       (ALTER TABLE ... ADD COLUMN ... DEFAULT does not imply NOT NULL).
--- 3. C4: initiative_deliveries.seq — monotonic identity marker replacing
---       MAX(rowid) for getDataVersionDrizzle (O(1) with its index; COUNT(*)
---       is O(n) and blind to a same-cardinality delete+insert). NOT xmin,
---       which moves on updates.
+--
+-- (The old C4 block added `seq` to `initiative_deliveries`; that table was
+-- retired in favor of reading the platform RPC directly, so there is nothing
+-- to alter here anymore.)
 
 CREATE SCHEMA IF NOT EXISTS "Gestion_supervisores";
 
@@ -56,9 +56,3 @@ ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN gap_count SET D
 
 ALTER TABLE "Gestion_supervisores".task_goals ALTER COLUMN member_ids DROP NOT NULL;
 ALTER TABLE "Gestion_supervisores".task_goals ALTER COLUMN member_ids SET DEFAULT '[]';
-
-ALTER TABLE "Gestion_supervisores".initiative_deliveries
-  ADD COLUMN IF NOT EXISTS seq bigint GENERATED ALWAYS AS IDENTITY;
-
-CREATE INDEX IF NOT EXISTS idx_initiative_deliveries_seq
-ON "Gestion_supervisores".initiative_deliveries (seq);

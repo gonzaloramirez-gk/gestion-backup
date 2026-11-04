@@ -244,7 +244,12 @@ describe("drizzle-schema parity with the migrated SQLite schema", () => {
   })
 
   it("declares every table the migrated SQLite schema has", () => {
-    const missing = sqliteTables.filter((t) => !pgByName.has(t)).sort()
+    // `initiative_deliveries` existe SOLO en libsql: el schema Postgres lo
+    // retiró a propósito y el crudo se lee de la RPC de la plataforma. La regla
+    // sigue siendo estricta para el resto: cualquier otra tabla de SQLite que
+    // falte en Postgres hace fallar el test.
+    const LIBSQL_ONLY_TABLES = new Set(["initiative_deliveries"])
+    const missing = sqliteTables.filter((t) => !pgByName.has(t) && !LIBSQL_ONLY_TABLES.has(t)).sort()
     assert.deepEqual(missing, [], `tables in SQLite but missing from lib/db/drizzle-schema.ts`)
     assert.ok(sqliteTables.length > 0)
   })

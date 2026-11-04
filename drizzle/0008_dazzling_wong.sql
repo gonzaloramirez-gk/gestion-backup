@@ -1,0 +1,1 @@
+DROP TABLE "Gestion_supervisores"."initiative_deliveries" CASCADE;

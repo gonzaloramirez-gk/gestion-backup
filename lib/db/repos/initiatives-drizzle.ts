@@ -21,16 +21,16 @@ import { and, asc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { getDrizzleDb } from "../drizzle";
 import {
   initiativeDailyGapStats,
-  initiativeDeliveries,
   initiativeDeliveryDaily,
+  initiativeDeliveryProjection,
+  initiativeDeliveryProjectionDirty,
   initiatives,
 } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import {
-  addTouchedPartition,
-  capturePreviousPartitionsDrizzle,
-  dirtyProjectionDrizzle,
   recomputeDeliveryDailyDrizzle,
+  recomputeDeliveryDailyFromRowsDrizzle,
+  type RawDeliveryRow,
 } from "./initiative-delivery-projection-drizzle";
 import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
 import { toArgDate } from "@/lib/domain/date";
@@ -51,7 +51,30 @@ export {
 } from "./initiatives";
 
 type InitiativeRow = typeof initiatives.$inferSelect;
-type DeliveryRow = typeof initiativeDeliveries.$inferSelect;
+
+/**
+ * Shape of a delivery that the domain consumes. Ya no hay tabla cruda: la fila
+ * se arma en memoria desde la proyección o desde la RPC, pero el contrato con
+ * el resto del pipeline (mismos campos, mismo `seq` interno) no cambia.
+ */
+type DeliveryRow = {
+  seq: number;
+  eventId: number;
+  schemaId: string;
+  taskId: string;
+  rpcUserId: string | null;
+  rpcUsername: string;
+  rpcFullName: string | null;
+  taskType: string | null;
+  submittedAt: string;
+  artDate: string;
+  durationSeconds: number;
+  attemptNumber: number;
+  teamOwner: string | null;
+  bu: string | null;
+  track: string | null;
+  activity: string | null;
+};
 
 /** First-wins: inserts or only refreshes name/updated_at (never owner/bu/track). */
 export async function upsertInitiativeDrizzle(input: InitiativeInput): Promise<void> {
@@ -74,33 +97,8 @@ export async function upsertInitiativeDrizzle(input: InitiativeInput): Promise<v
     });
 }
 
-/** `excluded.<col>` for a multi-row ON CONFLICT DO UPDATE. */
-function excluded(column: { name: string }) {
-  return sql`excluded.${sql.identifier(column.name)}`
-}
-
-function deliveryValues(input: DeliveryInput) {
-  return {
-    eventId: input.eventId,
-    schemaId: input.schemaId,
-    taskId: input.taskId,
-    rpcUserId: input.rpcUserId ?? null,
-    rpcUsername: input.rpcUsername,
-    rpcFullName: input.rpcFullName ?? null,
-    taskType: input.taskType ?? null,
-    submittedAt: input.submittedAt,
-    artDate: toArgDate(input.submittedAt),
-    durationSeconds: parseDurationSeconds(input.durationSeconds),
-    attemptNumber: input.attemptNumber ?? 1,
-    teamOwner: input.teamOwner ?? null,
-    bu: input.bu ?? null,
-    track: input.track ?? null,
-    activity: input.activity ?? null,
-  };
-}
-
 /**
- * Idempotent upsert by (schema_id, event_id); art_date derives from submitted_at.
+ * Idempotent recompute by (schema_id, event_id); art_date derives from submitted_at.
  *
  * PRE-IMAGE: an upsert can MOVE a delivery's art_date. `schema_id` is the
  * conflict target and never changes, so only the `(schema_id, art_date)`
@@ -111,87 +109,51 @@ function deliveryValues(input: DeliveryInput) {
  * then `recomputeDeliveryDaily`.
  */
 export async function upsertDeliveryDrizzle(input: DeliveryInput): Promise<void> {
-  const db = getDrizzleDb();
-  const values = deliveryValues(input);
-  const previous = await db
-    .select({ artDate: initiativeDeliveries.artDate })
-    .from(initiativeDeliveries)
-    .where(
-      and(
-        eq(initiativeDeliveries.schemaId, input.schemaId),
-        eq(initiativeDeliveries.eventId, input.eventId),
-      ),
-    );
-  const dates = [...new Set([previous[0]?.artDate, toArgDate(input.submittedAt)].filter(Boolean))];
-
-  await db.transaction(async (tx) => {
-    await tx
-      .insert(initiativeDeliveries)
-      .values(values)
-      .onConflictDoUpdate({
-        target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
-        set: { ...values },
-      });
-    for (const date of dates) await dirtyProjectionDrizzle(tx, input.schemaId, date);
-  });
-  await recomputeDeliveryDailyDrizzle(input.schemaId, dates);
+  await upsertDeliveriesBatchDrizzle([input]);
 }
 
 /**
- * Batch upsert in chunks of 500, same ON CONFLICT safety net per row.
+ * Recalcula los agregados (diario, proyección, baches y métricas) a partir de
+ * las filas que el caller YA tiene. NO guarda el crudo: `initiative_deliveries`
+ * ya no existe. El fold es el mismo de siempre, así que los valores no cambian.
  *
- * PRE-IMAGE: BEFORE each chunk, the current `art_date` of every event in it is
- * read, so a chunk that moves deliveries between days recomputes the UNION of
- * old and new partitions after the write. Mirrors initiatives.ts
- * `upsertDeliveriesBatch`.
+ * El `art_date` de cada fila define qué particiones se recalculan. Si una fila
+ * se movió de día (completed_at corregido), su día viejo queda en la ventana de
+ * sync (ayer+hoy) y se recalcula igual; en un full walk se recorre todo.
  */
 export async function upsertDeliveriesBatchDrizzle(inputs: DeliveryInput[]): Promise<void> {
   if (inputs.length === 0) return;
-  const db = getDrizzleDb();
-  const touched = new Map<string, Set<string>>();
-  for (let i = 0; i < inputs.length; i += 500) {
-    const slice = inputs.slice(i, i + 500);
-    const chunkTouched = new Map<string, Set<string>>();
-    await capturePreviousPartitionsDrizzle(slice, chunkTouched);
-    for (const input of slice) addTouchedPartition(chunkTouched, input.schemaId, toArgDate(input.submittedAt));
-    await db.transaction(async (tx) => {
-      // ONE multi-row upsert per chunk instead of one INSERT per delivery.
-      // 500 rows x ~15 columns stays far below Postgres' 65535 bind-parameter
-      // limit, and the round trips drop from 500 to 1 on the hottest write path
-      // (the platform sync). `excluded.<col>` reproduces exactly the previous
-      // `set: { ...values }` semantics: the incoming row wins.
-      await tx
-        .insert(initiativeDeliveries)
-        .values(slice.map(deliveryValues))
-        .onConflictDoUpdate({
-          target: [initiativeDeliveries.schemaId, initiativeDeliveries.eventId],
-          set: {
-            taskId: excluded(initiativeDeliveries.taskId),
-            rpcUserId: excluded(initiativeDeliveries.rpcUserId),
-            rpcUsername: excluded(initiativeDeliveries.rpcUsername),
-            rpcFullName: excluded(initiativeDeliveries.rpcFullName),
-            taskType: excluded(initiativeDeliveries.taskType),
-            submittedAt: excluded(initiativeDeliveries.submittedAt),
-            artDate: excluded(initiativeDeliveries.artDate),
-            durationSeconds: excluded(initiativeDeliveries.durationSeconds),
-            attemptNumber: excluded(initiativeDeliveries.attemptNumber),
-            teamOwner: excluded(initiativeDeliveries.teamOwner),
-            bu: excluded(initiativeDeliveries.bu),
-            track: excluded(initiativeDeliveries.track),
-            activity: excluded(initiativeDeliveries.activity),
-          },
-        });
-      for (const [schemaId, dates] of chunkTouched) {
-        for (const date of dates) await dirtyProjectionDrizzle(tx, schemaId, date);
-      }
-    });
-    for (const [schemaId, dates] of chunkTouched) {
-      for (const date of dates) addTouchedPartition(touched, schemaId, date);
-    }
+  const bySchema = new Map<string, RawDeliveryRow[]>();
+  for (const input of inputs) {
+    const row = inputToRawRow(input);
+    const list = bySchema.get(input.schemaId) ?? [];
+    list.push(row);
+    bySchema.set(input.schemaId, list);
   }
-  for (const [schemaId, artDates] of touched) {
-    await recomputeDeliveryDailyDrizzle(schemaId, [...artDates]);
+  for (const [schemaId, rows] of bySchema) {
+    const dates = [...new Set(rows.map((row) => row.art_date))];
+    await recomputeDeliveryDailyFromRowsDrizzle(schemaId, dates, rows);
   }
+}
+
+function inputToRawRow(input: DeliveryInput): RawDeliveryRow {
+  return {
+    event_id: input.eventId,
+    schema_id: input.schemaId,
+    task_id: input.taskId,
+    rpc_user_id: input.rpcUserId ?? null,
+    rpc_username: input.rpcUsername,
+    rpc_full_name: input.rpcFullName ?? null,
+    task_type: input.taskType ?? null,
+    submitted_at: input.submittedAt,
+    art_date: toArgDate(input.submittedAt),
+    duration_seconds: parseDurationSeconds(input.durationSeconds),
+    attempt_number: input.attemptNumber ?? 1,
+    team_owner: input.teamOwner ?? null,
+    bu: input.bu ?? null,
+    track: input.track ?? null,
+    activity: input.activity ?? null,
+  };
 }
 
 function toInitiative(row: InitiativeRow): InitiativeRow {
@@ -262,6 +224,113 @@ function liveViewFilter(options: DeliveryReadOptions) {
   return options.includeArchived === true ? undefined : isNull(initiatives.archivedAt);
 }
 
+/** Tuple persisted in `initiative_delivery_projection.events_json` (15 fields). */
+type ProjectionTuple = [
+  number,
+  string,
+  string,
+  string | null,
+  string,
+  string | null,
+  string | null,
+  string,
+  string,
+  number,
+  number,
+  string | null,
+  string | null,
+  string | null,
+  string | null,
+];
+
+function fromProjectionTuple(
+  tuple: ProjectionTuple,
+  initiativeName: string | null,
+): ReturnType<typeof toDelivery> {
+  return toDelivery({
+    seq: 0,
+    eventId: tuple[0],
+    schemaId: tuple[1],
+    taskId: tuple[2],
+    rpcUserId: tuple[3],
+    rpcUsername: tuple[4],
+    rpcFullName: tuple[5],
+    taskType: tuple[6],
+    submittedAt: tuple[7],
+    artDate: tuple[8],
+    durationSeconds: tuple[9],
+    attemptNumber: tuple[10],
+    teamOwner: tuple[11],
+    bu: tuple[12],
+    track: tuple[13],
+    activity: tuple[14],
+    initiativeName,
+  });
+}
+
+/**
+ * Lee las entregas desde la PROYECCIÓN materializada (la misma que usa el
+ * camino libsql), no desde el crudo. Como el crudo ya no existe, una partición
+ * marcada `dirty` se recalcula primero leyendo la RPC; después se lee la
+ * proyección. Mismo resultado que el SELECT anterior sobre la tabla, con el
+ * mismo orden final (`art_date, schema_id, event_id` y luego `submitted_at`).
+ */
+async function readDeliveryProjectionDrizzle(
+  desde: string,
+  hasta: string,
+  schemaId?: string,
+  includeArchived = false,
+): Promise<ReturnType<typeof toDelivery>[]> {
+  const db = getDrizzleDb();
+
+  const dirty = await db
+    .select({
+      schemaId: initiativeDeliveryProjectionDirty.schemaId,
+      artDate: initiativeDeliveryProjectionDirty.artDate,
+    })
+    .from(initiativeDeliveryProjectionDirty)
+    .where(
+      and(
+        gte(initiativeDeliveryProjectionDirty.artDate, desde),
+        lte(initiativeDeliveryProjectionDirty.artDate, hasta),
+        eq(initiativeDeliveryProjectionDirty.dirty, 1),
+        schemaId ? eq(initiativeDeliveryProjectionDirty.schemaId, schemaId) : undefined,
+      ),
+    );
+  for (const partition of dirty) {
+    await recomputeDeliveryDailyDrizzle(partition.schemaId, [partition.artDate]);
+  }
+
+  const rows = await db
+    .select({
+      eventsJson: initiativeDeliveryProjection.eventsJson,
+      initiativeName: initiatives.name,
+    })
+    .from(initiativeDeliveryProjection)
+    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveryProjection.schemaId))
+    .where(
+      and(
+        gte(initiativeDeliveryProjection.artDate, desde),
+        lte(initiativeDeliveryProjection.artDate, hasta),
+        schemaId ? eq(initiativeDeliveryProjection.schemaId, schemaId) : undefined,
+        includeArchived || schemaId ? undefined : isNull(initiatives.archivedAt),
+      ),
+    );
+
+  const deliveries = rows.flatMap((row) => {
+    const parsed = JSON.parse(row.eventsJson) as ProjectionTuple | ProjectionTuple[];
+    const events = (Array.isArray(parsed) ? parsed : [parsed]) as ProjectionTuple[];
+    return events.map((tuple) => fromProjectionTuple(tuple, row.initiativeName));
+  });
+  deliveries.sort(
+    (a, b) =>
+      a.artDate.localeCompare(b.artDate) ||
+      a.schemaId.localeCompare(b.schemaId) ||
+      a.eventId - b.eventId,
+  );
+  return deliveries.sort(bySubmittedAt);
+}
+
 /**
  * One day of ART deliveries (any initiative/user — the UI filters after).
  *
@@ -273,13 +342,7 @@ export async function listDeliveriesByDateDrizzle(
   artDate: string,
   options: DeliveryReadOptions = {},
 ): Promise<ReturnType<typeof toDelivery>[]> {
-  const db = getDrizzleDb();
-  const rows = await db
-    .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
-    .from(initiativeDeliveries)
-    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
-    .where(and(eq(initiativeDeliveries.artDate, artDate), liveViewFilter(options)));
-  return rows.map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName })).sort(bySubmittedAt);
+  return readDeliveryProjectionDrizzle(artDate, artDate, undefined, options.includeArchived === true);
 }
 
 /** One ART day for one initiative. */
@@ -296,19 +359,7 @@ export async function listDeliveriesByRangeDrizzle(
   hasta: string,
   options: DeliveryReadOptions = {},
 ): Promise<ReturnType<typeof toDelivery>[]> {
-  const db = getDrizzleDb();
-  const rows = await db
-    .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
-    .from(initiativeDeliveries)
-    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
-    .where(
-      and(
-        sql`${initiativeDeliveries.artDate} >= ${desde}`,
-        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
-        liveViewFilter(options),
-      ),
-    );
-  return rows.map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName })).sort(bySubmittedAt);
+  return readDeliveryProjectionDrizzle(desde, hasta, undefined, options.includeArchived === true);
 }
 
 /** Closed ART range [desde, hasta] for one initiative. */
@@ -317,19 +368,7 @@ export async function listDeliveriesByRangeAndSchemaDrizzle(
   hasta: string,
   schemaId: string,
 ): Promise<ReturnType<typeof toDelivery>[]> {
-  const db = getDrizzleDb();
-  const rows = await db
-    .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
-    .from(initiativeDeliveries)
-    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
-    .where(
-      and(
-        sql`${initiativeDeliveries.artDate} >= ${desde}`,
-        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
-        eq(initiativeDeliveries.schemaId, schemaId),
-      ),
-    );
-  return rows.map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName })).sort(bySubmittedAt);
+  return readDeliveryProjectionDrizzle(desde, hasta, schemaId);
 }
 
 /**
@@ -347,28 +386,9 @@ export async function listDeliveriesByRangeForUsernamesDrizzle(
 ): Promise<ReturnType<typeof toDelivery>[]> {
   const unique = [...new Set(usernames.map((u) => u.trim()).filter((u) => u.length > 0))];
   if (unique.length === 0) return [];
-  const db = getDrizzleDb();
-  const rows = await db
-    .select({ delivery: initiativeDeliveries, initiativeName: initiatives.name })
-    .from(initiativeDeliveries)
-    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
-    .where(
-      and(
-        sql`${initiativeDeliveries.artDate} >= ${desde}`,
-        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
-        inArray(initiativeDeliveries.rpcUsername, unique),
-        liveViewFilter({ includeArchived }),
-      ),
-    );
-  return rows
-    .map((row) => toDelivery({ ...row.delivery, initiativeName: row.initiativeName }))
-    .sort(
-      (a, b) =>
-        a.artDate.localeCompare(b.artDate) ||
-        a.schemaId.localeCompare(b.schemaId) ||
-        a.eventId - b.eventId,
-    )
-    .sort(bySubmittedAt);
+  const allowed = new Set(unique);
+  const rows = await readDeliveryProjectionDrizzle(desde, hasta, undefined, includeArchived);
+  return rows.filter((row) => allowed.has(row.rpcUsername));
 }
 
 /**
@@ -386,19 +406,19 @@ export async function listDeliveryActorUsernamesDrizzle(
   const db = getDrizzleDb();
   const rows = await db
     .selectDistinct({
-      rpcUsername: initiativeDeliveries.rpcUsername,
-      rpcFullName: initiativeDeliveries.rpcFullName,
+      rpcUsername: initiativeDeliveryDaily.rpcUsername,
+      rpcFullName: initiativeDeliveryDaily.rpcFullName,
     })
-    .from(initiativeDeliveries)
-    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveries.schemaId))
+    .from(initiativeDeliveryDaily)
+    .leftJoin(initiatives, eq(initiatives.schemaId, initiativeDeliveryDaily.schemaId))
     .where(
       and(
-        sql`${initiativeDeliveries.artDate} >= ${desde}`,
-        sql`${initiativeDeliveries.artDate} <= ${hasta}`,
+        gte(initiativeDeliveryDaily.artDate, desde),
+        lte(initiativeDeliveryDaily.artDate, hasta),
         isNull(initiatives.archivedAt),
       ),
     )
-    .orderBy(asc(initiativeDeliveries.rpcUsername));
+    .orderBy(asc(initiativeDeliveryDaily.rpcUsername));
   return rows.map((row) => ({ rpcUsername: row.rpcUsername, rpcFullName: row.rpcFullName }));
 }
 
@@ -409,10 +429,10 @@ export async function listActiveInitiativeSchemasDrizzle(artDate: string): Promi
     .selectDistinct({ schema: initiatives })
     .from(initiatives)
     .innerJoin(
-      initiativeDeliveries,
+      initiativeDeliveryDaily,
       and(
-        eq(initiativeDeliveries.schemaId, initiatives.schemaId),
-        eq(initiativeDeliveries.artDate, artDate),
+        eq(initiativeDeliveryDaily.schemaId, initiatives.schemaId),
+        eq(initiativeDeliveryDaily.artDate, artDate),
       ),
     );
   // No SQL ORDER BY: Postgres rejects ORDER BY expressions that are not in
@@ -438,26 +458,23 @@ export async function listInitiativesDrizzle(): Promise<InitiativeRow[]> {
 }
 
 /**
- * Deletes an initiative and its deliveries (test cleanup). Deliveries first (FK).
- *
- * PRE-IMAGE: the schema's existing partitions are read BEFORE the raw DELETE so
- * the aggregate rows for them are recomputed afterwards — being empty now, the
- * recompute removes them (no stale aggregate row survives a delete). Mirrors
- * initiatives.ts `deleteInitiative`.
+ * Elimina una iniciativa y sus derivados (limpieza de tests). No hay crudo que
+ * borrar: se eliminan los agregados y la proyección de ese schema, y después la
+ * fila del catálogo. Mismo resultado observable que antes.
  */
 export async function deleteInitiativeDrizzle(schemaId: string): Promise<void> {
   const db = getDrizzleDb();
-  const partitions = await db
-    .selectDistinct({ artDate: initiativeDeliveries.artDate })
-    .from(initiativeDeliveries)
-    .where(eq(initiativeDeliveries.schemaId, schemaId));
-  const dates = partitions.map((row) => row.artDate);
   await db.transaction(async (tx) => {
-    await tx.delete(initiativeDeliveries).where(eq(initiativeDeliveries.schemaId, schemaId));
-    for (const date of dates) await dirtyProjectionDrizzle(tx, schemaId, date);
+    await tx
+      .delete(initiativeDeliveryProjection)
+      .where(eq(initiativeDeliveryProjection.schemaId, schemaId));
+    await tx
+      .delete(initiativeDeliveryProjectionDirty)
+      .where(eq(initiativeDeliveryProjectionDirty.schemaId, schemaId));
+    await tx.delete(initiativeDeliveryDaily).where(eq(initiativeDeliveryDaily.schemaId, schemaId));
+    await tx.delete(initiativeDailyGapStats).where(eq(initiativeDailyGapStats.schemaId, schemaId));
   });
   await db.delete(initiatives).where(eq(initiatives.schemaId, schemaId));
-  await recomputeDeliveryDailyDrizzle(schemaId, dates);
 }
 
 /**
@@ -702,33 +719,30 @@ export async function recomputeInitiativeGapStatsForDatesDrizzle(
   if (dates.length === 0) return { dates: 0, rows: 0, schemas: [] };
 
   const db = getDrizzleDb();
-  const rows = await db
-    .select({
-      artDate: initiativeDeliveries.artDate,
-      schemaId: initiativeDeliveries.schemaId,
-      rpcUsername: initiativeDeliveries.rpcUsername,
-      taskId: initiativeDeliveries.taskId,
-      rpcFullName: initiativeDeliveries.rpcFullName,
-      submittedAt: initiativeDeliveries.submittedAt,
-      durationSeconds: initiativeDeliveries.durationSeconds,
-      attemptNumber: initiativeDeliveries.attemptNumber,
-    })
-    .from(initiativeDeliveries)
-    .where(inArray(initiativeDeliveries.artDate, dates));
+  // Sin tabla cruda: la cobertura cross-iniciativa se calcula desde la
+  // PROYECCIÓN (misma data, ya refrescada por el sync para estos días).
+  const projected = await db
+    .select({ eventsJson: initiativeDeliveryProjection.eventsJson })
+    .from(initiativeDeliveryProjection)
+    .where(inArray(initiativeDeliveryProjection.artDate, dates));
 
   // Same snake_case raw shape the pure fold expects (mirrors initiatives.ts).
-  const raw: DeliveryDailyRawRow[] = rows.map((row) =>
-    normalizeRowTimestamps({
-      art_date: row.artDate,
-      schema_id: row.schemaId,
-      rpc_username: row.rpcUsername,
-      task_id: row.taskId,
-      rpc_full_name: row.rpcFullName,
-      submitted_at: row.submittedAt,
-      duration_seconds: Number(row.durationSeconds),
-      attempt_number: Number(row.attemptNumber),
-    }),
-  );
+  const raw: DeliveryDailyRawRow[] = projected.flatMap((row) => {
+    const parsed = JSON.parse(row.eventsJson) as ProjectionTuple | ProjectionTuple[];
+    const tuples = (Array.isArray(parsed) ? parsed : [parsed]) as ProjectionTuple[];
+    return tuples.map((tuple) =>
+      normalizeRowTimestamps({
+        art_date: tuple[8],
+        schema_id: tuple[1],
+        rpc_username: tuple[4],
+        task_id: tuple[2],
+        rpc_full_name: tuple[5],
+        submitted_at: tuple[7],
+        duration_seconds: Number(tuple[9]),
+        attempt_number: Number(tuple[10]),
+      }),
+    );
+  });
 
   const coverage = buildGapCoverageByUserDay(raw);
   const schemas = [...new Set(raw.map((row) => row.schema_id))];

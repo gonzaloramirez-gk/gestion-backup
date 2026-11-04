@@ -26,7 +26,7 @@ import { and, asc, eq, isNotNull, isNull, max, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import {
-  initiativeDeliveries,
+  initiativeDeliveryDaily,
   initiativeUserTimeDays,
   taskDailyStats,
   taskDayFirstRows,
@@ -288,10 +288,12 @@ export async function getDataVersionDrizzle(): Promise<string> {
       .from(tasks),
     db
       .select({
-        deliveries: max(initiativeDeliveries.seq),
-        lastDelivery: max(initiativeDeliveries.submittedAt),
+        // Sin tabla cruda: el watermark es el último `last_submitted_at` del
+        // agregado diario (monótono) más la cantidad de filas usuario-día.
+        deliveries: sql<number>`count(*)::int`,
+        lastDelivery: max(initiativeDeliveryDaily.lastSubmittedAt),
       })
-      .from(initiativeDeliveries),
+      .from(initiativeDeliveryDaily),
   ]);
   const sheet = sheetStats[0];
   const delivery = deliveryStats[0];
@@ -336,12 +338,12 @@ export async function getSyncStatusDrizzle(): Promise<SyncStatus> {
       .from(tasks),
     db
       .select({
-        // Postgres has no rowid: MAX(seq) is the monotonic identity equivalent
-        // (see the getDataVersionDrizzle header).
-        deliveries: max(initiativeDeliveries.seq),
-        lastDelivery: max(initiativeDeliveries.submittedAt),
+        // Sin tabla cruda: el watermark es el último `last_submitted_at` del
+        // agregado diario (monótono) más la cantidad de filas usuario-día.
+        deliveries: sql<number>`count(*)::int`,
+        lastDelivery: max(initiativeDeliveryDaily.lastSubmittedAt),
       })
-      .from(initiativeDeliveries),
+      .from(initiativeDeliveryDaily),
     db
       .select({ id: tasks.id, lastSyncedAt: tasks.lastSyncedAt })
       .from(tasks)

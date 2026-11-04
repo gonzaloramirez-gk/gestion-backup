@@ -962,55 +962,6 @@ export const initiatives = tracker.table("initiatives", {
   index("idx_initiatives_name_lower").on(sql`lower(${t.name})`),
 ]);
 
-// initiative_deliveries: local mirror of the RPC feed. event_id is unique
-// PER initiative, so the PK is composite (schema_id, event_id) (052).
-// duration_seconds arrives as a numeric string and is stored parsed (REAL).
-export const initiativeDeliveries = tracker.table(
-  "initiative_deliveries",
-  {
-    // Monotonic surrogate key: Postgres has no rowid, so this identity column
-    // is the O(1) "any new row" marker for the live SyncWatcher version
-    // (MAX(rowid) in SQLite). Inserts bump it, in-place updates do not, and a
-    // delete+insert in the same tick still advances it (COUNT(*) would stay
-    // quiet on equal cardinality). Deliberately NOT xmin: xmin changes on
-    // updates, which would make the version move on updates - a behavior the
-    // original explicitly does not have.
-    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
-    // BIGINT, not INTEGER: the external Supabase RPC event ids are 64-bit
-    // (`event_id` reaches ~4.5e15 in production data), so int4 overflows on
-    // the very first real row the cutover copies.
-    eventId: bigint("event_id", { mode: "number" }).notNull(),
-    schemaId: text("schema_id")
-      .notNull()
-      .references(() => initiatives.schemaId),
-    taskId: text("task_id").notNull(),
-    rpcUserId: text("rpc_user_id"),
-    rpcUsername: text("rpc_username").notNull(),
-    rpcFullName: text("rpc_full_name"),
-    taskType: text("task_type"),
-    submittedAt: timestamp("submitted_at", { withTimezone: true, mode: "string" }).notNull(),
-    artDate: date("art_date", { mode: "string" }).notNull(),
-    durationSeconds: doublePrecision("duration_seconds").notNull(),
-    attemptNumber: integer("attempt_number").notNull().default(1),
-    teamOwner: text("team_owner"),
-    bu: text("bu"),
-    track: text("track"),
-    activity: text("activity"),
-  },
-  (t) => [
-    primaryKey({ columns: [t.schemaId, t.eventId] }),
-    index("idx_initiative_deliveries_schema_date").on(t.schemaId, t.artDate),
-    index("idx_initiative_deliveries_user_date").on(t.rpcUsername, t.artDate),
-    index("idx_initiative_deliveries_art_date").on(t.artDate, t.schemaId),
-    index("idx_initiative_deliveries_submitted_at").on(t.submittedAt),
-    // 115: preloadRpcMatches groups by rpc_username and MAX(rpc_full_name);
-    // this index makes it index-only instead of a full scan.
-    index("idx_initiative_deliveries_user_name").on(t.rpcUsername, t.rpcFullName),
-    // Backs MAX(seq) as an O(1) index-only max, mirroring MAX(rowid).
-    index("idx_initiative_deliveries_seq").on(t.seq),
-  ],
-);
-
 // initiative_delivery_daily: daily deliveries aggregate, DDL only (077).
 //
 // /analytics' platform panel (getInitiativeAnalytics) reads whole ranges of
@@ -2224,7 +2175,6 @@ export const TABLE_NAMES = [
   "vacation_supervisor_blocks",
   "vacation_supervisor_config",
   "initiatives",
-  "initiative_deliveries",
   "initiative_delivery_daily",
   "initiative_delivery_daily_meta",
   "initiative_user_metrics",

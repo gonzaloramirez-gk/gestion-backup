@@ -155,7 +155,6 @@ async function main(): Promise<void> {
       await db.delete(schema.notifications).where(eq(schema.notifications.uniqueKey, NOTIF_KEY));
       if (taskId) await db.delete(schema.tasks).where(eq(schema.tasks.id, taskId));
       if (memberId) await db.delete(schema.members).where(eq(schema.members.id, memberId));
-      await db.delete(schema.initiativeDeliveries).where(eq(schema.initiativeDeliveries.schemaId, SCHEMA_ID));
       await db.delete(schema.initiatives).where(eq(schema.initiatives.schemaId, SCHEMA_ID));
       await db.delete(schema.people).where(eq(schema.people.id, P1));
       await db.delete(schema.users).where(eq(schema.users.id, U1));

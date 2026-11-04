@@ -64,6 +64,14 @@ import { getDrizzleDb } from "@/lib/db/drizzle"
 import { isSupabaseDriver } from "@/lib/db/driver"
 import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import {
+  DELIVERED_TASK_STATUS,
+  normalizeDeliveredTaskRow,
+  normalizeDeliveredTaskRows,
+  stableTaskEventId,
+  type InitiativeTaskTimeRow,
+  type TaskTimesFromSchemaRow,
+} from "@/lib/domain/platform-delivery"
+import {
   getInitiative,
   listActiveInitiatives,
   recomputeInitiativeGapStatsForDates,
@@ -261,166 +269,13 @@ type RpcTransport =
   | { mode: "http"; url: string; key: string; fetchFn: typeof fetch }
   | { mode: "sql" }
 
-/**
- * Fila cruda de la RPC `get_task_times_from_schema` (forma real validada
- * 2026-10-27). Es una fila TAREA de la tabla propia de la iniciativa
- * (`table_name`), no un evento: `captured_at` es cuando la tarea entró a la
- * cola del agente y `completed_at` cuando la cerró.
- *
- * No trae `task_id`, `source_row_id`, `duration_seconds` ni dimensiones
- * (`track`/`bu`/`team_owner`); la normalización sintetiza lo que falta (ver
- * `normalizeDeliveredTaskRow`). `event_id` es OPCIONAL y sólo se usa si
- * Supabase llegara a exponer un id estable: hoy no lo hace.
- */
-export type TaskTimesFromSchemaRow = {
-  status?: string | null
-  assignee_id?: string | null
-  assignee_full_name?: string | null
-  assignee_username?: string | null
-  captured_at?: string | null
-  completed_at?: string | null
-  table_name?: string | null
-  event_id?: number | null
+export {
+  DELIVERED_TASK_STATUS,
+  normalizeDeliveredTaskRow,
+  normalizeDeliveredTaskRows,
+  stableTaskEventId,
 }
-
-/**
- * Fila interna normalizada que consume el resto del pipeline. Mantiene el
- * contrato histórico (event_id, task_id, submitted_at, duration_seconds…) para
- * que el upsert, los agregados y las proyecciones no cambien.
- */
-export type InitiativeTaskTimeRow = {
-  event_id: number
-  schema_id: string
-  initiative_name: string
-  task_id: string
-  source_row_id?: string | null
-  task_type?: string | null
-  user_id?: string | null
-  user_full_name?: string | null
-  username: string
-  submitted_at: string
-  /** Se ignora siempre: art_date deriva de submitted_at con toArgDate. */
-  submitted_date?: string
-  duration_seconds: string | number
-  attempt_number?: number | null
-  team_owner?: string | null
-  initiative_bu?: string | null
-  track?: string | null
-  activity?: string | null
-}
-
-/**
- * Sólo las tareas ENTREGADAS entran al tracker. `under_review` / `approved` /
- * cualquier otro estado queda afuera: es trabajo que todavía no se cerró y
- * además cambiaria de `completed_at` (y por lo tanto de id) al completarse.
- */
-export const DELIVERED_TASK_STATUS = "completed"
-
-/** FNV-1a de 32 bits (sin BigInt: el tsconfig apunta por debajo de ES2020). */
-function fnv1a32(input: string, seed: number): number {
-  let hash = seed >>> 0
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193) >>> 0
-  }
-  return hash >>> 0
-}
-
-/**
- * Id estable de 52 bits (entero positivo seguro en JS y en SQLite) derivado del
- * contenido de la fila. Dos hashes de 32 bits con semillas distintas: el
- * separador NUL del join evita que ("ab","c") y ("a","bc") colisionen.
- */
-export function stableTaskEventId(parts: readonly string[]): number {
-  const joined = parts.join("\u0000")
-  const hi = fnv1a32(joined, 0x811c9dc5)
-  const lo = fnv1a32(joined, 0x9e3779b9)
-  return hi * 1048576 + (lo % 1048576)
-}
-
-/**
- * Traduce una fila de `get_task_times_from_schema` al contrato interno.
- * Devuelve null cuando la fila NO es una entrega (estado distinto de
- * `completed`, sin username o sin `completed_at` válido): esas filas se
- * descartan sin contarse como error.
- *
- * - `submitted_at` = `completed_at` (el día ART de la entrega).
- * - `duration_seconds` = `completed_at − captured_at` (span real de la tarea,
- *   sin derivar el arranque como `submitted_at − duration`).
- * - `event_id` = id del payload si existiera; si no, hash estable de
- *   `(schema, username, captured_at, completed_at)`. Es la clave del upsert
- *   incremental: la misma tarea re-sincronizada produce el mismo id.
- * - `task_id` = `supabase-task-<event_id>`: ya no hay row_id de plataforma, y
- *   el pipeline sólo lo usa como identidad de dedupe.
- * - `attempt_number` = 1: esta RPC no expone reintentos.
- */
-export function normalizeDeliveredTaskRow(
-  row: TaskTimesFromSchemaRow,
-  schemaId: string,
-): InitiativeTaskTimeRow | null {
-  const status = String(row.status ?? "").trim().toLowerCase()
-  if (status !== DELIVERED_TASK_STATUS) return null
-
-  const username = String(row.assignee_username ?? "").trim()
-  if (username.length === 0) return null
-
-  const completedAt = String(row.completed_at ?? "").trim()
-  if (completedAt.length === 0) return null
-  // OJO: acá NO se valida que sea una fecha parseable. Una fila con
-  // `completed_at` basura se deja pasar para que el filtro de `skipped` del
-  // sync la cuente y la descarte con log (visibilidad > silencio).
-  const completedMs = new Date(completedAt).getTime()
-  const capturedAt = String(row.captured_at ?? "").trim()
-  const capturedMs = new Date(capturedAt).getTime()
-  const durationSeconds =
-    Number.isFinite(completedMs) && Number.isFinite(capturedMs)
-      ? Math.max(0, (completedMs - capturedMs) / 1000)
-      : 0
-
-  const eventId =
-    typeof row.event_id === "number" && Number.isFinite(row.event_id)
-      ? row.event_id
-      : stableTaskEventId([
-          schemaId,
-          username.toLowerCase(),
-          capturedAt,
-          completedAt,
-        ])
-
-  return {
-    event_id: eventId,
-    schema_id: schemaId,
-    // `table_name` (p.ej. "iniciativas_search_1p_legacy") es el único nombre
-    // disponible: sólo se usa como fallback al crear el catálogo.
-    initiative_name: String(row.table_name ?? "").trim(),
-    task_id: `supabase-task-${eventId}`,
-    source_row_id: null,
-    task_type: null,
-    user_id: row.assignee_id ?? null,
-    user_full_name: row.assignee_full_name ?? null,
-    username,
-    submitted_at: completedAt,
-    duration_seconds: durationSeconds,
-    attempt_number: 1,
-    team_owner: null,
-    initiative_bu: null,
-    track: null,
-    activity: null,
-  }
-}
-
-/** Normaliza un payload entero y descarta las filas que no son entregas. */
-export function normalizeDeliveredTaskRows(
-  rows: readonly TaskTimesFromSchemaRow[],
-  schemaId: string,
-): InitiativeTaskTimeRow[] {
-  const out: InitiativeTaskTimeRow[] = []
-  for (const row of rows) {
-    const normalized = normalizeDeliveredTaskRow(row, schemaId)
-    if (normalized) out.push(normalized)
-  }
-  return out
-}
+export type { InitiativeTaskTimeRow, TaskTimesFromSchemaRow }
 
 export type SyncInitiativeResult = {
   schemaId: string
@@ -880,7 +735,7 @@ export async function syncInitiativeDeliveries(
   const cached = deps.knownEvents?.get(normalized)
   const seen = cached ?? new Set<number>()
   const hasHistory = seen.size > 0 || (await query<{ present: number }>(
-    "SELECT 1 AS present FROM initiative_deliveries WHERE schema_id = ? LIMIT 1",
+    "SELECT 1 AS present FROM initiative_delivery_daily WHERE schema_id = ? LIMIT 1",
     [normalized],
   )).length > 0
   if (!cached) deps.knownEvents?.set(normalized, seen)
@@ -948,50 +803,40 @@ export async function syncInitiativeDeliveries(
     console.warn(`[supabase-sync] ${normalized}: ${skipped} fila(s) con submitted_at inválido (omitidas)`)
   }
 
-  // High-water: los event_id ya guardados de la iniciativa (scopeado por
-  // schema A PROPÓSITO: el event_id se repite entre iniciativas, así que el
-  // high-water global pisaría/omitiría filas); solo se escriben los nuevos
-  // (`upserted` = conteo real de nuevos). El ON CONFLICT(schema_id, event_id)
-  // DO UPDATE del batch queda como red de seguridad. `seen` se cargó arriba
-  // (BD = watermark durable, cache = optimización de lectura).
-  const unknownIds = [...new Set(validRows.map((row) => row.event_id).filter((id) => !seen.has(id)))]
-  // Full-history RPCs can contain tens of thousands of events. In that case
-  // one covering-index scan is cheaper than hundreds of IN-roundtrips; small
-  // windowed payloads use selective PK probes instead of a full scan.
-  if (unknownIds.length > 5_000) {
-    const existing = await query<{ event_id: number }>(
-      "SELECT event_id FROM initiative_deliveries WHERE schema_id = ?",
-      [normalized],
-    )
-    for (const row of existing) seen.add(Number(row.event_id))
-  } else for (let i = 0; i < unknownIds.length; i += 500) {
-    const chunk = unknownIds.slice(i, i + 500)
-    const existing = await query<{ event_id: number }>(
-      `SELECT event_id FROM initiative_deliveries WHERE schema_id = ? AND event_id IN (${chunk.map(() => "?").join(",")})`,
-      [normalized, ...chunk],
-    )
-    for (const row of existing) seen.add(Number(row.event_id))
-  }
+  // High-water: sin tabla cruda no hay watermark durable por PK. `seen` (memoria
+  // + `knownEvents`) es la única deduplicación; tras un restart, `fresh` = todas
+  // las filas de la ventana, que es justo lo que hay que recalcular. El conteo
+  // `upserted` puede inflarse en el primer sync tras un reinicio (solo log).
   const fresh = validRows.filter((row) => !seen.has(row.event_id))
 
-  await upsertDeliveriesBatch(
-    fresh.map((row) => ({
-      eventId: row.event_id,
-      schemaId: normalized,
-      taskId: row.task_id,
-      rpcUserId: row.user_id ?? null,
-      rpcUsername: row.username,
-      rpcFullName: row.user_full_name ?? null,
-      taskType: row.task_type ?? null,
-      submittedAt: row.submitted_at,
-      durationSeconds: row.duration_seconds,
-      attemptNumber: row.attempt_number ?? 1,
-      teamOwner: row.team_owner ?? null,
-      bu: row.initiative_bu ?? null,
-      track: row.track ?? null,
-      activity: row.activity ?? null,
-    })),
-  )
+  // Recalcula los agregados de los días que trajeron filas NUEVAS. El fold
+  // necesita TODAS las filas de esos días (no solo las nuevas), así que se le
+  // pasa `validRows` filtrado a esos días: el diario, la proyección y los
+  // baches quedan idénticos a cuando se recalculaban desde el crudo.
+  if (fresh.length > 0) {
+    const touchedDays = new Set(fresh.map((row) => toArgDate(row.submitted_at)))
+    const rowsForTouchedDays = validRows.filter((row) =>
+      touchedDays.has(toArgDate(row.submitted_at)),
+    )
+    await upsertDeliveriesBatch(
+      rowsForTouchedDays.map((row) => ({
+        eventId: row.event_id,
+        schemaId: normalized,
+        taskId: row.task_id,
+        rpcUserId: row.user_id ?? null,
+        rpcUsername: row.username,
+        rpcFullName: row.user_full_name ?? null,
+        taskType: row.task_type ?? null,
+        submittedAt: row.submitted_at,
+        durationSeconds: row.duration_seconds,
+        attemptNumber: row.attempt_number ?? 1,
+        teamOwner: row.team_owner ?? null,
+        bu: row.initiative_bu ?? null,
+        track: row.track ?? null,
+        activity: row.activity ?? null,
+      })),
+    )
+  }
 
   // Mantiene el cache vivo al día (solo tras insertar OK): el próximo tick no
   // vuelve a leer el histórico y los mismos event_id siguen deduplicados.

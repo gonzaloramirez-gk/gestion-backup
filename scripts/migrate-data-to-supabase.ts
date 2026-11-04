@@ -340,15 +340,8 @@ async function main(): Promise<void> {
       userId: str(r.user_id), maxBlocks: num0(r.max_blocks, 2), updatedBy: str(r.updated_by),
       updatedAt: str(r.updated_at),
     }) },
-    // No seq: GENERATED ALWAYS AS IDENTITY assigns it; (schema_id, event_id)
-    // is the natural unique target, so deliberately omitted.
-    { name: "initiative_deliveries", table: T("initiative_deliveries"), target: C("initiative_deliveries", "schemaId", "eventId"), map: (r) => ({
-      eventId: num0(r.event_id), schemaId: str(r.schema_id), taskId: str(r.task_id),
-      rpcUserId: str(r.rpc_user_id), rpcUsername: str(r.rpc_username), rpcFullName: str(r.rpc_full_name),
-      taskType: str(r.task_type), submittedAt: str(r.submitted_at), artDate: str(r.art_date),
-      durationSeconds: num0(r.duration_seconds), attemptNumber: num0(r.attempt_number, 1),
-      teamOwner: str(r.team_owner), bu: str(r.bu), track: str(r.track), activity: str(r.activity),
-    }) },
+    // `initiative_deliveries` ya no se copia: el crudo se lee de la RPC de la
+    // plataforma y no se persiste. Los agregados de abajo son lo que se migra.
     // Platform aggregates (077 + 103/104/105/106). Populated on the libsql side
     // by the boot backfill (backfillDeliveryDaily / backfillSheetUserTimeDays),
     // which has NO Postgres counterpart — copied here as-is so /analytics reads

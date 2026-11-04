@@ -919,14 +919,30 @@ export function MemberTimeline({
           drill-down). El almuerzo y los breaks no tienen card: quedan como
           tramo gris. Los tramos de 0′ (microcortes de cobertura prorrateada) no
           se listan: eran decenas de filas ilegibles (Santiago Salinas
-          2026-11-03). Un justificado siempre se lista. */}
+          2026-11-03). Un justificado siempre se lista. Los tramos cubiertos por
+          la misma iniciativa se agrupan (`coalesceCoveredGaps`) y se pintan como
+          una línea SUTIL, no como card (2026-11-04, caso Franco Gegon). */}
       {!compact && visibleGaps.length > 0 ? (
         <div className="mt-3 space-y-1.5">
           {visibleGaps.map((gap) => {
             const covered = gap.coveredBySwitch === true
             const justified = gap.justified === true
-            const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const gapKey = `${gap.fromIso}|${gap.toIso}`
+            const coveredBy = gap.coveredByInitiative ?? []
+            // Trabajo en otra iniciativa: una línea gris, sin badges ni caja.
+            if (coveredBy.length > 0) {
+              return (
+                <p
+                  key={gapKey}
+                  className="px-3 text-[11px] text-muted-foreground/70 tabular-nums"
+                  title={`Cambio de iniciativa: la persona trabajó en ${coveredBy.join(", ")} en ese rango (no es inactividad)`}
+                >
+                  {formatArgTime(gap.fromIso)} → {formatArgTime(gap.toIso)} ·{" "}
+                  {formatBacheMinutes(gap.seconds)} en {coveredBy.join(", ")}
+                </p>
+              )
+            }
+            const paint = timelineGapPaint({ ...gap, toleranceSeconds })
             const highlighted = highlightedGap === gapKey
             // Cortes UI: el self partido en barra mantiene UNA card (totales
             // intactos) con nota "corta en …" + subfilas por tramo neto. Solo

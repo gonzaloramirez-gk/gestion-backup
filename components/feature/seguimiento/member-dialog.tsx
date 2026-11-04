@@ -1255,30 +1255,19 @@ export function MemberDayDialog({
                   })}
                 </ul>
                 {singleModal.switches.length > 0 ? (
-                  <div
+                  // Leyenda SUTIL (2026-11-04): una línea de texto, sin caja ni
+                  // encabezado ni explicador. El detalle por tramo ya se ve en
+                  // las cards del timeline.
+                  <p
+                    className="mt-3 text-[11px] text-muted-foreground/80 tabular-nums"
                     title="No cuenta como bache: la persona trabajó en otra iniciativa en ese rango"
-                    className="mt-3 rounded-xl border border-foreground/10 bg-muted/30 px-3 py-2.5"
                   >
-                    <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                      Cambios de iniciativa · {singleModal.switches.length}
-                    </p>
-                    <ul className="mt-1 space-y-0.5">
-                      {singleModal.switches.map((item) => (
-                        <li
-                          key={item.key}
-                          className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground tabular-nums"
-                        >
-                          <span className="min-w-0 truncate">
-                            {item.date} · {item.from} → {item.to} · {bacheMinutes(item.seconds)}′ ·{" "}
-                            {item.coveredBy.join(", ")}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="mt-1 text-[11px] text-muted-foreground/80">
-                      No cuenta como bache: la persona trabajó en otra iniciativa en ese rango.
-                    </p>
-                  </div>
+                    En otra iniciativa:{" "}
+                    {singleModal.switches
+                      .map((item) => `${item.from} → ${item.to} · ${bacheMinutes(item.seconds)}′ · ${item.coveredBy.join(", ")}`)
+                      .join(" · ")}{" "}
+                    (no cuenta como bache)
+                  </p>
                 ) : null}
               </div>
             )}

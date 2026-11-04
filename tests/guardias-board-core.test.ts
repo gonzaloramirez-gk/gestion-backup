@@ -218,7 +218,11 @@ describe("guardias-board-core ciclo de vida semanal", () => {
     assert.equal(isValidWeekendKey("2026-09-12|2026-09-13"), true) // legacy 2 partes
     assert.equal(isValidWeekendKey("2026-09-12|2026-09-13|2026-09-14"), true) // lunes feriado
     assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13"), true) // viernes feriado
-    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14"), false)
+    // 4 partes = ventana multi-día (2026-11-04): válida desde que el armado
+    // puede tener sáb+dom+lun+mar (antes se rechazaba su propia key).
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14"), true)
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14|2026-09-15"), true)
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14|2026-09-15|2026-09-16"), false)
     assert.equal(isValidWeekendKey("2026-09-12|nope|2026-09-14"), false)
   })
 })

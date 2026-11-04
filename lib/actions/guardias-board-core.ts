@@ -49,9 +49,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
-/** true si `value` es una columna válida del armado (vie|sab|dom|lun). */
+/** true si `value` es una columna válida del armado (vie|sab|dom|lun|mar). */
 function isLineupDayKey(value: unknown): value is LineupDayKey {
-  return value === "vie" || value === "sab" || value === "dom" || value === "lun"
+  return value === "vie" || value === "sab" || value === "dom" || value === "lun" || value === "mar"
 }
 
 function rowHasSupervisor(row: LineupRow, isSupervisor: IsSupervisor): boolean {
@@ -341,12 +341,13 @@ export function weekendKeyOf(saturdayISO: string, sundayISO: string): string {
 export function isValidWeekendKey(key: unknown): key is string {
   if (typeof key !== "string") return false
   const parts = key.split("|")
-  if (parts.length !== 2 && parts.length !== 3) return false
+  // 2 = finde normal, 3..5 = ventana estirada (feriado y/o encuesta multi-día).
+  if (parts.length < 2 || parts.length > 5) return false
   return parts.every((part) => isISODate(part))
 }
 
 /** Día real de la ventana de guardias. */
-export type GuardiasDayKey = "friday" | "saturday" | "sunday" | "monday"
+export type GuardiasDayKey = "friday" | "saturday" | "sunday" | "monday" | "tuesday"
 
 /** Feriado pegado al finde que estira el armado. */
 export type GuardiasExtraDay = "friday" | "monday"
@@ -377,7 +378,7 @@ export function resolveGuardiasWindow(
   saturdayISO: string,
   sundayISO: string,
   holidayDates: Set<string> = new Set(),
-  pollExtraDate: string | null = null,
+  pollExtraDates: ReadonlyArray<string> | string | null = null,
 ): GuardiasWindow {
   const normal: GuardiasWindow = {
     extraDay: null,
@@ -388,39 +389,37 @@ export function resolveGuardiasWindow(
   }
   if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return normal
 
+  // Encuesta multi-día (2026-11-04, pedido Meli sáb 7 → mar 10): la ventana
+  // puede estirarse por MÁS de un día. Acepta una lista de fechas además del
+  // formato histórico de una sola (feriado pegado).
+  const extras = new Set<string>(
+    (Array.isArray(pollExtraDates) ? pollExtraDates : pollExtraDates ? [pollExtraDates] : []).filter((date) => isISODate(date)),
+  )
+  const marked = (date: string): boolean => holidayDates.has(date) || extras.has(date)
+
   const friday = addDays(saturdayISO, -1)
   const monday = addDays(sundayISO, 1)
-  const hasFriday = holidayDates.has(friday) || pollExtraDate === friday
-  const hasMonday = holidayDates.has(monday) || pollExtraDate === monday
+  const tuesday = addDays(sundayISO, 2)
+  const hasFriday = marked(friday)
+  const hasMonday = marked(monday)
+  // El martes solo estira si el lunes también está en la ventana (contigüidad).
+  const hasTuesday = hasMonday && marked(tuesday)
 
-  if (hasFriday && hasMonday) {
-    return {
-      extraDay: "friday",
-      startDate: friday,
-      endDate: monday,
-      days: ["friday", "saturday", "sunday", "monday"],
-      weekendKey: `${friday}|${saturdayISO}|${sundayISO}|${monday}`,
-    }
+  const entries: Array<[GuardiasDayKey, string]> = [
+    ...(hasFriday ? ([["friday", friday]] as Array<[GuardiasDayKey, string]>) : []),
+    ["saturday", saturdayISO],
+    ["sunday", sundayISO],
+    ...(hasMonday ? ([["monday", monday]] as Array<[GuardiasDayKey, string]>) : []),
+    ...(hasTuesday ? ([["tuesday", tuesday]] as Array<[GuardiasDayKey, string]>) : []),
+  ]
+  if (entries.length === 2) return normal
+  return {
+    extraDay: hasFriday ? "friday" : "monday",
+    startDate: entries[0]![1],
+    endDate: entries[entries.length - 1]![1],
+    days: entries.map(([key]) => key),
+    weekendKey: entries.map(([, date]) => date).join("|"),
   }
-  if (hasFriday) {
-    return {
-      extraDay: "friday",
-      startDate: friday,
-      endDate: sundayISO,
-      days: ["friday", "saturday", "sunday"],
-      weekendKey: `${friday}|${saturdayISO}|${sundayISO}`,
-    }
-  }
-  if (hasMonday) {
-    return {
-      extraDay: "monday",
-      startDate: saturdayISO,
-      endDate: monday,
-      days: ["saturday", "sunday", "monday"],
-      weekendKey: `${saturdayISO}|${sundayISO}|${monday}`,
-    }
-  }
-  return normal
 }
 
 /**

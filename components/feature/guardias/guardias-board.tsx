@@ -147,6 +147,8 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select";
 import { candidateAvailability, type AvailabilityDay } from "@/lib/domain/weekend-availability";
+import type { GuardiasDayKey } from "@/lib/actions/guardias-board-core";
+import type { WeekendDayChoice } from "@/lib/db/schema";
 import { cn } from "@/lib/utils";
 import {
   rescanGuardiasAction,
@@ -199,7 +201,7 @@ export type GuardiasCandidate = {
   displayName: string;
   slackUserId: string;
   /** Legacy summary; exact scanned availability takes precedence when present. */
-  choice: "both" | "saturday" | "sunday" | "none" | "conflict" | "friday" | "monday";
+  choice: WeekendDayChoice;
   availableDays?: AvailabilityDay[] | null;
   conflict: boolean;
   workedLastSaturday: boolean;
@@ -259,7 +261,7 @@ export type GuardiasBoardProps = {
    *  `day` es el día de ventana (`resolveGuardiasWindow().days[i]`). */
   windowDays: Array<{
     date: string;
-    day: "friday" | "saturday" | "sunday" | "monday";
+    day: "friday" | "saturday" | "sunday" | "monday" | "tuesday";
   }>;
   /** Asignaciones guardadas por fecha para los días EXTRA del feriado
    *  (`vie`/`lun`); siembran la grilla antes del primer bootstrap. */
@@ -309,14 +311,11 @@ function isLinkedKey(key: string): boolean {
 }
 
 /** Día de ventana (`resolveGuardiasWindow`) → columna del armado. */
-const LINEUP_KEY_BY_WINDOW_DAY: Record<
-  "friday" | "saturday" | "sunday" | "monday",
-  LineupDayKey
-> = {
+const LINEUP_KEY_BY_WINDOW_DAY: Record<GuardiasDayKey, LineupDayKey> = {
   friday: "vie",
   saturday: "sab",
   sunday: "dom",
-  monday: "lun",
+  monday: "lun",  tuesday: "mar",
 };
 
 /** Row chrome (grip, ⋮ history, shield-off, remove ×): calm by default on
@@ -515,6 +514,7 @@ export type PoolRow = {
   dom: GuardiasCandidate | null;
   vie?: GuardiasCandidate | null;
   lun?: GuardiasCandidate | null;
+  mar?: GuardiasCandidate | null;
 };
 
 /** Pool presence: which columns a candidate belongs to. Supervisors with
@@ -522,7 +522,8 @@ export type PoolRow = {
 function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
   const available = candidateAvailability(candidate, days);
   return { vie: available.includes("friday"), sab: available.includes("saturday"),
-    dom: available.includes("sunday"), lun: available.includes("monday") };
+    dom: available.includes("sunday"), lun: available.includes("monday"),
+    mar: available.includes("tuesday") };
 }
 
 /** Valid drop days for a real choice: saturday -> [sab], sunday -> [dom],
@@ -1840,7 +1841,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   /** Días asignados (claves `p:`) del último Guardar por columna. */
   function buildInitialDays(): Record<LineupDayKey, string[]> {
-    const days: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [] };
+    const days: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [], mar: [] };
     for (const column of windowColumns) {
       if (column.key === "sab") days.sab = props.initialAssignments.saturday;
       else if (column.key === "dom") days.dom = props.initialAssignments.sunday;
@@ -2061,7 +2062,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   /** Claves asignadas por columna del armado (vie|sab|dom|lun). */
   const keysByDay = useMemo(() => {
-    const map: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [] };
+    const map: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [], mar: [] };
     for (const row of rows) {
       for (const day of LINEUP_DAY_ORDER) {
         const key = lineupDay(row, day);
@@ -2672,7 +2673,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         const presence = poolPresence(candidate, props.windowDays.map(entry => entry.day));
         if (!Object.values(presence).some(Boolean)) continue;
         rows.push({ sab: presence.sab ? candidate : null, dom: presence.dom ? candidate : null,
-          vie: presence.vie ? candidate : null, lun: presence.lun ? candidate : null });
+          vie: presence.vie ? candidate : null, lun: presence.lun ? candidate : null,
+          mar: presence.mar ? candidate : null });
       }
     }
     return {
@@ -3021,6 +3023,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           sab: [],
           dom: [],
           lun: [],
+          mar: [],
         };
         const savedDuty: string[] = [];
         for (const { column, personIds, onDutyPersonIds } of perColumn) {

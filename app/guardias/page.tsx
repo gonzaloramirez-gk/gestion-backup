@@ -126,14 +126,15 @@ export default async function GuardiasPage({
   // feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). getHolidaysSet
   // refresca el cache del día (isHoliday NO refresca). Best-effort: sin cache
   // de feriados se conserva la fecha extra reconocida en la encuesta.
-  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), latest?.poll.extraDate)
+  const pollDayDates = latest ? (latest.poll.days.length > 0 ? latest.poll.days : latest.poll.extraDate) : null
+  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), pollDayDates)
   if (isISODate(saturdayDate) && isISODate(sundayDate)) {
     try {
       const holidayDates = await getHolidaysSet(
         addDays(saturdayDate, -1),
         addDays(sundayDate, 1),
       )
-      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates, latest?.poll.extraDate)
+      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates, pollDayDates)
     } catch {
       // Best-effort: se mantiene la ventana resuelta desde la encuesta.
     }

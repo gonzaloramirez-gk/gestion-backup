@@ -807,7 +807,7 @@ export type InitiativeDeliveryHourlyRow = {
 // reacciones categorizadas, asignaciones reales y quota por fecha.
 // ---------------------------------------------------------------------------
 
-export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict", "friday", "monday"] as const
+export const WEEKEND_DAY_CHOICES = ["both", "saturday", "sunday", "none", "conflict", "friday", "monday", "tuesday"] as const
 export type WeekendDayChoice = (typeof WEEKEND_DAY_CHOICES)[number]
 
 /** Encuesta de disponibilidad detectada en un canal (upsert por channel+ts). */
@@ -823,6 +823,12 @@ export type WeekendPollRow = {
    * al finde. NULL = ventana normal de 2 días.
    */
   extra_date: string | null
+  /**
+   * Lista ISO COMPLETA de los días de la encuesta (migración 119), p. ej.
+   * `["2026-11-07","2026-11-08","2026-11-09","2026-11-10"]`. NULL = finde
+   * normal o poll viejo (`extra_date` sigue mandando por compat).
+   */
+  days_json?: string | null
   /** Texto crudo del mensaje — SIEMPRE se guarda (reparseable). */
   raw_text: string
   scanned_at: string

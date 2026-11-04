@@ -1,6 +1,6 @@
 import type { WeekendDayChoice } from "@/lib/db/schema"
 
-export const AVAILABILITY_DAYS = ["friday", "saturday", "sunday", "monday"] as const
+export const AVAILABILITY_DAYS = ["friday", "saturday", "sunday", "monday", "tuesday"] as const
 export type AvailabilityDay = (typeof AVAILABILITY_DAYS)[number]
 
 /** Explicit scanned availability wins; old/manual candidates retain their historical rules. */

@@ -14,6 +14,7 @@ it("exact voted days drive pool and drop eligibility without inventing holiday v
 it("old or malformed rows fall back safely", () => {
   assert.equal(parseAvailableDays(null), null)
   assert.equal(parseAvailableDays("oops"), null)
-  assert.equal(parseAvailableDays('["tuesday"]'), null)
+  assert.equal(parseAvailableDays('["wednesday"]'), null)
+  assert.deepEqual(parseAvailableDays('["tuesday"]'), ["tuesday"])
   assert.deepEqual(parseAvailableDays('["monday"]'), ["monday"])
 })

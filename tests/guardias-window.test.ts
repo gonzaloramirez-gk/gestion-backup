@@ -63,7 +63,10 @@ describe("resolveGuardiasWindow", () => {
     assert.equal(window.startDate, FRI)
     assert.equal(window.endDate, MON)
     assert.equal(window.weekendKey, "2026-09-11|2026-09-12|2026-09-13|2026-09-14")
-    assert.equal(isValidWeekendKey(window.weekendKey), false) // 4 partes no es key válida
+    // 4 partes SÍ es una key válida desde la ventana multi-día (2026-11-04):
+    // `resolveGuardiasWindow` ya podía producirla y el validador la rechazaba,
+    // así que el tablero no podía persistir un Vie..Lun.
+    assert.equal(isValidWeekendKey(window.weekendKey), true)
   })
 
   it("un feriado que no toca el finde no estira la ventana", () => {

@@ -1,0 +1,28 @@
+# Guardias: ventana multi-día (sáb 7 → mar 10 nov 2026)
+
+Feature de la rama `main` (worktree `fix-main`). Runner: `npm test` (`node --import tsx --test`).
+Delivery: commits work-unit sobre `main` + push a `kelsoft` y `origin` (práctica del repo).
+
+## Specs
+
+- **S1.** La ventana de este pedido tiene **4 días**: sábado 7, domingo 8, lunes 9 y martes 10 de noviembre de 2026, en ese orden. El armado y los candidatos muestran esos cuatro días.
+- **S2.** Disponibilidad por emoji de la encuesta: `:large_yellow_circle:` sábado, `:large_orange_circle:` domingo, `:large_blue_circle:` lunes, `:white_circle:` martes, `:red_circle:` ningún día. Textual del pedido: "Reaccionen a este mensaje con los emojis correspondientes a los días en los que puedan trabajar. Pueden seleccionar más de un día."
+- **S3.** Horario `9 a 13 hs` (etiqueta; no cambia cálculos).
+- **S4.** Los candidatos de cada día se filtran por la disponibilidad de ESE día (una persona puede estar disponible en varios).
+- **S5.** El parser lee las fechas del texto de la encuesta ("Este Sabado 7, Domingo 8, lunes 9 y Martes 10 de Noviembre") y las guarda como lista; no adivina "el sábado más cercano".
+- **S6.** Los findes normales de 2 días siguen funcionando igual (sin regresiones en armado, drafts, historial ni on-duty).
+
+## Tasks
+
+| ID | Spec | Ruta | Estado |
+| --- | --- | --- | --- |
+| T1 | S1,S5,S6 | inline | modelo de días: `tuesday` en `AvailabilityDay`/`GuardiasDayKey`, ventana desde lista de fechas, `weekendKey` de 2..5 partes | ✅ |
+| T2 | S1 | inline | persistencia: `weekend_polls.days_json` + CHECK de reacciones con `tuesday` (migración 119) | ✅ |
+| T3 | S2,S5 | inline | parser: 4 fechas (sáb/dom/lun/mar) + emojis amarillo/naranja/azul/blanco/rojo → `available_days` | ✅ |
+| T4 | S1,S4 | inline | board: columna `mar`, pool por día, celdas `mar:i`, on-duty por fecha | ✅ |
+| T5 | T1-T4 | inline | tests de modelo/parser + suite completa | ⏳ |
+
+## Log
+
+- **L1 (2026-11-04, pedido verbatim del usuario)**: "Che quiero una featuer para la rama main sobre las guaridas de findes" + la encuesta del canal matcheador: "Este Sabado 7, Domingo 8, lunes 9 y Martes 10 de Noviembre. Horario 9 a 13 hs" con los emojis "🟡 Sábado / 🟠 Domingo / 🔵 Lunes / ⚪ Martes / 🔴 Ningún día disponible", y "por lo cual, tanto el armado como candidatos hay que poner los dias sabado domingo lunes y martes 7,8,9,10 de noviembre respectivamente".
+- **L2 (diagnóstico)**: el modelo actual solo expresa `friday|saturday|sunday|monday` (un único día extra), `weekend_polls` guarda UN `extra_date`, `weekend_poll_reactions.day_choice` tiene CHECK sin `tuesday`, el parser no busca "martes", el legend solo entiende verde/naranja/amarillo, y el board deriva la clave del día comparando fechas (asume vie/lun). Además la última encuesta escaneada (2026-11-03) quedó con `saturday_date = 2026-10-31` (el sábado anterior) y el `weekend_board_state.weekend_key` quedó corrupto (`2026-10-31|2026-11-08|2026-11-09`).

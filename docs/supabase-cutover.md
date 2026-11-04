@@ -164,8 +164,13 @@ sequenceDiagram
 
 Para la primera migración se puede subir únicamente el estado de negocio y dejar
 vacías las tablas de plataforma, baches y planillas. El schema se crea completo
-(90 tablas); las excluidas quedan sin filas y el sync las reconstruye desde la
-RPC cuando corresponda.
+(90 tablas); las excluidas quedan sin filas.
+
+> **No usar esta variante si el objetivo es usar Supabase al día siguiente.** Los
+> tableros de baches, tiempo y cantidad leen los agregados, y el histórico
+> anterior a `SUPABASE_SYNC_HISTORY_CUTOFF` (2026-10-28) **no se reconstruye**
+> porque el crudo no se guarda. Para un corte real, ver "Snapshot: ensayo o
+> corte real" más abajo: la copia va sin `--skip`.
 
 **Se copia:** usuarios, personas, miembros, asistencia, vacaciones, PeopleForce,
 reuniones, captcha, wordle, notificaciones, guardias, banco de tareas,
@@ -175,8 +180,8 @@ asignaciones, grupos, cargas manuales y el catálogo `initiatives`.
 
 | Tabla | Por qué |
 |---|---|
-| `initiative_delivery_daily` | plataforma + baches; el sync la reconstruye desde la RPC |
-| `initiative_delivery_projection` | derivada; se reconstruye |
+| `initiative_delivery_daily` | plataforma + baches; solo se reconstruye desde el corte del sync, no el histórico |
+| `initiative_delivery_projection` | derivada; se reconstruye solo hacia adelante |
 | `initiative_user_metrics` / `initiative_user_time_days` | derivadas |
 | `gap_excess_buckets` | derivada |
 | `gap_justifications` | **manual**: si la salteás, se pierden las justificaciones |
@@ -200,18 +205,57 @@ npx tsx scripts/verify-data-parity.ts --skip=$SKIP
 - El catálogo `initiatives` **sí** debe copiarse: sin él el sync no sabe qué leer.
 - La purga de planillas no hace falta: no se copiaron filas de planillas.
 
-### Ensayo hoy vs copia final
+### Snapshot: ensayo o corte real
 
-Un snapshot de fin de jornada sirve para el **ensayo**: valida todo el flujo con
-datos reales sin tocar Turso. Nombralo `data/tracker.db` (el script lo usa como
-fuente cuando no hay `TURSO_DATABASE_URL`).
+El mismo snapshot de fin de jornada sirve para dos cosas distintas. Elegí una:
 
-La **copia final** se hace en la ventana. Como la copia usa `ON CONFLICT DO
-NOTHING`, no refresca filas que cambiaron desde el ensayo; por eso el target se
-limpia primero:
+**A. Ensayo** (la ventana es otro día). Sirve para validar el flujo con datos
+reales sin tocar Turso. Después, en la ventana, se repite con el snapshot del
+corte.
+
+**B. Corte real** (la migración es esa misma noche). El snapshot **es** el
+estado que va a producción: no hay ensayo previo.
+
+En ambos casos el archivo se llama `data/tracker.db` (el script lo usa como
+fuente cuando no hay `TURSO_DATABASE_URL`) y tiene que ser un `.db` real de
+libSQL/SQLite, no un dump `.sql`.
+
+#### Qué se copia en el corte real
+
+La copia va **sin `--skip`**: 88 tablas. Eso incluye los agregados de
+plataforma, que son los que alimentan los tableros:
+
+- `initiative_delivery_daily` — cantidad, tiempo y baches por día/usuario.
+- `initiative_delivery_projection` — la proyección desde la que se recalculan
+  los baches después de la copia.
+- `initiative_user_time_days` — tiempos netos/efectivos.
+- `initiative_user_metrics`, `gap_excess_buckets`, `gap_justifications`.
+
+**No usar la lista de "solo negocio"** en el corte real: dejaría esos tableros
+vacíos y el histórico no se puede reconstruir (el crudo no se guarda y el
+full-history del sync corta en `SUPABASE_SYNC_HISTORY_CUTOFF`).
+
+No se copia `initiative_deliveries` porque ya no existe en el target: el crudo
+se lee de la RPC `public.get_task_times_from_schema` a través de
+`"Gestion_supervisores".platform_deliveries(...)`. El script excluye además
+`task_recompute_queue` (cola efímera), `initiative_delivery_daily_meta`
+(bookkeeping) y `events` (vacía).
+
+#### La ventana tiene que ser limpia
+
+`ON CONFLICT DO NOTHING` no refresca filas que cambiaron. Si algo escribe en
+Turso después del snapshot y antes del switch, esa escritura se pierde. Por eso:
+
+1. Se toma el snapshot.
+2. Se detienen la app y el worker (nadie escribe).
+3. Se copia.
+4. Se verifica.
+5. Se cambia `DB_DRIVER=supabase` y se levanta la app.
+
+Si el paso 1 y el 2 no son contiguos, se repite la copia con el target limpio:
 
 ```sql
--- SOLO en la ventana, antes de la copia final.
+-- SOLO antes de una recopia completa.
 -- No toca el schema ni drizzle_migrations.
 do $$
 declare r record;
@@ -228,9 +272,6 @@ begin
   end loop;
 end $$;
 ```
-
-Después: copia completa desde el snapshot del corte (o Turso en vivo) y
-`verify-data-parity` con el mismo `--skip`.
 
 ---
 

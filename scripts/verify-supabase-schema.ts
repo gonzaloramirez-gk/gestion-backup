@@ -73,9 +73,17 @@ async function main(): Promise<void> {
     return;
   }
 
-  const tables = await count(db, sql`
-    select count(*)::int as n from pg_tables where schemaname = ${schema}
-  `);
+  const actualRows = (await db.execute(sql`
+    select tablename from pg_tables where schemaname = ${schema} order by tablename
+  `)) as unknown as Array<{ tablename: string }>;
+  const actual = actualRows.map((row) => row.tablename);
+  // `drizzle_migrations` es bookkeeping de drizzle-kit, no una tabla de la app.
+  const actualApp = actual.filter((name) => name !== "drizzle_migrations");
+  const expectedSet = new Set<string>(TABLE_NAMES);
+  const missing = TABLE_NAMES.filter((name) => !actual.includes(name)).sort();
+  const extra = actualApp.filter((name) => !expectedSet.has(name)).sort();
+  const tables = actualApp.length;
+
   const indexes = await count(db, sql`
     select count(*)::int as n from pg_indexes where schemaname = ${schema}
   `);
@@ -92,11 +100,20 @@ async function main(): Promise<void> {
     select count(*)::int as n from ${sql.raw(`${TRACKER_SCHEMA_SQL}."drizzle_migrations"`)}
   `).catch(() => [])) as unknown as Array<{ n: number | string }>;
 
+  const tableDetail = [
+    `${tables} (esperadas ${expected})`,
+    missing.length > 0 ? `faltan: ${missing.join(", ")}` : "",
+    extra.length > 0 ? `sobran: ${extra.join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   const checks: Array<[string, boolean, string]> = [
-    ["schema tracker", true, "existe"],
-    ["tablas", tables === expected, `${tables} (esperadas ${expected})`],
+    [`schema ${schema}`, true, "existe"],
+    ["tablas", missing.length === 0 && extra.length === 0, tableDetail],
     ["índices", indexes >= expected, String(indexes)],
-    ["claves foráneas", foreignKeys >= 41, `${foreignKeys} (esperadas >= 41)`],
+    // 41 FKs originales - initiative_deliveries - task_progress = 39.
+    ["claves foráneas", foreignKeys >= 39, `${foreignKeys} (esperadas >= 39)`],
     ["public intacto", publicTables >= 0, `${publicTables} tablas (no se valida el número)`],
     ["migraciones aplicadas", Number(migrations[0]?.n ?? 0) >= 8, `${Number(migrations[0]?.n ?? 0)}`],
   ];
@@ -107,12 +124,9 @@ async function main(): Promise<void> {
     console.log(`${ok ? "PASS" : "FAIL"} — ${name}: ${detail}`);
   }
 
-  if (tables !== expected) {
-    const missingOrExtra = (await db.execute(sql`
-      select tablename from pg_tables where schemaname = ${schema} order by tablename
-    `)) as unknown as Array<{ tablename: string }>;
-    console.log(`tablas en tracker (${missingOrExtra.length}):`);
-    console.log(missingOrExtra.map((row) => `  ${row.tablename}`).join("\n"));
+  if (missing.length > 0 || extra.length > 0) {
+    console.log(`tablas presentes (${actual.length}):`);
+    console.log(actual.map((name) => `  ${name}`).join("\n"));
   }
 
   console.log(`SCHEMA VERIFY RESULT: ${failed === 0 ? "PASS" : `FAIL (${failed})`}`);

@@ -43,7 +43,17 @@ const POOLER_SESSION_PORT = 5432;
  * it does not otherwise need. tests/sql-namespace-boundaries.test.ts asserts
  * the two agree.
  */
-export const TRACKER_SCHEMA = "tracker";
+export const TRACKER_SCHEMA = "Gestion_supervisores";
+
+/**
+ * The schema name quoted for SQL and for `search_path`.
+ *
+ * Postgres folds UNQUOTED identifiers to lowercase. A mixed-case schema like
+ * `Gestion_supervisores` therefore MUST be quoted everywhere: in DDL, in the
+ * `search_path` startup parameter and in every qualified reference. Deriving
+ * the quoted form here means no call site has to remember.
+ */
+export const TRACKER_SCHEMA_SQL = `"${TRACKER_SCHEMA.replace(/"/g, '""')}"`;
 
 /** Reads a required variable, or throws naming exactly what is missing. */
 function required(name: string, purpose: string): string {

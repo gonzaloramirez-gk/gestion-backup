@@ -6,7 +6,7 @@
   "tables": {
     "tracker.api_feedback_requests": {
       "name": "api_feedback_requests",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -58,7 +58,7 @@
     },
     "tracker.api_tokens": {
       "name": "api_tokens",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -131,7 +131,7 @@
     },
     "tracker.attempts": {
       "name": "attempts",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "email": {
           "name": "email",
@@ -201,7 +201,7 @@
     },
     "tracker.attendance": {
       "name": "attendance",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -278,7 +278,7 @@
           "name": "attendance_member_id_members_id_fk",
           "tableFrom": "attendance",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -306,7 +306,7 @@
     },
     "tracker.attendance_justifications": {
       "name": "attendance_justifications",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -484,7 +484,7 @@
     },
     "tracker.boards": {
       "name": "boards",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -556,7 +556,7 @@
     },
     "tracker.captcha_bot_config": {
       "name": "captcha_bot_config",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -635,7 +635,7 @@
     },
     "tracker.captcha_bot_messages": {
       "name": "captcha_bot_messages",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -718,7 +718,7 @@
     },
     "tracker.captcha_bot_templates": {
       "name": "captcha_bot_templates",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -783,7 +783,7 @@
     },
     "tracker.captcha_email_links": {
       "name": "captcha_email_links",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "email": {
           "name": "email",
@@ -820,7 +820,7 @@
     },
     "tracker.captcha_sync_state": {
       "name": "captcha_sync_state",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "art_date": {
           "name": "art_date",
@@ -889,7 +889,7 @@
     },
     "tracker.captcha_tasks": {
       "name": "captcha_tasks",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -1045,7 +1045,7 @@
     },
     "tracker.check_ins": {
       "name": "check_ins",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -1118,7 +1118,7 @@
           "name": "check_ins_member_id_members_id_fk",
           "tableFrom": "check_ins",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -1142,7 +1142,7 @@
     },
     "tracker.daily_guardia_fun_facts": {
       "name": "daily_guardia_fun_facts",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -1229,7 +1229,7 @@
     },
     "tracker.daily_guardia_posts": {
       "name": "daily_guardia_posts",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "calendar_date": {
           "name": "calendar_date",
@@ -1368,7 +1368,7 @@
     },
     "tracker.daily_words": {
       "name": "daily_words",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "play_date": {
           "name": "play_date",
@@ -1399,7 +1399,7 @@
     },
     "tracker.employee_late_warning_logs": {
       "name": "employee_late_warning_logs",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -1520,7 +1520,7 @@
           "name": "employee_late_warning_logs_person_id_people_id_fk",
           "tableFrom": "employee_late_warning_logs",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -1557,7 +1557,7 @@
     },
     "tracker.employee_login_days": {
       "name": "employee_login_days",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "person_id": {
           "name": "person_id",
@@ -1651,7 +1651,7 @@
           "name": "employee_login_days_person_id_people_id_fk",
           "tableFrom": "employee_login_days",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -1683,7 +1683,7 @@
     },
     "tracker.employee_warning_meta": {
       "name": "employee_warning_meta",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "key": {
           "name": "key",
@@ -1708,7 +1708,7 @@
     },
     "tracker.events": {
       "name": "events",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -1718,7 +1718,7 @@
           "identity": {
             "type": "always",
             "name": "events_id_seq",
-            "schema": "tracker",
+            "schema": "Gestion_supervisores",
             "increment": "1",
             "startWith": "1",
             "minValue": "1",
@@ -1768,7 +1768,7 @@
     },
     "tracker.feedback": {
       "name": "feedback",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -1874,7 +1874,7 @@
           "name": "feedback_member_id_members_id_fk",
           "tableFrom": "feedback",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -1902,7 +1902,7 @@
     },
     "tracker.gap_excess_buckets": {
       "name": "gap_excess_buckets",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -2019,7 +2019,7 @@
     },
     "tracker.gap_justifications": {
       "name": "gap_justifications",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -2223,7 +2223,7 @@
     },
     "tracker.hints": {
       "name": "hints",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "email": {
           "name": "email",
@@ -2262,7 +2262,7 @@
     },
     "tracker.holiday_removals": {
       "name": "holiday_removals",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "date": {
           "name": "date",
@@ -2287,7 +2287,7 @@
     },
     "tracker.holidays": {
       "name": "holidays",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "date": {
           "name": "date",
@@ -2331,7 +2331,7 @@
     },
     "tracker.holidays_cache_meta": {
       "name": "holidays_cache_meta",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "key": {
           "name": "key",
@@ -2356,7 +2356,7 @@
     },
     "tracker.ingest_jobs": {
       "name": "ingest_jobs",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -2453,7 +2453,7 @@
     },
     "tracker.initiative_daily_gap_stats": {
       "name": "initiative_daily_gap_stats",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "art_date": {
           "name": "art_date",
@@ -2533,7 +2533,7 @@
     },
     "tracker.initiative_deliveries": {
       "name": "initiative_deliveries",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "seq": {
           "name": "seq",
@@ -2543,7 +2543,7 @@
           "identity": {
             "type": "always",
             "name": "initiative_deliveries_seq_seq",
-            "schema": "tracker",
+            "schema": "Gestion_supervisores",
             "increment": "1",
             "startWith": "1",
             "minValue": "1",
@@ -2765,7 +2765,7 @@
           "name": "initiative_deliveries_schema_id_initiatives_schema_id_fk",
           "tableFrom": "initiative_deliveries",
           "tableTo": "initiatives",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "schema_id"
           ],
@@ -2792,7 +2792,7 @@
     },
     "tracker.initiative_delivery_daily": {
       "name": "initiative_delivery_daily",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "art_date": {
           "name": "art_date",
@@ -2933,7 +2933,7 @@
     },
     "tracker.initiative_delivery_daily_meta": {
       "name": "initiative_delivery_daily_meta",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "key": {
           "name": "key",
@@ -2958,7 +2958,7 @@
     },
     "tracker.initiative_delivery_hourly": {
       "name": "initiative_delivery_hourly",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "art_date": {
           "name": "art_date",
@@ -3011,7 +3011,7 @@
     },
     "tracker.initiative_delivery_projection": {
       "name": "initiative_delivery_projection",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "art_date": {
           "name": "art_date",
@@ -3092,7 +3092,7 @@
     },
     "tracker.initiative_delivery_projection_dirty": {
       "name": "initiative_delivery_projection_dirty",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "schema_id": {
           "name": "schema_id",
@@ -3161,7 +3161,7 @@
     },
     "tracker.initiative_user_metrics": {
       "name": "initiative_user_metrics",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "initiative_id": {
           "name": "initiative_id",
@@ -3242,7 +3242,7 @@
     },
     "tracker.initiative_user_time_days": {
       "name": "initiative_user_time_days",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "art_date": {
           "name": "art_date",
@@ -3393,7 +3393,7 @@
     },
     "tracker.initiatives": {
       "name": "initiatives",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "schema_id": {
           "name": "schema_id",
@@ -3477,7 +3477,7 @@
     },
     "tracker.league_meta": {
       "name": "league_meta",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "key": {
           "name": "key",
@@ -3502,7 +3502,7 @@
     },
     "tracker.login_logs": {
       "name": "login_logs",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -3668,7 +3668,7 @@
           "name": "login_logs_person_id_people_id_fk",
           "tableFrom": "login_logs",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -3687,7 +3687,7 @@
     },
     "tracker.manual_load_profiles": {
       "name": "manual_load_profiles",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -3776,7 +3776,7 @@
     },
     "tracker.manual_task_loads": {
       "name": "manual_task_loads",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -3979,7 +3979,7 @@
     },
     "tracker.members": {
       "name": "members",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -4163,7 +4163,7 @@
           "name": "members_person_id_people_id_fk",
           "tableFrom": "members",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -4191,7 +4191,7 @@
     },
     "tracker.notification_prefs": {
       "name": "notification_prefs",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "user_id": {
           "name": "user_id",
@@ -4219,7 +4219,7 @@
           "name": "notification_prefs_user_id_users_id_fk",
           "tableFrom": "notification_prefs",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "user_id"
           ],
@@ -4238,7 +4238,7 @@
     },
     "tracker.notifications": {
       "name": "notifications",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -4345,7 +4345,7 @@
           "name": "notifications_recipient_user_id_users_id_fk",
           "tableFrom": "notifications",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "recipient_user_id"
           ],
@@ -4385,7 +4385,7 @@
     },
     "tracker.people": {
       "name": "people",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -4566,7 +4566,7 @@
     },
     "tracker.peopleforce_leave_cancellations": {
       "name": "peopleforce_leave_cancellations",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "pf_id": {
           "name": "pf_id",
@@ -4603,7 +4603,7 @@
     },
     "tracker.peopleforce_leaves": {
       "name": "peopleforce_leaves",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -4733,7 +4733,7 @@
           "name": "peopleforce_leaves_person_id_people_id_fk",
           "tableFrom": "peopleforce_leaves",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -4765,7 +4765,7 @@
     },
     "tracker.peopleforce_sync_meta": {
       "name": "peopleforce_sync_meta",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "key": {
           "name": "key",
@@ -4790,7 +4790,7 @@
     },
     "tracker.peopleforce_unmatched": {
       "name": "peopleforce_unmatched",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -4845,7 +4845,7 @@
     },
     "tracker.person_meetings": {
       "name": "person_meetings",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -4937,7 +4937,7 @@
           "name": "person_meetings_person_id_people_id_fk",
           "tableFrom": "person_meetings",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -4965,7 +4965,7 @@
     },
     "tracker.players": {
       "name": "players",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "email": {
           "name": "email",
@@ -4990,7 +4990,7 @@
     },
     "tracker.plays": {
       "name": "plays",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "email": {
           "name": "email",
@@ -5035,7 +5035,7 @@
     },
     "tracker.reprimands": {
       "name": "reprimands",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -5142,7 +5142,7 @@
           "name": "reprimands_person_id_people_id_fk",
           "tableFrom": "reprimands",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -5161,7 +5161,7 @@
     },
     "tracker.rpc_person_links": {
       "name": "rpc_person_links",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "rpc_username": {
           "name": "rpc_username",
@@ -5210,7 +5210,7 @@
           "name": "rpc_person_links_person_id_people_id_fk",
           "tableFrom": "rpc_person_links",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -5229,7 +5229,7 @@
     },
     "tracker.schema_migrations": {
       "name": "schema_migrations",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "version": {
           "name": "version",
@@ -5254,7 +5254,7 @@
     },
     "tracker.seed_runs": {
       "name": "seed_runs",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "name": {
           "name": "name",
@@ -5279,7 +5279,7 @@
     },
     "tracker.seguimiento_prefs": {
       "name": "seguimiento_prefs",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "user_id": {
           "name": "user_id",
@@ -5307,7 +5307,7 @@
           "name": "seguimiento_prefs_user_id_users_id_fk",
           "tableFrom": "seguimiento_prefs",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "user_id"
           ],
@@ -5326,7 +5326,7 @@
     },
     "tracker.slack_assign_greeted": {
       "name": "slack_assign_greeted",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "person_id": {
           "name": "person_id",
@@ -5360,7 +5360,7 @@
           "name": "slack_assign_greeted_person_id_people_id_fk",
           "tableFrom": "slack_assign_greeted",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -5387,7 +5387,7 @@
     },
     "tracker.slack_person_links": {
       "name": "slack_person_links",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "slack_user_id": {
           "name": "slack_user_id",
@@ -5436,7 +5436,7 @@
           "name": "slack_person_links_person_id_people_id_fk",
           "tableFrom": "slack_person_links",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -5455,7 +5455,7 @@
     },
     "tracker.snippets": {
       "name": "snippets",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -5587,7 +5587,7 @@
     },
     "tracker.task_assignments": {
       "name": "task_assignments",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -5724,7 +5724,7 @@
           "name": "task_assignments_task_id_task_bank_id_fk",
           "tableFrom": "task_assignments",
           "tableTo": "task_bank",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "task_id"
           ],
@@ -5738,7 +5738,7 @@
           "name": "task_assignments_person_id_people_id_fk",
           "tableFrom": "task_assignments",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -5752,7 +5752,7 @@
           "name": "task_assignments_assigned_by_users_id_fk",
           "tableFrom": "task_assignments",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "assigned_by"
           ],
@@ -5781,7 +5781,7 @@
     },
     "tracker.task_bank": {
       "name": "task_bank",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -5891,7 +5891,7 @@
           "name": "task_bank_created_by_users_id_fk",
           "tableFrom": "task_bank",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "created_by"
           ],
@@ -5915,7 +5915,7 @@
     },
     "tracker.task_daily_stats": {
       "name": "task_daily_stats",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -6081,7 +6081,7 @@
     },
     "tracker.task_day_first_rows": {
       "name": "task_day_first_rows",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -6173,7 +6173,7 @@
     },
     "tracker.task_goals": {
       "name": "task_goals",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -6283,7 +6283,7 @@
     },
     "tracker.task_group_members": {
       "name": "task_group_members",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -6347,7 +6347,7 @@
           "name": "task_group_members_group_id_task_groups_id_fk",
           "tableFrom": "task_group_members",
           "tableTo": "task_groups",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "group_id"
           ],
@@ -6361,7 +6361,7 @@
           "name": "task_group_members_person_id_people_id_fk",
           "tableFrom": "task_group_members",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -6389,7 +6389,7 @@
     },
     "tracker.task_groups": {
       "name": "task_groups",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -6453,7 +6453,7 @@
           "name": "task_groups_owner_user_id_users_id_fk",
           "tableFrom": "task_groups",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "owner_user_id"
           ],
@@ -6481,7 +6481,7 @@
     },
     "tracker.task_hourly_starts": {
       "name": "task_hourly_starts",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -6556,7 +6556,7 @@
     },
     "tracker.task_open_events": {
       "name": "task_open_events",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -6617,7 +6617,7 @@
           "name": "task_open_events_assignment_id_task_assignments_id_fk",
           "tableFrom": "task_open_events",
           "tableTo": "task_assignments",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "assignment_id"
           ],
@@ -6636,7 +6636,7 @@
     },
     "tracker.task_progress": {
       "name": "task_progress",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -6748,7 +6748,7 @@
           "name": "task_progress_task_id_tasks_id_fk",
           "tableFrom": "task_progress",
           "tableTo": "tasks",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "task_id"
           ],
@@ -6772,7 +6772,7 @@
     },
     "tracker.task_recompute_queue": {
       "name": "task_recompute_queue",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -6811,7 +6811,7 @@
     },
     "tracker.task_sheet_derived": {
       "name": "task_sheet_derived",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -6848,7 +6848,7 @@
     },
     "tracker.task_sheet_members": {
       "name": "task_sheet_members",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "task_id": {
           "name": "task_id",
@@ -6887,7 +6887,7 @@
     },
     "tracker.task_sheet_rows": {
       "name": "task_sheet_rows",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -6897,7 +6897,7 @@
           "identity": {
             "type": "always",
             "name": "task_sheet_rows_id_seq",
-            "schema": "tracker",
+            "schema": "Gestion_supervisores",
             "increment": "1",
             "startWith": "1",
             "minValue": "1",
@@ -7116,7 +7116,7 @@
     },
     "tracker.tasks": {
       "name": "tasks",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -7304,7 +7304,7 @@
     },
     "tracker.time_off": {
       "name": "time_off",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -7415,7 +7415,7 @@
           "name": "time_off_member_id_members_id_fk",
           "tableFrom": "time_off",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -7447,7 +7447,7 @@
     },
     "tracker.tracking_evaluations": {
       "name": "tracking_evaluations",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -7538,7 +7538,7 @@
           "name": "tracking_evaluations_record_id_tracking_records_id_fk",
           "tableFrom": "tracking_evaluations",
           "tableTo": "tracking_records",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "record_id"
           ],
@@ -7583,7 +7583,7 @@
     },
     "tracker.tracking_records": {
       "name": "tracking_records",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -7711,7 +7711,7 @@
           "name": "tracking_records_member_id_members_id_fk",
           "tableFrom": "tracking_records",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -7735,7 +7735,7 @@
     },
     "tracker.tracking_tasks": {
       "name": "tracking_tasks",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -7819,7 +7819,7 @@
           "name": "tracking_tasks_record_id_tracking_records_id_fk",
           "tableFrom": "tracking_tasks",
           "tableTo": "tracking_records",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "record_id"
           ],
@@ -7843,7 +7843,7 @@
     },
     "tracker.users": {
       "name": "users",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -7953,7 +7953,7 @@
     },
     "tracker.vacation_blocks": {
       "name": "vacation_blocks",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "request_id": {
           "name": "request_id",
@@ -8023,7 +8023,7 @@
           "name": "vacation_blocks_request_id_vacation_requests_id_fk",
           "tableFrom": "vacation_blocks",
           "tableTo": "vacation_requests",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "request_id"
           ],
@@ -8055,7 +8055,7 @@
     },
     "tracker.vacation_requests": {
       "name": "vacation_requests",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -8175,7 +8175,7 @@
           "name": "vacation_requests_user_id_users_id_fk",
           "tableFrom": "vacation_requests",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "user_id"
           ],
@@ -8189,7 +8189,7 @@
           "name": "vacation_requests_member_id_members_id_fk",
           "tableFrom": "vacation_requests",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -8225,7 +8225,7 @@
     },
     "tracker.vacation_supervisor_blocks": {
       "name": "vacation_supervisor_blocks",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "request_id": {
           "name": "request_id",
@@ -8258,7 +8258,7 @@
           "name": "vacation_supervisor_blocks_request_id_vacation_supervisor_requests_id_fk",
           "tableFrom": "vacation_supervisor_blocks",
           "tableTo": "vacation_supervisor_requests",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "request_id"
           ],
@@ -8290,7 +8290,7 @@
     },
     "tracker.vacation_supervisor_config": {
       "name": "vacation_supervisor_config",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "user_id": {
           "name": "user_id",
@@ -8324,7 +8324,7 @@
           "name": "vacation_supervisor_config_user_id_users_id_fk",
           "tableFrom": "vacation_supervisor_config",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "user_id"
           ],
@@ -8348,7 +8348,7 @@
     },
     "tracker.vacation_supervisor_requests": {
       "name": "vacation_supervisor_requests",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -8437,7 +8437,7 @@
           "name": "vacation_supervisor_requests_user_id_users_id_fk",
           "tableFrom": "vacation_supervisor_requests",
           "tableTo": "users",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "user_id"
           ],
@@ -8461,7 +8461,7 @@
     },
     "tracker.vacation_user_config": {
       "name": "vacation_user_config",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "member_id": {
           "name": "member_id",
@@ -8502,7 +8502,7 @@
           "name": "vacation_user_config_member_id_members_id_fk",
           "tableFrom": "vacation_user_config",
           "tableTo": "members",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "member_id"
           ],
@@ -8526,7 +8526,7 @@
     },
     "tracker.weekend_assignments": {
       "name": "weekend_assignments",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -8603,7 +8603,7 @@
           "name": "weekend_assignments_person_id_people_id_fk",
           "tableFrom": "weekend_assignments",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -8631,7 +8631,7 @@
     },
     "tracker.weekend_board_state": {
       "name": "weekend_board_state",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -8681,7 +8681,7 @@
     },
     "tracker.weekend_channels": {
       "name": "weekend_channels",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "celula": {
           "name": "celula",
@@ -8712,7 +8712,7 @@
     },
     "tracker.weekend_drafts": {
       "name": "weekend_drafts",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "weekend_key": {
           "name": "weekend_key",
@@ -8796,7 +8796,7 @@
     },
     "tracker.weekend_manual_candidates": {
       "name": "weekend_manual_candidates",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -8872,7 +8872,7 @@
           "name": "weekend_manual_candidates_person_id_people_id_fk",
           "tableFrom": "weekend_manual_candidates",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -8905,7 +8905,7 @@
     },
     "tracker.weekend_poll_reactions": {
       "name": "weekend_poll_reactions",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -8979,7 +8979,7 @@
           "name": "weekend_poll_reactions_poll_id_weekend_polls_id_fk",
           "tableFrom": "weekend_poll_reactions",
           "tableTo": "weekend_polls",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "poll_id"
           ],
@@ -8993,7 +8993,7 @@
           "name": "weekend_poll_reactions_person_id_people_id_fk",
           "tableFrom": "weekend_poll_reactions",
           "tableTo": "people",
-          "schemaTo": "tracker",
+          "schemaTo": "Gestion_supervisores",
           "columnsFrom": [
             "person_id"
           ],
@@ -9026,7 +9026,7 @@
     },
     "tracker.weekend_polls": {
       "name": "weekend_polls",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -9112,7 +9112,7 @@
     },
     "tracker.weekend_quotas": {
       "name": "weekend_quotas",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "date": {
           "name": "date",
@@ -9137,7 +9137,7 @@
     },
     "tracker.weekend_sync_requests": {
       "name": "weekend_sync_requests",
-      "schema": "tracker",
+      "schema": "Gestion_supervisores",
       "columns": {
         "id": {
           "name": "id",
@@ -9238,7 +9238,7 @@
   },
   "enums": {},
   "schemas": {
-    "tracker": "tracker"
+    "Gestion_supervisores": "Gestion_supervisores"
   },
   "sequences": {},
   "roles": {},

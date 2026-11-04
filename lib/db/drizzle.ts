@@ -48,7 +48,7 @@ import postgres from "postgres";
 
 import * as schema from "./drizzle-schema";
 import {
-  TRACKER_SCHEMA,
+  TRACKER_SCHEMA_SQL,
   classifyConnection,
   getDirectConnectionMode,
   getDirectDatabaseUrl,
@@ -117,7 +117,7 @@ function clientOptions(purpose: "runtime" | "migrations", mode: ReturnType<typeo
     // the same for pooled and direct connections, so the two paths cannot
     // disagree about which schema the raw SQL resolves against.
     connection: {
-      search_path: TRACKER_SCHEMA,
+      search_path: TRACKER_SCHEMA_SQL,
       // The driver must not inherit the SERVER's timezone. Supabase runs UTC,
       // but a self-hosted or local Postgres can run ART (-03), and postgres.js
       // then echoes `timestamptz` as `...-03`: the ISO normalizer would miss it

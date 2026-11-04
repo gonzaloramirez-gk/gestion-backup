@@ -1,1 +1,1 @@
-ALTER TABLE "tracker"."daily_guardia_posts" ADD COLUMN "posting_at" timestamp with time zone;
+ALTER TABLE "Gestion_supervisores"."daily_guardia_posts" ADD COLUMN "posting_at" timestamp with time zone;

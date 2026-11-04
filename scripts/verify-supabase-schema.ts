@@ -20,6 +20,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { sql } from "drizzle-orm";
 
 import { closeDrizzle, getDrizzleDirectDb } from "../lib/db/drizzle";
+import { TRACKER_SCHEMA, TRACKER_SCHEMA_SQL } from "../lib/db/env";
 
 function loadLocalEnv(): void {
   if (!existsSync(".env.local")) return;
@@ -48,7 +49,7 @@ async function main(): Promise<void> {
   loadLocalEnv();
   const expected = Number(arg("expected-tables") ?? "96");
   const db = getDrizzleDirectDb();
-  const schema = "tracker";
+  const schema = TRACKER_SCHEMA;
 
   const schemaRows = (await db.execute(sql`
     select nspname from pg_namespace where nspname = ${schema}
@@ -75,7 +76,7 @@ async function main(): Promise<void> {
     select count(*)::int as n from pg_tables where schemaname = 'public'
   `);
   const migrations = (await db.execute(sql`
-    select count(*)::int as n from ${sql.raw(`"${schema}"."drizzle_migrations"`)}
+    select count(*)::int as n from ${sql.raw(`${TRACKER_SCHEMA_SQL}."drizzle_migrations"`)}
   `).catch(() => [])) as unknown as Array<{ n: number | string }>;
 
   const checks: Array<[string, boolean, string]> = [

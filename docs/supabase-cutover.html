@@ -109,7 +109,7 @@
     <main>
       <header>
         <h1>Pasar todo de Turso a Supabase</h1>
-        <p class="sub">Tracker interno · Proyecto Web Matcheador · schema <code>tracker</code> · paso a paso para ejecutar de punta a punta.</p>
+        <p class="sub">Tracker interno · Proyecto Web Matcheador · schema <code>"Gestion_supervisores"</code> · paso a paso para ejecutar de punta a punta.</p>
       </header>
 
       <p class="lead">
@@ -118,7 +118,7 @@
       </p>
 
       <div class="note">
-        <strong>La regla de oro:</strong> todo lo del tracker va a un cajón aparte que se llama <code>tracker</code>.
+        <strong>La regla de oro:</strong> todo lo del tracker va a un cajón aparte que se llama <code>"Gestion_supervisores"</code>.
         El schema <code>public</code> del proyecto (que usan las otras herramientas) no se toca en ningún paso.
         Y Turso nunca se modifica: solo se lee. Por eso, si algo sale mal, se vuelve atrás cambiando una variable.
       </div>
@@ -129,14 +129,14 @@
         <pre class="mermaid">
 flowchart TD
     subgraph P1["1 · Preparar (sin apuro)"]
-        A0["Crear el cajón tracker<br/>y sus 97 tablas"] --> A1["Aplicar permisos"]
+        A0["Crear el cajón Gestion_supervisores<br/>y sus 97 tablas"] --> A1["Aplicar permisos"]
         A1 --> A2["Chequeo en seco<br/>de la copia"]
     end
 
     P1 --> P2
 
     subgraph P2["2 · Copiar (los datos)"]
-        B0["Leer Turso<br/>en solo lectura"] --> B1["Escribir en tracker"]
+        B0["Leer Turso<br/>en solo lectura"] --> B1["Escribir en Gestion_supervisores"]
         B1 --> B2["Verificar contenido<br/>PASS 94/94"]
         B2 --> B3{"¿Igual?"}
         B3 -- "no" --> B4["Parar.<br/>Turso sigue intacto"]
@@ -219,10 +219,10 @@ TURSO_AUTH_TOKEN=&lt;TOKEN-DE-TURSO&gt;</code></pre>
       </div>
 
       <div class="step">
-        <div class="title"><span class="num">2</span><h3>Creá el cajón <code>tracker</code> con sus 97 tablas</h3></div>
+        <div class="title"><span class="num">2</span><h3>Creá el cajón <code>"Gestion_supervisores"</code> con sus 97 tablas</h3></div>
         <p>Un solo comando. Crea el schema y todas las tablas, en orden. No toca <code>public</code>.</p>
         <pre><code>npx drizzle-kit migrate</code></pre>
-        <div class="done">✅ Salió bien si termina sin errores y en Supabase → <em>Table Editor</em> aparece el schema <strong>tracker</strong> con sus tablas.</div>
+        <div class="done">✅ Salió bien si termina sin errores y en Supabase → <em>Table Editor</em> aparece el schema <strong>"Gestion_supervisores"</strong> con sus tablas.</div>
       </div>
 
       <div class="step">
@@ -232,7 +232,7 @@ TURSO_AUTH_TOKEN=&lt;TOKEN-DE-TURSO&gt;</code></pre>
           <code>scripts/supabase-slice-01.sql</code>, <code>-02</code>, <code>-03</code> y <code>-04</code>.
           Esto deja el schema cerrado: nadie de afuera lo ve.
         </p>
-        <div class="done">✅ Salió bien si cada uno termina sin error. El schema <code>tracker</code> queda sin acceso público (es lo buscado).</div>
+        <div class="done">✅ Salió bien si cada uno termina sin error. El schema <code>"Gestion_supervisores"</code> queda sin acceso público (es lo buscado).</div>
       </div>
 
       <div class="step">
@@ -260,7 +260,7 @@ TURSO_AUTH_TOKEN=&lt;TOKEN-DE-TURSO&gt;</code></pre>
 
       <div class="step">
         <div class="title"><span class="num">6</span><h3>Copiá los datos</h3></div>
-        <p>Una sola corrida, ya con todo congelado. Lee Turso y escribe en <code>tracker</code>. Si algo falla, esa tabla se revierte completa: no queda nada a medias.</p>
+        <p>Una sola corrida, ya con todo congelado. Lee Turso y escribe en <code>"Gestion_supervisores"</code>. Si algo falla, esa tabla se revierte completa: no queda nada a medias.</p>
         <pre><code>npx tsx scripts/migrate-data-to-supabase.ts</code></pre>
         <div class="done">✅ Salió bien si dice <strong>PASS</strong>, 93 tablas y 0 fallas.</div>
       </div>
@@ -326,7 +326,7 @@ sequenceDiagram
     participant OP as Vos
     participant SRC as Turso (solo lectura)
     participant MIG as Copia
-    participant PG as Supabase · tracker
+    participant PG as Supabase · Gestion_supervisores
     participant VER as Verificación
 
     OP->>MIG: conexiones de Turso y Supabase
@@ -358,7 +358,7 @@ flowchart LR
 
     subgraph SB["Supabase · Proyecto Web Matcheador"]
         PUB["schema public<br/>otras herramientas"]
-        TRK["schema tracker<br/>97 tablas del tracker"]
+        TRK["schema Gestion_supervisores<br/>97 tablas del tracker"]
     end
 
     W -->|"lee y escribe"| TRK

@@ -41,24 +41,24 @@
 --       is O(n) and blind to a same-cardinality delete+insert). NOT xmin,
 --       which moves on updates.
 
-CREATE SCHEMA IF NOT EXISTS tracker;
+CREATE SCHEMA IF NOT EXISTS "Gestion_supervisores";
 
-CREATE INDEX IF NOT EXISTS idx_users_role ON tracker.users (role);
+CREATE INDEX IF NOT EXISTS idx_users_role ON "Gestion_supervisores".users (role);
 
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN rows_with_elapsed DROP NOT NULL;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN rows_with_elapsed SET DEFAULT 0;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN total_gap_seconds DROP NOT NULL;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN total_gap_seconds SET DEFAULT 0;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN max_gap_seconds DROP NOT NULL;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN max_gap_seconds SET DEFAULT 0;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN gap_count DROP NOT NULL;
-ALTER TABLE tracker.task_daily_stats ALTER COLUMN gap_count SET DEFAULT 0;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN rows_with_elapsed DROP NOT NULL;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN rows_with_elapsed SET DEFAULT 0;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN total_gap_seconds DROP NOT NULL;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN total_gap_seconds SET DEFAULT 0;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN max_gap_seconds DROP NOT NULL;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN max_gap_seconds SET DEFAULT 0;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN gap_count DROP NOT NULL;
+ALTER TABLE "Gestion_supervisores".task_daily_stats ALTER COLUMN gap_count SET DEFAULT 0;
 
-ALTER TABLE tracker.task_goals ALTER COLUMN member_ids DROP NOT NULL;
-ALTER TABLE tracker.task_goals ALTER COLUMN member_ids SET DEFAULT '[]';
+ALTER TABLE "Gestion_supervisores".task_goals ALTER COLUMN member_ids DROP NOT NULL;
+ALTER TABLE "Gestion_supervisores".task_goals ALTER COLUMN member_ids SET DEFAULT '[]';
 
-ALTER TABLE tracker.initiative_deliveries
+ALTER TABLE "Gestion_supervisores".initiative_deliveries
   ADD COLUMN IF NOT EXISTS seq bigint GENERATED ALWAYS AS IDENTITY;
 
 CREATE INDEX IF NOT EXISTS idx_initiative_deliveries_seq
-ON tracker.initiative_deliveries (seq);
+ON "Gestion_supervisores".initiative_deliveries (seq);

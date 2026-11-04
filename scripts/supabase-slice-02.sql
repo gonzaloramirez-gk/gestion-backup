@@ -56,14 +56,14 @@
 --    same as slice 01.
 -- 5. IF NOT EXISTS makes this script safe to re-run from the SQL Editor.
 
-CREATE SCHEMA IF NOT EXISTS tracker;
+CREATE SCHEMA IF NOT EXISTS "Gestion_supervisores";
 
-CREATE TABLE IF NOT EXISTS tracker.holidays_cache_meta (
+CREATE TABLE IF NOT EXISTS "Gestion_supervisores".holidays_cache_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS tracker.holiday_removals (
+CREATE TABLE IF NOT EXISTS "Gestion_supervisores".holiday_removals (
   date DATE PRIMARY KEY,
   removed_at DATE NOT NULL
 );

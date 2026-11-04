@@ -69,7 +69,7 @@ import {
  * schema and is always in `search_path` implicitly), which is exactly the
  * guarantee wanted here: tracker tables cannot silently land in `public`.
  */
-export const tracker = pgSchema("tracker");
+export const tracker = pgSchema("Gestion_supervisores");
 
 // ---------------------------------------------------------------------------
 // Identity & tenancy

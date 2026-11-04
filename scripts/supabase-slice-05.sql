@@ -100,7 +100,7 @@
 --
 -- ON CONFLICT target: (key), the PRIMARY KEY declared at
 -- lib/db/drizzle-schema.ts:1700-1703.
-INSERT INTO tracker.employee_warning_meta AS m (key, value)
+INSERT INTO "Gestion_supervisores".employee_warning_meta AS m (key, value)
 VALUES ('activated_at', '2026-10-08T03:00:00.000Z')
 ON CONFLICT (key) DO UPDATE
   SET value = EXCLUDED.value
@@ -134,8 +134,8 @@ ON CONFLICT (key) DO UPDATE
 -- old instance never had. Fresh DDL-only instances still get the seed.
 DO $seed_tpl$
 BEGIN
-IF NOT EXISTS (SELECT 1 FROM tracker.captcha_bot_templates) THEN
-INSERT INTO tracker.captcha_bot_templates
+IF NOT EXISTS (SELECT 1 FROM "Gestion_supervisores".captcha_bot_templates) THEN
+INSERT INTO "Gestion_supervisores".captcha_bot_templates
     (id, kind, body, created_by, created_at, updated_at)
 VALUES
   ('captcha-bot-tpl-ranking-1', 'ranking', '🏁 *Ranking captcha* — {fecha} {hora}
@@ -167,7 +167,7 @@ END $seed_tpl$;
 -- variant loaded by the user is lost. On a fresh database this matches the 3
 -- rows inserted in section 2 (the INSERT above runs first in this file, so the
 -- order is the same as on SQLite where 101 then 102 both ran).
-UPDATE tracker.captcha_bot_templates
+UPDATE "Gestion_supervisores".captcha_bot_templates
    SET kind = 'ranking_temporal'
  WHERE kind = 'ranking';
 
@@ -177,7 +177,7 @@ UPDATE tracker.captcha_bot_templates
 -- body from 101: once the user edits a variant the guard stops matching, so a
 -- re-run leaves the edit alone. Without the guard this file would clobber it
 -- (TRANSLATION DECISION 5).
-UPDATE tracker.captcha_bot_templates
+UPDATE "Gestion_supervisores".captcha_bot_templates
    SET body = '🏁 *Ranking captcha* (parcial) — {fecha} {hora}
 
 {ranking}
@@ -190,7 +190,7 @@ Hasta el momento: *{total}* completed entre {participantes} personas.'
 
 Total del día: *{total}* completed entre {participantes} personas.';
 
-UPDATE tracker.captcha_bot_templates
+UPDATE "Gestion_supervisores".captcha_bot_templates
    SET body = '📊 Corte captcha de las {hora}
 
 {ranking}
@@ -203,7 +203,7 @@ _{total} completadas hasta ahora · {participantes} participantes_'
 
 _{total} completadas · {participantes} participantes_';
 
-UPDATE tracker.captcha_bot_templates
+UPDATE "Gestion_supervisores".captcha_bot_templates
    SET body = 'Top del momento — captcha {fecha} {hora}
 
 {ranking}
@@ -221,8 +221,8 @@ UPDATE tracker.captcha_bot_templates
 -- not dedupe a data-copied instance, whose ids come from the live UI.
 DO $seed_cierre$
 BEGIN
-IF NOT EXISTS (SELECT 1 FROM tracker.captcha_bot_templates) THEN
-INSERT INTO tracker.captcha_bot_templates
+IF NOT EXISTS (SELECT 1 FROM "Gestion_supervisores".captcha_bot_templates) THEN
+INSERT INTO "Gestion_supervisores".captcha_bot_templates
     (id, kind, body, created_by, created_at, updated_at)
 VALUES
   ('captcha-bot-tpl-cierre-1', 'ranking_cierre', '🔒 *Cierre captcha* — {fecha}
@@ -307,11 +307,11 @@ END $seed_cierre$;
 -- VERIFY (read-only — expected: 1 row / 9 rows / 0 marker rows)
 -- ---------------------------------------------------------------------------
 SELECT 'employee_warning_meta' AS section, count(*) AS rows
-  FROM tracker.employee_warning_meta
+  FROM "Gestion_supervisores".employee_warning_meta
  WHERE key = 'activated_at'
 UNION ALL
 SELECT 'captcha_bot_templates', count(*)
-  FROM tracker.captcha_bot_templates
+  FROM "Gestion_supervisores".captcha_bot_templates
 UNION ALL
 SELECT 'delivery_daily_meta markers', count(*)
-  FROM tracker.initiative_delivery_daily_meta;
+  FROM "Gestion_supervisores".initiative_delivery_daily_meta;

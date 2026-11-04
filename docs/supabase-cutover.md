@@ -1,7 +1,7 @@
-# Cutover Turso → Supabase (`tracker`) — Proyecto Web Matcheador
+# Cutover Turso → Supabase (`"Gestion_supervisores"`) — Proyecto Web Matcheador
 
 > Estado del código: **terminado**. Lo que queda es acoplar el deploy al Supabase del
-> proyecto Matcheador y mover los datos. Todo el tracker vive en el schema **`tracker`**;
+> proyecto Matcheador y mover los datos. Todo el tracker vive en el schema **`"Gestion_supervisores"`**;
 > el schema `public` del proyecto (que usan las otras herramientas) **no se toca**.
 
 ---
@@ -12,7 +12,7 @@
 
 | # | Qué | Quién |
 |---|---|---|
-| 1 | Aplicar DDL (`drizzle-kit migrate`) → crea el schema `tracker` con las 97 tablas | operación |
+| 1 | Aplicar DDL (`drizzle-kit migrate`) → crea el schema `"Gestion_supervisores"` con las 97 tablas | operación |
 | 2 | Slices `01 → 04` a mano (RLS / PostgREST / GRANTs) | operación |
 | 3 | `SUPABASE_DB_URL` (+ `SUPABASE_DB_URL_DIRECT`) en el entorno | operación |
 | 4 | Desplegar app **y worker** desde la rama `migrations-supabase` con `DB_DRIVER=supabase` | operación |
@@ -42,7 +42,7 @@ from public.get_task_times_from_schema($1::uuid, $2::date, $3::time, $4::time)
 `get_task_times_from_schema` es `SECURITY DEFINER`, así que **no hace falta** darle acceso
 al worker a `app_data` ni a `dynamic_data`, y **no se copia ninguna tabla de la
 plataforma**. Lo único que se persiste es la proyección derivada
-(`tracker.initiative_deliveries`: `event_id`, usuario, duración), que es de donde el motor
+(`"Gestion_supervisores".initiative_deliveries`: `event_id`, usuario, duración), que es de donde el motor
 de baches calcula los huecos.
 
 **El timestamp es la pieza crítica.** `event_id` es un hash de los strings de
@@ -99,8 +99,8 @@ worker?").
 ```mermaid
 flowchart TD
     subgraph F0["Fase 0 · Ensayo en staging (sin apuro)"]
-        A0["drizzle-kit migrate<br/>crea schema tracker"] --> A1["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
-        A1 --> A2["migrate-data-to-supabase.ts<br/>Turso → tracker"]
+        A0["drizzle-kit migrate<br/>crea schema Gestion_supervisores"] --> A1["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
+        A1 --> A2["migrate-data-to-supabase.ts<br/>Turso → Gestion_supervisores"]
         A2 --> A3["verify-data-parity.ts<br/>94/94"]
         A3 --> A4{"¿PASS?"}
         A4 -- "no" --> A5["Analizar la tabla que difiere<br/>el verifier dice cuál"] --> A2
@@ -112,7 +112,7 @@ flowchart TD
         B0["CONGELAR escrituras<br/>parar worker + pausar deploy Vercel"]
         B0 --> B1["DDL: drizzle-kit migrate<br/>0000 → 0007"]
         B1 --> B2["slices 01 → 04<br/>como owner"]
-        B2 --> B3["Copiar datos<br/>Turso (solo lectura) → tracker"]
+        B2 --> B3["Copiar datos<br/>Turso (solo lectura) → Gestion_supervisores"]
         B3 --> B4["verify-data-parity<br/>94/94"]
         B4 --> B5{"¿PASS?"}
         B5 -- "no" --> B6["NO avanzar<br/>Turso sigue intacto"]
@@ -138,7 +138,7 @@ sequenceDiagram
     participant OP as Operador
     participant SRC as Turso (producción)
     participant MIG as migrate-data-to-supabase.ts
-    participant PG as Supabase · schema tracker
+    participant PG as Supabase · schema Gestion_supervisores
     participant VER as verify-data-parity.ts
 
     OP->>MIG: TURSO_DATABASE_URL + SUPABASE_DB_URL
@@ -172,7 +172,7 @@ flowchart LR
         subgraph PUB["schema public"]
             P1["tablas de las<br/>otras herramientas"]
         end
-        subgraph TRK["schema tracker · 97 tablas"]
+        subgraph TRK["schema Gestion_supervisores · 97 tablas"]
             T1["users · people · members · tasks"]
             T2["initiative_* · gap_* · analytics"]
             T3["captcha_* · wordle · manual_loads"]
@@ -180,7 +180,7 @@ flowchart LR
         end
     end
 
-    W -->|"search_path=tracker<br/>pinned en el startup packet"| TRK
+    W -->|"search_path="Gestion_supervisores"<br/>pinned en el startup packet"| TRK
     K -->|"mismo search_path"| TRK
     W -.->|"NO toca"| PUB
     K -.->|"NO toca"| PUB
@@ -196,7 +196,7 @@ siguen leyendo y escribiendo en `public` sin enterarse del cutover.
 ```mermaid
 flowchart LR
     D["DDL<br/>drizzle/0000 → 0007"] --> S["slices 01 → 04<br/>RLS · PostgREST · GRANTs"]
-    S --> C["datos reales<br/>Turso → tracker"]
+    S --> C["datos reales<br/>Turso → Gestion_supervisores"]
     C --> V["verify-data-parity"]
     V --> F["slice-05<br/>seeds"]
     F --> L["flip"]

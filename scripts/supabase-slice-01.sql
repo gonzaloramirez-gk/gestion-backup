@@ -64,9 +64,9 @@
 -- The tracker namespace. Created here (and by the generated migrations in
 -- ./drizzle) so this file runs standalone on an empty database. `public` is
 -- never used: see the NAMESPACE block at the top of this file.
-CREATE SCHEMA IF NOT EXISTS tracker;
+CREATE SCHEMA IF NOT EXISTS "Gestion_supervisores";
 
-CREATE TABLE IF NOT EXISTS tracker.holidays (
+CREATE TABLE IF NOT EXISTS "Gestion_supervisores".holidays (
   date DATE PRIMARY KEY,
   name TEXT NOT NULL,
   type TEXT NOT NULL DEFAULT 'feriado',

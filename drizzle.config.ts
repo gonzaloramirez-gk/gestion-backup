@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { defineConfig } from "drizzle-kit";
 
+import { TRACKER_SCHEMA } from "./lib/db/env";
+
 // Minimal .env.local loader (no extra deps): drizzle-kit does not read
 // .env.local by itself, and only env var NAMES are referenced here.
 function loadLocalEnv(): void {
@@ -69,7 +71,7 @@ export default defineConfig({
   // platform's own `public.*` tables in scope and could drop or rewrite objects
   // that belong to the host platform. With `schemaFilter: ["tracker"]`, only
   // the tracker schema is in scope for those commands.
-  schemaFilter: ["tracker"],
+  schemaFilter: [TRACKER_SCHEMA],
   // The migrations bookkeeping table (`drizzle.__drizzle_migrations`, or the
   // name below) is created in the `drizzle` schema by DEFAULT, per the docs,
   // and NOT in `public`. Stated explicitly here so the location is a decision
@@ -78,6 +80,6 @@ export default defineConfig({
   // third namespace.
   migrations: {
     table: "drizzle_migrations",
-    schema: "tracker",
+    schema: TRACKER_SCHEMA,
   },
 });

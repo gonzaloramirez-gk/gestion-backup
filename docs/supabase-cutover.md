@@ -152,11 +152,53 @@ sequenceDiagram
     OP->>VER: verificación de contenido
     VER->>SRC: SELECT * (todas las filas)
     VER->>PG: SELECT * (todas las filas)
-    VER-->>OP: PASS 94/94 · checksums iguales
+    VER-->>OP: PASS · checksums iguales
 ```
 
 **Por qué dos chequeos distintos:** el script de copia cuenta filas; el verifier compara
 **contenido** (dos checksums conmutativos de 64 bits por tabla). Un conteo igual no prueba nada.
+
+---
+
+## 2.1 Variante: migrar SOLO datos de negocio
+
+Para la primera migración se puede subir únicamente el estado de negocio y dejar
+vacías las tablas de plataforma, baches y planillas. El schema se crea completo
+(90 tablas); las excluidas quedan sin filas y el sync las reconstruye desde la
+RPC cuando corresponda.
+
+**Se copia:** usuarios, personas, miembros, asistencia, vacaciones, PeopleForce,
+reuniones, captcha, wordle, notificaciones, guardias, banco de tareas,
+asignaciones, grupos, cargas manuales y el catálogo `initiatives`.
+
+**No se copia:**
+
+| Tabla | Por qué |
+|---|---|
+| `initiative_delivery_daily` | plataforma + baches; el sync la reconstruye desde la RPC |
+| `initiative_delivery_projection` | derivada; se reconstruye |
+| `initiative_user_metrics` / `initiative_user_time_days` | derivadas |
+| `gap_excess_buckets` | derivada |
+| `gap_justifications` | **manual**: si la salteás, se pierden las justificaciones |
+| `tasks`, `task_sheet_*`, `task_day_first_rows`, `task_hourly_starts`, `task_daily_stats`, `task_goals`, `task_recompute_queue`, `ingest_jobs` | planillas; quedan vacías hasta el próximo sync de Shipping/IgnaWeb |
+
+**Comando** (el MISMO `--skip` en la copia y en la verificación):
+
+```bash
+SKIP=initiative_delivery_daily,initiative_delivery_projection,initiative_user_metrics,initiative_user_time_days,gap_excess_buckets,gap_justifications,tasks,task_sheet_rows,task_sheet_members,task_sheet_derived,task_day_first_rows,task_hourly_starts,task_daily_stats,task_goals,task_recompute_queue,ingest_jobs
+
+npx tsx scripts/migrate-data-to-supabase.ts --skip=$SKIP
+npx tsx scripts/verify-data-parity.ts --skip=$SKIP
+```
+
+**Consecuencias:**
+
+- `verify:aggregates` NO aplica en esta variante: no hay agregados de plataforma
+  que comparar (se reconstruyen después con el sync).
+- El histórico de baches/plataforma anterior a `SUPABASE_SYNC_HISTORY_CUTOFF`
+  (2026-10-28) no se reconstruye. Si lo necesitás, hay que copiar esos agregados.
+- El catálogo `initiatives` **sí** debe copiarse: sin él el sync no sabe qué leer.
+- La purga de planillas no hace falta: no se copiaron filas de planillas.
 
 ---
 

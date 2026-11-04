@@ -262,14 +262,20 @@ TURSO_AUTH_TOKEN=&lt;TOKEN-DE-TURSO&gt;</code></pre>
         <div class="title"><span class="num">6</span><h3>Copiá los datos</h3></div>
         <p>Una sola corrida, ya con todo congelado. Lee Turso y escribe en <code>"Gestion_supervisores"</code>. Si algo falla, esa tabla se revierte completa: no queda nada a medias.</p>
         <pre><code>npx tsx scripts/migrate-data-to-supabase.ts</code></pre>
-        <div class="done">✅ Salió bien si dice <strong>PASS</strong>, 93 tablas y 0 fallas.</div>
+        <div class="done">✅ Salió bien si dice <strong>PASS</strong> y 0 fallas.</div>
+        <div class="note" style="margin-top:10px">
+          <strong>¿Primera vez y solo querés negocio?</strong> Se puede subir todo menos plataforma, baches y
+          planillas, y dejar que el sync reconstruya esas tablas desde la RPC. El comando y la lista exacta de
+          tablas están en <code>docs/supabase-cutover.md</code>, sección <strong>2.1</strong>. La verificación
+          tiene que llevar el <strong>mismo</strong> <code>--skip</code>.
+        </div>
       </div>
 
       <div class="step">
         <div class="title"><span class="num">7</span><h3>Verificá que quedó igual, dato por dato</h3></div>
         <p>No alcanza con que haya la misma cantidad de filas: este paso compara el <strong>contenido</strong> de cada tabla.</p>
         <pre><code>npx tsx scripts/verify-data-parity.ts</code></pre>
-        <div class="done">✅ Salió bien si dice <strong>PASS 94/94</strong>.</div>
+        <div class="done">✅ Salió bien si dice <strong>PASS</strong>.</div>
         <div class="note bad" style="margin-top:10px">
           <strong>Si no da PASS, se para acá.</strong> No se enciende nada. El comando te dice qué tabla difiere y volvés
           a correr la copia. Turso sigue intacta y nadie vio nada.

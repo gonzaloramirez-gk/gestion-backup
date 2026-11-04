@@ -121,8 +121,16 @@ function arg(name: string): string | undefined {
 async function main(): Promise<void> {
   const only = arg("only")?.split(",").filter(Boolean);
   const single = arg("tables");
+  const skip = new Set(arg("skip")?.split(",").filter(Boolean) ?? []);
+  const known = new Set(TABLE_NAMES);
+  for (const name of skip) {
+    if (!known.has(name)) {
+      console.error(`BLOCKED - tabla desconocida en --skip: "${name}"`);
+      process.exit(2);
+    }
+  }
   const tables = (single ? single.split(",").filter(Boolean) : only ?? [...TABLE_NAMES]).filter(
-    (table) => !NOT_COPIED.has(table),
+    (table) => !NOT_COPIED.has(table) && !skip.has(table),
   );
   if (tables.length === 0) {
     console.error("BLOCKED - no tables selected.");

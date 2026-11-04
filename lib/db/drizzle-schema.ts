@@ -1002,8 +1002,9 @@ export const initiativeDeliveryDaily = tracker.table(
   (t) => [
     primaryKey({ columns: [t.artDate, t.schemaId, t.rpcUsername] }),
     // The `?schema=` variant: (schema_id, art_date) range scan that CARRIES the
-    // payload columns so the scan is index-only — the raw `?schema=` read over
-    // initiative_deliveries is not covering.
+    // payload columns so the scan is index-only. Includes the 103/104 columns
+    // (`first_start_at`, `sum_valid_duration`) that /analytics reads, so the
+    // covering promise still holds after they were added.
     index("idx_initiative_delivery_daily_schema_date").on(
       t.schemaId,
       t.artDate,
@@ -1013,6 +1014,8 @@ export const initiativeDeliveryDaily = tracker.table(
       t.sumDuration,
       t.rpcFullName,
       t.lastSubmittedAt,
+      t.firstStartAt,
+      t.sumValidDuration,
     ),
   ],
 );

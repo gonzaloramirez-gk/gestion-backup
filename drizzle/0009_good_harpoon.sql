@@ -1,0 +1,2 @@
+DROP INDEX "Gestion_supervisores"."idx_initiative_delivery_daily_schema_date";--> statement-breakpoint
+CREATE INDEX "idx_initiative_delivery_daily_schema_date" ON "Gestion_supervisores"."initiative_delivery_daily" USING btree ("schema_id","art_date","rpc_username","done_count","retry_count","sum_duration","rpc_full_name","last_submitted_at","first_start_at","sum_valid_duration");

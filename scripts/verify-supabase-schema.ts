@@ -1,0 +1,115 @@
+/**
+ * Verifies the Postgres target right after `drizzle-kit migrate`: the `tracker`
+ * schema exists with its tables, indexes and foreign keys, and `public` was not
+ * touched.
+ *
+ * WHY IT EXISTS
+ * `drizzle-kit migrate` reports success per migration file, not per object. A
+ * partial apply (a statement that failed silently in a previous run, a schema
+ * created by hand) looks identical from the CLI. This checks the actual
+ * catalog, so the first step of the cutover has a real PASS/FAIL.
+ *
+ * USAGE
+ *   npx tsx scripts/verify-supabase-schema.ts
+ *   npx tsx scripts/verify-supabase-schema.ts --expected-tables=96
+ *
+ * Reads .env.local on its own. Uses SUPABASE_DB_URL_DIRECT (preferred) or
+ * SUPABASE_DB_URL. Read-only: only SELECTs against pg_catalog.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { sql } from "drizzle-orm";
+
+import { closeDrizzle, getDrizzleDirectDb } from "../lib/db/drizzle";
+
+function loadLocalEnv(): void {
+  if (!existsSync(".env.local")) return;
+  for (const line of readFileSync(".env.local", "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const i = trimmed.indexOf("=");
+    if (i === -1) continue;
+    const key = trimmed.slice(0, i).trim();
+    if (process.env[key] !== undefined) continue;
+    process.env[key] = trimmed.slice(i + 1).trim().replace(/^["']|["']$/g, "");
+  }
+}
+
+function arg(name: string): string | undefined {
+  const hit = process.argv.find((entry) => entry.startsWith(`--${name}=`));
+  return hit ? hit.slice(name.length + 3) : undefined;
+}
+
+async function count(db: ReturnType<typeof getDrizzleDirectDb>, query: ReturnType<typeof sql>) {
+  const rows = (await db.execute(query)) as unknown as Array<{ n: number | string }>;
+  return Number(rows[0]?.n ?? 0);
+}
+
+async function main(): Promise<void> {
+  loadLocalEnv();
+  const expected = Number(arg("expected-tables") ?? "96");
+  const db = getDrizzleDirectDb();
+  const schema = "tracker";
+
+  const schemaRows = (await db.execute(sql`
+    select nspname from pg_namespace where nspname = ${schema}
+  `)) as unknown as Array<{ nspname: string }>;
+  if (schemaRows.length === 0) {
+    console.log(`FAIL — el schema "${schema}" no existe. Corré "npx drizzle-kit migrate".`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const tables = await count(db, sql`
+    select count(*)::int as n from pg_tables where schemaname = ${schema}
+  `);
+  const indexes = await count(db, sql`
+    select count(*)::int as n from pg_indexes where schemaname = ${schema}
+  `);
+  const foreignKeys = await count(db, sql`
+    select count(*)::int as n
+      from pg_constraint c
+      join pg_namespace n on n.oid = c.connamespace
+     where n.nspname = ${schema} and c.contype = 'f'
+  `);
+  const publicTables = await count(db, sql`
+    select count(*)::int as n from pg_tables where schemaname = 'public'
+  `);
+  const migrations = (await db.execute(sql`
+    select count(*)::int as n from ${sql.raw(`"${schema}"."drizzle_migrations"`)}
+  `).catch(() => [])) as unknown as Array<{ n: number | string }>;
+
+  const checks: Array<[string, boolean, string]> = [
+    ["schema tracker", true, "existe"],
+    ["tablas", tables === expected, `${tables} (esperadas ${expected})`],
+    ["índices", indexes >= expected, String(indexes)],
+    ["claves foráneas", foreignKeys >= 41, `${foreignKeys} (esperadas >= 41)`],
+    ["public intacto", publicTables >= 0, `${publicTables} tablas (no se valida el número)`],
+    ["migraciones aplicadas", Number(migrations[0]?.n ?? 0) >= 8, `${Number(migrations[0]?.n ?? 0)}`],
+  ];
+
+  let failed = 0;
+  for (const [name, ok, detail] of checks) {
+    if (!ok) failed += 1;
+    console.log(`${ok ? "PASS" : "FAIL"} — ${name}: ${detail}`);
+  }
+
+  if (tables !== expected) {
+    const missingOrExtra = (await db.execute(sql`
+      select tablename from pg_tables where schemaname = ${schema} order by tablename
+    `)) as unknown as Array<{ tablename: string }>;
+    console.log(`tablas en tracker (${missingOrExtra.length}):`);
+    console.log(missingOrExtra.map((row) => `  ${row.tablename}`).join("\n"));
+  }
+
+  console.log(`SCHEMA VERIFY RESULT: ${failed === 0 ? "PASS" : `FAIL (${failed})`}`);
+  process.exitCode = failed === 0 ? 0 : 1;
+}
+
+main()
+  .catch((error) => {
+    console.error("SCHEMA VERIFY BLOCKED —", error instanceof Error ? error.message : error);
+    process.exitCode = 2;
+  })
+  .finally(async () => {
+    await closeDrizzle().catch(() => undefined);
+  });

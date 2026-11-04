@@ -122,7 +122,7 @@ async function main(): Promise<void> {
   const only = arg("only")?.split(",").filter(Boolean);
   const single = arg("tables");
   const skip = new Set(arg("skip")?.split(",").filter(Boolean) ?? []);
-  const known = new Set(TABLE_NAMES);
+  const known = new Set<string>(TABLE_NAMES);
   for (const name of skip) {
     if (!known.has(name)) {
       console.error(`BLOCKED - tabla desconocida en --skip: "${name}"`);

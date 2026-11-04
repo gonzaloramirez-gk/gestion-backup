@@ -655,6 +655,15 @@ async function main(): Promise<void> {
   //     ALWAYS identity, so it cannot round-trip an explicit id without
   //     OVERRIDING SYSTEM VALUE. An empty table has nothing to copy.
 
+  const known = new Set(specs.map((s) => s.name));
+  for (const name of [...only, ...skip]) {
+    if (!known.has(name)) {
+      console.error(`BLOCKED — tabla desconocida en --only/--skip: "${name}"`);
+      process.exitCode = 2;
+      return;
+    }
+  }
+
   const selected = specs.filter(
     (s) => (only.size === 0 || only.has(s.name)) && !skip.has(s.name),
   );
@@ -731,12 +740,12 @@ async function main(): Promise<void> {
     }
   }
 
-  // Refresh planner statistics for every copied table. Without this, Postgres
   // Las columnas de bache viven ahora en `initiative_delivery_daily`, pero la
   // tabla diaria de libsql no las tiene: se recalculan desde la proyección
   // (que SÍ se copió) después de la carga, para que el target quede igual que
-  // los `initiative_daily_gap_stats` del origen.
-  if (!dryRun && selected.length > 0) {
+  // los `initiative_daily_gap_stats` del origen. Si no copiaste la proyección,
+  // no hay nada que recalcular.
+  if (!dryRun && selected.some((spec) => spec.name === "initiative_delivery_projection")) {
     try {
       const dateRows = (await db.execute(sql`
         select distinct art_date
@@ -756,8 +765,9 @@ async function main(): Promise<void> {
     }
   }
 
+  // Refresh planner statistics for every copied table. Without this, Postgres
   // plans against empty-table stats right after a bulk load, which is exactly
-  // when the worst plans get chosen on the big tables (initiative_deliveries).
+  // when the worst plans get chosen on the big tables.
   if (!dryRun && selected.length > 0) {
     let analyzed = 0;
     for (const spec of selected) {

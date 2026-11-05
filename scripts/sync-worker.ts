@@ -90,6 +90,23 @@ const CAPTCHA_SYNC_TICK_MS = 60_000
 const ONCE = process.argv.includes("--once")
 
 /**
+ * Recorte del worker por env: `WORKER_JOBS=manual-loads` deja SOLO ese job
+ * (más los timers que correspondan). Sin la variable corre todo, como antes.
+ * Se usa cuando el resto de los jobs ya vive en Vercel + Supabase Cron y el VPS
+ * queda únicamente con Soketi y la carga manual.
+ */
+const WORKER_JOBS = new Set(
+  (process.env.WORKER_JOBS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean),
+)
+
+function jobEnabled(name: string): boolean {
+  return WORKER_JOBS.size === 0 || WORKER_JOBS.has(name)
+}
+
+/**
  * Dos fases del bot de captcha en el MISMO timer de 60 s, en el mismo orden y
  * con el MISMO instante que antes (primero pendientes, después ranking). Cada
  * fase se resuelve por nombre en `SYNC_TIMER_JOBS`: la concurrencia y las
@@ -97,8 +114,8 @@ const ONCE = process.argv.includes("--once")
  * tick de 60 s).
  */
 async function runCaptchaBotTick(now: Date = new Date()): Promise<void> {
-  await runSyncJobByName("captcha-pending", now)
-  await runSyncJobByName("captcha-ranking", now)
+  if (jobEnabled("captcha-pending")) await runSyncJobByName("captcha-pending", now)
+  if (jobEnabled("captcha-ranking")) await runSyncJobByName("captcha-ranking", now)
 }
 
 /**
@@ -129,6 +146,7 @@ async function tick(): Promise<void> {
  */
 async function runTick(): Promise<void> {
   for (const job of SYNC_JOBS) {
+    if (!jobEnabled(job.name)) continue
     try {
       const now = new Date()
       const ctx = { now }
@@ -164,44 +182,56 @@ async function main(): Promise<void> {
     process.exit(1)
   }
 
-  log(`arrancando (driver ${driver}, intervalo ${SYNC_INTERVAL_MS}ms, ingest ${INGEST_POLL_MS}ms, once=${ONCE})`)
-  // Intake lateral de ingesta: si no levanta (puerto ocupado, etc.), el sync
-  // programado SIGUE — el fallo se loguea fuerte para que Dokploy lo muestre.
-  try {
-    await startIngestServer(resolveIngestPort())
-  } catch (error) {
-    console.error(
-      "[sync-worker] intake lateral NO disponible (la cola no recibe pushes):",
-      error instanceof Error ? error.message : error,
-    )
+  log(
+    `arrancando (driver ${driver}, intervalo ${SYNC_INTERVAL_MS}ms, ingest ${INGEST_POLL_MS}ms, once=${ONCE}, jobs=${WORKER_JOBS.size === 0 ? "todos" : [...WORKER_JOBS].join(",")})`,
+  )
+  // Intake lateral de ingesta: solo si el job `ingest` está habilitado. Con el
+  // push directo de Apps Script a Vercel, el intake del worker ya no se usa.
+  if (jobEnabled("ingest")) {
+    try {
+      await startIngestServer(resolveIngestPort())
+    } catch (error) {
+      console.error(
+        "[sync-worker] intake lateral NO disponible (la cola no recibe pushes):",
+        error instanceof Error ? error.message : error,
+      )
+    }
   }
   await tick()
-  await runSyncJobByName("ingest")
-  await runSyncJobByName("manual-loads")
+  if (jobEnabled("ingest")) await runSyncJobByName("ingest")
+  if (jobEnabled("manual-loads")) await runSyncJobByName("manual-loads")
   if (ONCE) {
-    await runSyncJobByName("daily-guardia")
-    await runCaptchaBotTick()
+    if (jobEnabled("daily-guardia")) await runSyncJobByName("daily-guardia")
+    if (jobEnabled("captcha-pending") || jobEnabled("captcha-ranking")) await runCaptchaBotTick()
     log("--once: terminado")
     process.exit(0)
   }
   setInterval(() => void tick(), SYNC_INTERVAL_MS)
   // Mismos timers y mismas cadencias: el disparo ahora se resuelve por nombre
-  // en el registro (`SYNC_TIMER_JOBS`). El ingest sigue siendo un timer propio
-  // y paralelo al tick, NO un paso del loop.
-  setInterval(() => void runSyncJobByName("ingest"), INGEST_POLL_MS)
+  // en el registro (`SYNC_TIMER_JOBS`). Cada timer se activa solo si su job
+  // quedó habilitado por `WORKER_JOBS`.
+  if (jobEnabled("ingest")) setInterval(() => void runSyncJobByName("ingest"), INGEST_POLL_MS)
   // Cargas manuales: timer propio y SIN ventana laboral (ver el comentario del
   // job `manual-loads`: la carga entra justo cuando la ventana cierra).
-  setInterval(() => void runSyncJobByName("manual-loads"), MANUAL_LOADS_POLL_MS)
+  if (jobEnabled("manual-loads")) {
+    setInterval(() => void runSyncJobByName("manual-loads"), MANUAL_LOADS_POLL_MS)
+  }
   // Parte diario: timer propio de 60s (no el tick de 5 min) para que algún
   // tick caiga sí o sí dentro del minuto 08:59 ART. El chequeo es puro
   // (fecha/hora + marcador) y no toca red ni BD salvo el día que corresponde.
-  setInterval(() => void runSyncJobByName("daily-guardia"), 60_000)
+  if (jobEnabled("daily-guardia")) {
+    setInterval(() => void runSyncJobByName("daily-guardia"), 60_000)
+  }
   // Bot de captchas: timer de 60s para caer dentro del minuto exacto de cada
   // corte de ranking y para la cadencia de 2 min del aviso de pendientes.
-  setInterval(() => void runCaptchaBotTick(), 60_000)
+  if (jobEnabled("captcha-pending") || jobEnabled("captcha-ranking")) {
+    setInterval(() => void runCaptchaBotTick(), 60_000)
+  }
   // Tick de captcha con timer propio de 60s: la guarda de cadencia (default
   // 2 min) y el backoff por 429 viven en el job `captcha`.
-  setInterval(() => void runSyncJobByName("captcha"), CAPTCHA_SYNC_TICK_MS)
+  if (jobEnabled("captcha")) {
+    setInterval(() => void runSyncJobByName("captcha"), CAPTCHA_SYNC_TICK_MS)
+  }
 }
 
 main().catch((error) => {

@@ -736,6 +736,19 @@ const JOBS_BY_NAME = new Map<string, SyncJob>(
   [...SYNC_JOBS, ...SYNC_TIMER_JOBS].map((job) => [job.name, job]),
 )
 
+/** Nombres válidos del registro (para validar endpoints de cron). */
+export function listSyncJobNames(): string[] {
+  return [...JOBS_BY_NAME.keys()]
+}
+
+export type SyncJobRunResult = {
+  name: string
+  /** false = la guarda `isDue` lo salteó (fuera de ventana o cadencia). */
+  due: boolean
+  ok: boolean
+  error?: string
+}
+
 /**
  * Disparo por nombre: resuelve el job en el registro y aplica la misma guarda
  * y el mismo try/catch por paso que el tick. Lo usa el daemon para los timers
@@ -747,17 +760,20 @@ export async function runSyncJobByName(
   name: string,
   now: Date = new Date(),
   budget?: SyncJobBudget,
-): Promise<void> {
+): Promise<SyncJobRunResult> {
   const job = JOBS_BY_NAME.get(name)
   if (!job) {
     log(`${name} ERROR: job desconocido en el registro`)
-    return
+    return { name, due: false, ok: false, error: "unknown-job" }
   }
   const ctx: SyncJobContext = { now, budget }
   try {
-    if (!job.isDue(ctx)) return
+    if (!job.isDue(ctx)) return { name, due: false, ok: true }
     await job.run(ctx)
+    return { name, due: true, ok: true }
   } catch (error) {
-    log(`${job.name} ERROR:`, error instanceof Error ? error.message : error)
+    const message = error instanceof Error ? error.message : String(error)
+    log(`${job.name} ERROR:`, message)
+    return { name, due: true, ok: false, error: message }
   }
 }

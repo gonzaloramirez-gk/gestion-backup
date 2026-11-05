@@ -218,7 +218,11 @@ describe("guardias-board-core ciclo de vida semanal", () => {
     assert.equal(isValidWeekendKey("2026-09-12|2026-09-13"), true) // legacy 2 partes
     assert.equal(isValidWeekendKey("2026-09-12|2026-09-13|2026-09-14"), true) // lunes feriado
     assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13"), true) // viernes feriado
-    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14"), false)
+    // 4 partes = ventana multi-día (2026-11-04): válida desde que el armado
+    // puede tener sáb+dom+lun+mar (antes se rechazaba su propia key).
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14"), true)
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14|2026-09-15"), true)
+    assert.equal(isValidWeekendKey("2026-09-11|2026-09-12|2026-09-13|2026-09-14|2026-09-15|2026-09-16"), false)
     assert.equal(isValidWeekendKey("2026-09-12|nope|2026-09-14"), false)
   })
 })
@@ -401,4 +405,25 @@ it("same person may cover Saturday, Sunday and holiday Monday but never twice wi
     payload = applyGuardiasOp(payload, { kind: "place", day, personKey: "p:ana", index: 3 }, SUP).payload
   }
   for (const day of ["sab", "dom", "lun"] as const) assert.equal(countInDay(payload, day, "p:ana"), 1)
+})
+
+describe("ventana de 4 días: la columna mar sobrevive el server", () => {
+  it("applyGuardiasOp coloca en `mar` y normalize lo conserva", () => {
+    const result = applyGuardiasOp(emptyPayload(), {
+      kind: "place",
+      day: "mar",
+      personKey: "p:ana",
+      index: 2,
+    }, SUP)
+    assert.equal(result.changed, true)
+    assert.equal(lineupDay(result.payload.rows[2]!, "mar"), "p:ana")
+  })
+
+  it("coerceBoardPayload no pierde `mar` (antes lo descartaba al normalizar)", () => {
+    const coerced = coerceBoardPayload({
+      rows: [{ vie: null, sab: null, dom: null, lun: null, mar: "p:ana" }],
+      onDuty: [],
+    })
+    assert.equal(lineupDay(coerced.rows[0]!, "mar"), "p:ana")
+  })
 })

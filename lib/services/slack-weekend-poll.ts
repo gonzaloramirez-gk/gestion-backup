@@ -74,28 +74,36 @@ export function weekendGeneralChannelId(): string {
   return process.env.SLACK_WEEKEND_CHANNEL_ID?.trim() || WEEKEND_GENERAL_CHANNEL_ID
 }
 
-/** Los 4 emojis del legend de la encuesta (plantilla actual). */
+/** Emojis del legend de la encuesta (plantilla actual + multi-día). */
 export const WEEKEND_POLL_EMOJIS = [
   "large_green_circle",
   "large_orange_circle",
   "large_yellow_circle",
+  "large_blue_circle",
+  "white_circle",
   "red_circle",
 ] as const
 
 /** Alias histórico: la plantilla anterior usaba :large_red_circle:. */
 const LEGACY_RED_CIRCLE = "large_red_circle"
 
-/** Emoji → elección (green=ambos, orange=solo domingo, yellow=solo sábado, red=ninguno). */
+/**
+ * Emoji → elección. Plantilla vieja: green=ambos, orange=domingo,
+ * yellow=sábado, red=ninguno. Plantilla multi-día (2026-11-04): blue=lunes,
+ * white=martes (la precisión real viaja en `available_days`).
+ */
 const CHOICE_BY_EMOJI: Record<string, WeekendDayChoice> = {
   large_green_circle: "both",
   large_orange_circle: "sunday",
   large_yellow_circle: "saturday",
+  large_blue_circle: "monday",
+  white_circle: "tuesday",
   red_circle: "none",
   [LEGACY_RED_CIRCLE]: "none",
 }
 
 /** Prioridad al elegir entre varias reacciones del mismo usuario. */
-const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "friday", "monday", "none"]
+const CHOICE_PRIORITY: WeekendDayChoice[] = ["both", "saturday", "sunday", "friday", "monday", "tuesday", "none"]
 
 /**
  * Ventana del sync AUTOMÁTICO (ART). La decisión de guardias es los JUEVES:
@@ -155,6 +163,12 @@ export type ParsedWeekendDates = {
   extraDate: string | null
   /** Qué feriado pegado se nombró (para la ventana estirada). */
   extraDay: "friday" | "monday" | null
+  /**
+   * Lista COMPLETA de fechas de la encuesta, en orden (migración 119): sábado,
+   * domingo y los días extra nombrados (viernes / lunes / martes). Vacía si no
+   * se pudo parsear ninguna.
+   */
+  days: string[]
 }
 
 function stripAccents(text: string): string {
@@ -256,7 +270,7 @@ function parseDateWindow(
  */
 function findDateAfterKeyword(
   normalized: string,
-  keyword: "sabado" | "domingo" | "viernes" | "lunes",
+  keyword: "sabado" | "domingo" | "viernes" | "lunes" | "martes",
   referenceDate: string,
   requiredWeekday: number,
 ): string | null {
@@ -283,21 +297,65 @@ export function parseWeekendDates(text: string, referenceDate: string): ParsedWe
   const normalized = stripAccents(text.toLowerCase())
   const fridayDate = findDateAfterKeyword(normalized, "viernes", referenceDate, 5)
   const mondayDate = findDateAfterKeyword(normalized, "lunes", referenceDate, 1)
+  const tuesdayDate = findDateAfterKeyword(normalized, "martes", referenceDate, 2)
+  const saturdayDate = findDateAfterKeyword(normalized, "sabado", referenceDate, 6)
+  const sundayDate = findDateAfterKeyword(normalized, "domingo", referenceDate, 0)
+  // Lista completa (multi-día 2026-11-04): cronológica, sin repetir y solo con
+  // fechas contiguas al finde (vie/sáb/dom/lun/mar).
+  const days = [fridayDate, saturdayDate, sundayDate, mondayDate, tuesdayDate]
+    .filter((date): date is string => date !== null)
+    .filter((date, index, all) => all.indexOf(date) === index)
+    .sort()
   return {
-    saturdayDate: findDateAfterKeyword(normalized, "sabado", referenceDate, 6),
-    sundayDate: findDateAfterKeyword(normalized, "domingo", referenceDate, 0),
+    saturdayDate,
+    sundayDate,
     // Con ambos feriados nombrados gana el lunes (extensión de la ventana).
     extraDate: mondayDate ?? fridayDate ?? null,
     extraDay: mondayDate ? "monday" : fridayDate ? "friday" : null,
+    days,
   }
 }
 
-/** Read the legend itself, not the surrounding prose or fixed emoji colors. */
-export function parseWeekendLegend(text: string): Record<string, AvailabilityDay[]> {
+/**
+ * Fechas de la ventana a partir de un poll GUARDADO. `days_json` (migración 119)
+ * manda; si falta —poll escaneado por un worker viejo— se deriva del TEXTO, que
+ * siempre se guarda, quedándose solo con los días contiguos al finde del poll.
+ * Sin nada parseable cae a `extraDate` (compat 093).
+ */
+export function pollWindowDates(poll: {
+  days?: ReadonlyArray<string> | null
+  saturdayDate: string | null
+  sundayDate: string | null
+  extraDate?: string | null
+  rawText: string
+  scannedAt: string
+}): string[] | string | null {
+  if (poll.days && poll.days.length > 0) return [...poll.days]
+  const isoReference = (poll.scannedAt ?? "").slice(0, 10)
+  const reference = /^\d{4}-\d{2}-\d{2}$/.test(isoReference) ? isoReference : toArgDate(new Date().toISOString())
+  const parsed = parseWeekendDates(poll.rawText ?? "", reference)
+  const sat = poll.saturdayDate
+  const sun = poll.sundayDate
+  const contiguous = parsed.days.filter(
+    (date) => (!sat || date >= addDays(sat, -1)) && (!sun || date <= addDays(sun, 2)),
+  )
+  if (contiguous.length > 2) return contiguous
+  return poll.extraDate ?? null
+}
+
+/** Read the legend itself, not the surrounding prose or fixed emoji colors. */export function parseWeekendLegend(text: string): Record<string, AvailabilityDay[]> {
   const result: Record<string, AvailabilityDay[]> = {}
   const normalized = stripAccents(text.toLowerCase())
-  const names: Record<AvailabilityDay, string> = { friday: "viernes", saturday: "sabado", sunday: "domingo", monday: "lunes" }
-  for (const match of normalized.matchAll(/:(large_green_circle|large_orange_circle|large_yellow_circle):([^:\n]*)/g)) {
+  const names: Record<AvailabilityDay, string> = {
+    friday: "viernes",
+    saturday: "sabado",
+    sunday: "domingo",
+    monday: "lunes",
+    tuesday: "martes",
+  }
+  for (const match of normalized.matchAll(
+    /:(large_green_circle|large_orange_circle|large_yellow_circle|large_blue_circle|white_circle|red_circle):([^:\n]*)/g,
+  )) {
     const days = AVAILABILITY_DAYS.filter(day => new RegExp(`\\b${names[day]}\\b`).test(match[2]))
     if (days.length) result[match[1]] = days
   }
@@ -692,7 +750,9 @@ export async function scanWeekendPolls(
       // Rojo solo (none puro) no se persiste: no trabaja y no interesa.
       // Rojo + día vale el día por prioridad y queda con conflict = 1.
       const availableDays = AVAILABILITY_DAYS.filter(day => daysByUser.get(slackUserId)?.has(day))
-      const preciseLegend = dates.extraDay !== null && availableDays.length > 0
+      // Ventana multi-día (2026-11-04): con 3+ días en el poll la disponibilidad
+      // precisa manda siempre (antes solo se usaba con feriado pegado).
+      const preciseLegend = dates.days.length > 2 && availableDays.length > 0
       const dayChoice: WeekendDayChoice = preciseLegend
         ? availableDays.includes("saturday") && availableDays.includes("sunday") ? "both" : availableDays[0]
         : CHOICE_PRIORITY.find((choice) => choices.has(choice))!
@@ -712,6 +772,7 @@ export async function scanWeekendPolls(
       saturdayDate: dates.saturdayDate,
       sundayDate: dates.sundayDate,
       extraDate: dates.extraDate,
+      days: dates.days,
       rawText: message.text,
     })
     summary.reactionsStored += await replaceWeekendPollReactions(pollId, reactionInputs)

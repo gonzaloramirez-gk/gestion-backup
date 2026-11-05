@@ -17,7 +17,7 @@ import {
 import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links-switch"
 import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch"
 import { isSanctionedForGuardias } from "@/lib/services/timeoff"
-import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
+import { pollWindowDates, weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { getHolidaysSet } from "@/lib/services/holidays"
 import { todayISO, addDays, isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
@@ -126,14 +126,17 @@ export default async function GuardiasPage({
   // feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). getHolidaysSet
   // refresca el cache del día (isHoliday NO refresca). Best-effort: sin cache
   // de feriados se conserva la fecha extra reconocida en la encuesta.
-  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), latest?.poll.extraDate)
+  // `pollWindowDates` cae al TEXTO guardado cuando `days_json` todavía no está
+  // (worker viejo): así la ventana de 4 días funciona sin esperar el re-scan.
+  const pollDayDates = latest ? pollWindowDates(latest.poll) : null
+  let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), pollDayDates)
   if (isISODate(saturdayDate) && isISODate(sundayDate)) {
     try {
       const holidayDates = await getHolidaysSet(
         addDays(saturdayDate, -1),
         addDays(sundayDate, 1),
       )
-      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates, latest?.poll.extraDate)
+      guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, holidayDates, pollDayDates)
     } catch {
       // Best-effort: se mantiene la ventana resuelta desde la encuesta.
     }
@@ -207,9 +210,12 @@ export default async function GuardiasPage({
   const seenSlackUserIds = new Set<string>()
   // Círculo rojo puro (none sin otro día) excluido: no trabaja y no interesa.
   // Rojo + día ya viene resuelto como día con conflict = 1 y sí se muestra.
+  // Además: disponibilidad EXPLÍCITA pero vacía ([] de una encuesta multi-día)
+  // tampoco se lista — no marcó ningún día.
   for (const entry of latestList) {
     for (const reaction of entry.reactions) {
       if (reaction.dayChoice === "none") continue
+      if (Array.isArray(reaction.availableDays) && reaction.availableDays.length === 0) continue
       if (seenSlackUserIds.has(reaction.slackUserId)) continue
       seenSlackUserIds.add(reaction.slackUserId)
       candidates.push({

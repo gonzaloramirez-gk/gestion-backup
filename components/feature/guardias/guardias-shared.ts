@@ -18,18 +18,20 @@ export type CellVersion = { lamport: number; actor: string }
  * son el día extra por feriado pegado (T6). El payload guarda las cuatro para
  * que la serialización sea determinista y el legacy `{sab,dom}` siga cargando.
  */
-export type LineupDayKey = "vie" | "sab" | "dom" | "lun"
+export type LineupDayKey = "vie" | "sab" | "dom" | "lun" | "mar"
 
 /** Orden canónico de columnas (cronológico en la ventana estirada). */
-export const LINEUP_DAY_ORDER: readonly LineupDayKey[] = ["vie", "sab", "dom", "lun"]
+export const LINEUP_DAY_ORDER: readonly LineupDayKey[] = ["vie", "sab", "dom", "lun", "mar"]
 
 export type LineupRow = {
   sab: string | null
   dom: string | null
   /** Día extra (viernes feriado). Opcional para mantener cargable el legacy. */
   vie?: string | null
-  /** Día extra (lunes feriado). Opcional para mantener cargable el legacy. */
+  /** Día extra (lunes feriado o encuesta multi-día). Opcional (legacy). */
   lun?: string | null
+  /** Día extra (martes de la encuesta multi-día). Opcional (legacy). */
+  mar?: string | null
 }
 
 /** Lectura tolerante de una columna del armado (undefined/"" → null). */
@@ -82,7 +84,8 @@ function parsePositionalCellId(cellId: string): { day: LineupDayKey; index: numb
     day !== "vie" &&
     day !== "sab" &&
     day !== "dom" &&
-    day !== "lun"
+    day !== "lun" &&
+    day !== "mar"
   )
     return null
   const index = Number(cellId.slice(sep + 1))
@@ -112,6 +115,7 @@ export function cellsToRows(cells: Map<string, CellState>): LineupRow[] {
       sab: cells.get(`sab:${i}`)?.personKey ?? null,
       dom: cells.get(`dom:${i}`)?.personKey ?? null,
       lun: cells.get(`lun:${i}`)?.personKey ?? null,
+      mar: cells.get(`mar:${i}`)?.personKey ?? null,
     })
   }
   return rows

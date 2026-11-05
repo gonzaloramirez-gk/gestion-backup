@@ -309,7 +309,7 @@ export async function toggleWeekendOnDutyAction(
   }
 }
 
-const MANUAL_CHOICES: WeekendDayChoice[] = ["both", "saturday", "sunday", "none"]
+const MANUAL_CHOICES: WeekendDayChoice[] = ["both", "saturday", "sunday", "none", "monday", "tuesday"]
 
 /** Agrega (o actualiza) un candidato manual — guardias sin Slack.
  * Defensa: choice none no se guarda (no trabaja y no interesa); si llega,

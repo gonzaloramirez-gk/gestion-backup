@@ -1,6 +1,6 @@
 import { it } from "node:test"
 import assert from "node:assert/strict"
-import { candidateAvailability, parseAvailableDays } from "@/lib/domain/weekend-availability"
+import { candidateAvailability, parseAvailableDays, type AvailabilityDay } from "@/lib/domain/weekend-availability"
 
 it("exact voted days drive pool and drop eligibility without inventing holiday votes", () => {
   const window = ["saturday", "sunday", "monday"] as const
@@ -14,6 +14,14 @@ it("exact voted days drive pool and drop eligibility without inventing holiday v
 it("old or malformed rows fall back safely", () => {
   assert.equal(parseAvailableDays(null), null)
   assert.equal(parseAvailableDays("oops"), null)
-  assert.equal(parseAvailableDays('["tuesday"]'), null)
+  assert.equal(parseAvailableDays('["wednesday"]'), null)
+  assert.deepEqual(parseAvailableDays('["tuesday"]'), ["tuesday"])
   assert.deepEqual(parseAvailableDays('["monday"]'), ["monday"])
+})
+
+it("candidato manual de un día extra (lunes/martes) solo aparece ese día", () => {
+  const window: AvailabilityDay[] = ["saturday", "sunday", "monday", "tuesday"]
+  assert.deepEqual(candidateAvailability({ choice: "tuesday" }, window), ["tuesday"])
+  assert.deepEqual(candidateAvailability({ choice: "monday" }, window), ["monday"])
+  assert.deepEqual(candidateAvailability({ choice: "friday" }, window), [])
 })

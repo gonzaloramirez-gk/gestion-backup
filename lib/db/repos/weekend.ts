@@ -40,6 +40,11 @@ export type WeekendPoll = {
   sundayDate: string | null
   /** Tercera fecha por feriado pegado (migración 093); null = finde normal. */
   extraDate: string | null
+  /**
+   * Lista COMPLETA de fechas de la encuesta (migración 119), en orden
+   * cronológico. Array vacío = poll viejo sin `days_json` (usar extraDate).
+   */
+  days: string[]
   rawText: string
   scannedAt: string
 }
@@ -88,8 +93,21 @@ function toPoll(row: WeekendPollRow): WeekendPoll {
     sundayDate: row.sunday_date,
     // Pre-migración 093 la columna no existe → undefined se lee como null.
     extraDate: row.extra_date ?? null,
+    days: parsePollDays(row.days_json),
     rawText: row.raw_text,
     scannedAt: row.scanned_at,
+  }
+}
+
+/** `days_json` → lista ISO ordenada; cualquier valor raro = [] (compat). */
+function parsePollDays(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((date): date is string => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date)).sort()
+  } catch {
+    return []
   }
 }
 
@@ -133,24 +151,37 @@ export async function upsertWeekendPoll(input: {
   saturdayDate: string | null
   sundayDate: string | null
   extraDate?: string | null
+  /** Lista ISO completa de días de la encuesta (migración 119). */
+  days?: ReadonlyArray<string> | null
   rawText: string
 }): Promise<string> {
   const now = new Date().toISOString()
+  const daysJson = input.days && input.days.length > 0 ? JSON.stringify([...input.days].sort()) : null
   const existing = await queryOne<Pick<WeekendPollRow, "id">>(
     "SELECT id FROM weekend_polls WHERE channel_id = ? AND message_ts = ?",
     [input.channelId, input.messageTs],
   )
   if (existing) {
     await mutate(
-      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, extra_date = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
-      [input.saturdayDate, input.sundayDate, input.extraDate ?? null, input.rawText, now, existing.id],
+      "UPDATE weekend_polls SET saturday_date = ?, sunday_date = ?, extra_date = ?, days_json = ?, raw_text = ?, scanned_at = ? WHERE id = ?",
+      [input.saturdayDate, input.sundayDate, input.extraDate ?? null, daysJson, input.rawText, now, existing.id],
     )
     return existing.id
   }
   const id = randomUUID()
   await mutate(
-    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, extra_date, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    [id, input.channelId, input.messageTs, input.saturdayDate, input.sundayDate, input.extraDate ?? null, input.rawText, now],
+    "INSERT INTO weekend_polls (id, channel_id, message_ts, saturday_date, sunday_date, extra_date, days_json, raw_text, scanned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      id,
+      input.channelId,
+      input.messageTs,
+      input.saturdayDate,
+      input.sundayDate,
+      input.extraDate ?? null,
+      daysJson,
+      input.rawText,
+      now,
+    ],
   )
   return id
 }

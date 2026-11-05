@@ -63,7 +63,10 @@ describe("resolveGuardiasWindow", () => {
     assert.equal(window.startDate, FRI)
     assert.equal(window.endDate, MON)
     assert.equal(window.weekendKey, "2026-09-11|2026-09-12|2026-09-13|2026-09-14")
-    assert.equal(isValidWeekendKey(window.weekendKey), false) // 4 partes no es key válida
+    // 4 partes SÍ es una key válida desde la ventana multi-día (2026-11-04):
+    // `resolveGuardiasWindow` ya podía producirla y el validador la rechazaba,
+    // así que el tablero no podía persistir un Vie..Lun.
+    assert.equal(isValidWeekendKey(window.weekendKey), true)
   })
 
   it("un feriado que no toca el finde no estira la ventana", () => {
@@ -84,4 +87,24 @@ describe("resolveGuardiasWindow", () => {
 it("poll extraDate restores Monday when holiday cache is empty; unrelated dates ignored", () => {
   assert.deepEqual(resolveGuardiasWindow("2026-10-10", "2026-10-11", new Set(), "2026-10-12").days, ["saturday", "sunday", "monday"])
   assert.deepEqual(resolveGuardiasWindow("2026-10-10", "2026-10-11", new Set(), "2026-10-19").days, ["saturday", "sunday"])
+})
+
+it("encuesta multi-día: la lista de fechas estira la ventana a sáb+dom+lun+mar", () => {
+  // Pedido Meli 2026-11-04: sáb 7, dom 8, lun 9, mar 10 (el lunes además feriado).
+  const window = resolveGuardiasWindow(
+    "2026-11-07",
+    "2026-11-08",
+    new Set(["2026-11-09"]),
+    ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"],
+  )
+  assert.deepEqual(window.days, ["saturday", "sunday", "monday", "tuesday"])
+  assert.equal(window.startDate, "2026-11-07")
+  assert.equal(window.endDate, "2026-11-10")
+  assert.equal(window.weekendKey, "2026-11-07|2026-11-08|2026-11-09|2026-11-10")
+  assert.equal(isValidWeekendKey(window.weekendKey), true)
+  // Sin el martes en la lista, la ventana se queda en 3 días.
+  assert.deepEqual(
+    resolveGuardiasWindow("2026-11-07", "2026-11-08", new Set(["2026-11-09"]), ["2026-11-07", "2026-11-08", "2026-11-09"]).days,
+    ["saturday", "sunday", "monday"],
+  )
 })

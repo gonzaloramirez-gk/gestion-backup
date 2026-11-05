@@ -24,12 +24,23 @@ import {
   buildWeekendPollText,
   isWeekendPollMessage,
   isWeekendScanWindow,
-  parseWeekendDates,
+  parseWeekendDates as parseWeekendDatesRaw,
+  parseWeekendLegend,
+  pollWindowDates,
   scanWeekendPolls,
   WEEKEND_GENERAL_CHANNEL_ID,
   WEEKEND_POLL_DEFAULT_HOURS,
   weekendGeneralChannelId,
 } from "@/lib/services/slack-weekend-poll"
+
+/**
+ * Contrato histórico de `parseWeekendDates` (sin la lista `days`, que se
+ * verifica aparte): las aserciones viejas siguen midiendo las 4 fechas legacy.
+ */
+function parseWeekendDates(text: string, referenceDate: string) {
+  const { days: _days, ...rest } = parseWeekendDatesRaw(text, referenceDate)
+  return rest
+}
 import {
   backfillWeekendReactionPerson,
   clearWeekendReactionPerson,
@@ -1363,4 +1374,109 @@ Aclaración: marcar disponibilidad para los tres días no significa necesariamen
       assert.equal(reactions[0].conflict, 0)
     })
   }
+})
+
+// ---------------------------------------------------------------------------
+// Encuesta multi-día (2026-11-04): sáb 7, dom 8, lun 9 y mar 10 de noviembre
+// ---------------------------------------------------------------------------
+
+const MULTI_DAY_TEXT = [
+  "Buenas! <!channel>",
+  "Este Sabado 7, Domingo 8, lunes 9 y Martes 10 de Noviembre.",
+  "Horario 9 a 13 hs",
+  ":large_yellow_circle: Sábado",
+  ":large_orange_circle: Domingo",
+  ":large_blue_circle: Lunes",
+  ":white_circle: Martes",
+  ":red_circle: Ningún día disponible",
+].join("\n")
+
+describe("encuesta multi-día: lista de fechas y emojis por día", () => {
+  it("parsea las cuatro fechas (sáb 7 → mar 10) como lista", () => {
+    const parsed = parseWeekendDatesRaw(MULTI_DAY_TEXT, "2026-11-04")
+    assert.equal(parsed.saturdayDate, "2026-11-07")
+    assert.equal(parsed.sundayDate, "2026-11-08")
+    assert.deepEqual(parsed.days, ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"])
+  })
+
+  it("el legend mapea amarillo/naranja/azul/blanco a sábado/domingo/lunes/martes", () => {
+    const legend = parseWeekendLegend(MULTI_DAY_TEXT)
+    assert.deepEqual(legend.large_yellow_circle, ["saturday"])
+    assert.deepEqual(legend.large_orange_circle, ["sunday"])
+    assert.deepEqual(legend.large_blue_circle, ["monday"])
+    assert.deepEqual(legend.white_circle, ["tuesday"])
+  })
+})
+describe("pollWindowDates: días de la ventana desde un poll guardado", () => {
+  const poll = {
+    saturdayDate: "2026-11-07",
+    sundayDate: "2026-11-08",
+    extraDate: null as string | null,
+    rawText: MULTI_DAY_TEXT,
+    scannedAt: "2026-11-04T12:00:00.000Z",
+  }
+
+  it("usa days_json cuando está", () => {
+    assert.deepEqual(pollWindowDates({ ...poll, days: ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"] }), [
+      "2026-11-07",
+      "2026-11-08",
+      "2026-11-09",
+      "2026-11-10",
+    ])
+  })
+
+  it("sin days_json deriva del TEXTO (worker viejo) y agrega el martes", () => {
+    assert.deepEqual(pollWindowDates({ ...poll, days: [] }), [
+      "2026-11-07",
+      "2026-11-08",
+      "2026-11-09",
+      "2026-11-10",
+    ])
+  })
+
+  it("sin días parseables cae a extraDate", () => {
+    assert.equal(
+      pollWindowDates({ ...poll, days: null, rawText: "sin fechas", extraDate: "2026-11-09" }),
+      "2026-11-09",
+    )
+  })
+})
+// ---------------------------------------------------------------------------
+// Scan end-to-end de la encuesta multi-día real (2026-11-04)
+// ---------------------------------------------------------------------------
+
+describe("scan multi-día: sáb 7, dom 8, lun 9, mar 10", () => {
+  const text = `Buenas! <!channel>
+Este Sabado 7, Domingo 8, lunes 9 y Martes 10 de Noviembre.
+Horario 9 a 13 hs
+:large_yellow_circle: Sábado
+:large_orange_circle: Domingo
+:large_blue_circle: Lunes
+:white_circle: Martes
+:red_circle: Ningún día disponible`
+
+  it("guarda la lista de días y la disponibilidad de martes", async () => {
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "777.0", text }] }),
+      reactions: () => ({ ok: true, message: { reactions: [
+        { name: "large_yellow_circle", users: ["SAT"] },
+        { name: "large_orange_circle", users: ["SUN"] },
+        { name: "large_blue_circle", users: ["MON"] },
+        { name: "white_circle", users: ["TUE", "MON"] },
+        { name: "red_circle", users: ["NONE"] },
+      ] } }),
+    })
+    const summary = await scanWeekendPolls({ force: true, now: new Date("2026-11-04T12:00:00Z") })
+    assert.equal(summary.failed, 0)
+    const [{ poll, reactions }] = await listWeekendPollsWithReactions()
+    assert.equal(poll.saturdayDate, "2026-11-07")
+    assert.equal(poll.sundayDate, "2026-11-08")
+    assert.deepEqual(poll.days, ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"])
+    const byUser = new Map(reactions.map(row => [row.slackUserId, row]))
+    assert.deepEqual(byUser.get("TUE")?.availableDays, ["tuesday"])
+    assert.equal(byUser.get("TUE")?.dayChoice, "tuesday")
+    assert.deepEqual(byUser.get("MON")?.availableDays, ["monday", "tuesday"])
+    assert.equal(byUser.get("SAT")?.dayChoice, "saturday")
+    assert.equal(byUser.get("NONE"), undefined, "rojo solo no se persiste")
+  })
 })

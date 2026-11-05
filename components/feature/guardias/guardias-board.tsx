@@ -100,10 +100,12 @@ import {
   PointerSensor,
   TouchSensor,
   closestCenter,
+  pointerWithin,
   useSensor,
   useSensors,
   useDraggable,
   useDroppable,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
@@ -147,6 +149,8 @@ import {
   NativeSelectOption,
 } from "@/components/ui/native-select";
 import { candidateAvailability, type AvailabilityDay } from "@/lib/domain/weekend-availability";
+import type { GuardiasDayKey } from "@/lib/actions/guardias-board-core";
+import type { WeekendDayChoice } from "@/lib/db/schema";
 import { cn } from "@/lib/utils";
 import {
   rescanGuardiasAction,
@@ -199,7 +203,7 @@ export type GuardiasCandidate = {
   displayName: string;
   slackUserId: string;
   /** Legacy summary; exact scanned availability takes precedence when present. */
-  choice: "both" | "saturday" | "sunday" | "none" | "conflict" | "friday" | "monday";
+  choice: WeekendDayChoice;
   availableDays?: AvailabilityDay[] | null;
   conflict: boolean;
   workedLastSaturday: boolean;
@@ -259,7 +263,7 @@ export type GuardiasBoardProps = {
    *  `day` es el día de ventana (`resolveGuardiasWindow().days[i]`). */
   windowDays: Array<{
     date: string;
-    day: "friday" | "saturday" | "sunday" | "monday";
+    day: "friday" | "saturday" | "sunday" | "monday" | "tuesday";
   }>;
   /** Asignaciones guardadas por fecha para los días EXTRA del feriado
    *  (`vie`/`lun`); siembran la grilla antes del primer bootstrap. */
@@ -290,12 +294,38 @@ export type GuardiasBoardProps = {
 };
 
 const MANUAL_CHOICES = [
-  { value: "both", label: "Ambos días" },
+  { value: "both", label: "Sábado y domingo" },
   { value: "saturday", label: "Solo sábado" },
   { value: "sunday", label: "Solo domingo" },
+  { value: "monday", label: "Solo lunes" },
+  { value: "tuesday", label: "Solo martes" },
 ] as const;
 
 const DROP_POOL = "drop:pool";
+
+/**
+ * Piso de ancho por columna del Armado (px). Con la ventana multi-día (4
+ * columnas: sáb, dom, lun, mar) las celdas quedaban en ~90 px y los nombres se
+ * truncaban a 2-3 caracteres; el grid scrollea horizontal en vez de aplastar.
+ */
+const LINEUP_MIN_COLUMN_PX = 180;
+
+/** Piso de ancho por columna del pool de candidatos (panel derecho, 4 días). */
+const POOL_MIN_COLUMN_PX = 190;
+
+/**
+ * Drop = dónde está el PUNTERO, no dónde está el centro de la ficha.
+ *
+ * Con `closestCenter` y fichas anchas (el pool apilado de la ventana multi-día
+ * ocupa ~500 px) el centro de la ficha caía en la columna siguiente y soltar
+ * "en sábado" terminaba guardando en domingo. `pointerWithin` usa el cursor;
+ * si no hay colisión (hueco entre celdas) o el arrastre es por teclado, cae al
+ * `closestCenter` de siempre.
+ */
+const dropCollisionDetection: CollisionDetection = (args) => {
+  const within = pointerWithin(args);
+  return within.length > 0 ? within : closestCenter(args);
+};
 
 /** Storage key for a candidate: linked (p:) or unlinked Slack (s:). */
 function keyForCandidate(candidate: GuardiasCandidate): string {
@@ -309,14 +339,11 @@ function isLinkedKey(key: string): boolean {
 }
 
 /** Día de ventana (`resolveGuardiasWindow`) → columna del armado. */
-const LINEUP_KEY_BY_WINDOW_DAY: Record<
-  "friday" | "saturday" | "sunday" | "monday",
-  LineupDayKey
-> = {
+export const LINEUP_KEY_BY_WINDOW_DAY: Record<GuardiasDayKey, LineupDayKey> = {
   friday: "vie",
   saturday: "sab",
   sunday: "dom",
-  monday: "lun",
+  monday: "lun",  tuesday: "mar",
 };
 
 /** Row chrome (grip, ⋮ history, shield-off, remove ×): calm by default on
@@ -515,23 +542,42 @@ export type PoolRow = {
   dom: GuardiasCandidate | null;
   vie?: GuardiasCandidate | null;
   lun?: GuardiasCandidate | null;
+  mar?: GuardiasCandidate | null;
 };
 
 /** Pool presence: which columns a candidate belongs to. Supervisors with
  *  choice none/conflict render in both columns (always available). */
-function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
+export function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
   const available = candidateAvailability(candidate, days);
   return { vie: available.includes("friday"), sab: available.includes("saturday"),
-    dom: available.includes("sunday"), lun: available.includes("monday") };
+    dom: available.includes("sunday"), lun: available.includes("monday"),
+    mar: available.includes("tuesday") };
+}
+
+/** Día de disponibilidad de una fecha extra respecto del sábado de la ventana
+ *  (`-1` viernes, `+1` lunes, `+2` martes). Antes cualquier fecha posterior al
+ *  sábado se mapeaba a "monday", así que la columna del martes validaba contra
+ *  la disponibilidad del lunes. */
+export function availabilityDayOfDate(saturdayDate: string, date: string): AvailabilityDay {
+  const sat = Date.parse(`${saturdayDate}T00:00:00Z`)
+  const cur = Date.parse(`${date}T00:00:00Z`)
+  if (!Number.isFinite(sat) || !Number.isFinite(cur)) return date < saturdayDate ? "friday" : "monday"
+  // Offset relativo al SÁBADO: -1 vie, 0 sáb, 1 dom, 2 lun, 3 mar.
+  const offset = Math.round((cur - sat) / 86_400_000)
+  if (offset === -1) return "friday"
+  if (offset === 0) return "saturday"
+  if (offset === 1) return "sunday"
+  if (offset === 2) return "monday"
+  if (offset === 3) return "tuesday"
+  return date < saturdayDate ? "friday" : "monday"
 }
 
 /** Valid drop days for a real choice: saturday -> [sab], sunday -> [dom],
  *  both -> [sab, dom], none/conflict + supervisor -> [sab, dom] (preloaded),
- *  friday/monday (poll del feriado) -> solo los días extra, none/conflict
- *  without supervisor (Otros) -> [] (stays blocked). El feriado pegado se
- *  suma a los días base: cualquier persona ya anotada en el finde puede cubrir
- *  el día extra. */
-function validDaysForCandidate(
+ *  friday/monday/tuesday (días extra del poll) -> solo esos días, none/conflict
+ *  without supervisor (Otros) -> [] (stays blocked). El día extra se suma a los
+ *  días base: cualquier persona ya anotada en el finde puede cubrirlo. */
+export function validDaysForCandidate(
   candidate: GuardiasCandidate | undefined,
   saturdayDate: string,
   sundayDate: string,
@@ -540,24 +586,18 @@ function validDaysForCandidate(
   if (!candidate || candidate.personId === null) return [];
   const dates = [{ day: "saturday" as const, date: saturdayDate },
     { day: "sunday" as const, date: sundayDate },
-    ...extraDates.map(date => ({ day: (date < saturdayDate ? "friday" : "monday") as AvailabilityDay, date }))];
+    ...extraDates.map(date => ({ day: availabilityDayOfDate(saturdayDate, date), date }))];
   const days = candidateAvailability(candidate, dates.map(entry => entry.day));
   return dates.filter(entry => days.includes(entry.day)).map(entry => entry.date);
 }
 
-/** Neutral Spanish message when the target day is not allowed. */
-function availabilityMessage(
-  validDays: string[],
-  saturdayDate: string,
-  sundayDate: string,
-): string {
-  const hasSab = validDays.includes(saturdayDate);
-  const hasDom = validDays.includes(sundayDate);
-  if (hasSab && !hasDom) return "Solo anotado en sábado";
-  if (hasDom && !hasSab) return "Solo anotado en domingo";
-  if (hasSab && hasDom) return "Solo anotado sábado/domingo";
-  if (validDays.length > 0) return "Solo anotado el feriado";
-  return "Solo anotado sábado/domingo";
+/** Neutral Spanish message when the target day is not allowed. Lista los días
+ *  REALES de la ventana (con la ventana multi-día no alcanza con sáb/dom: un
+ *  feriado o un martes del poll se anunciaban como "el feriado"). */
+function availabilityMessage(validDays: string[], dayLabels: ReadonlyArray<{ date: string; weekday: string }>): string {
+  if (validDays.length === 0) return "No está anotado en ningún día de la guardia"
+  const names = validDays.map((date) => dayLabels.find((column) => column.date === date)?.weekday ?? date)
+  return `Solo anotado: ${names.join(", ")}`
 }
 
 function formatHistoryDate(iso: string): string {
@@ -847,9 +887,6 @@ function PoolChip({
         aria-hidden
         className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted/30 px-2 py-1 text-xs leading-4 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
       >
-        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground/50">
-          <GripVertical aria-hidden className="size-3.5" />
-        </span>
         <span className="min-w-0 flex-1 truncate">{name}</span>
       </div>
     );
@@ -858,44 +895,33 @@ function PoolChip({
   return (
     <div
       ref={setNodeRef}
+      {...(locked ? {} : attributes)}
+      {...(locked ? {} : listeners)}
       title={locked ? "Vinculá a esta persona antes de asignar" : name}
       aria-disabled={locked}
       className={cn(
-        "group flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-background px-2 py-1 text-xs leading-4 transition-colors",
-        locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
+        // La ficha entera es el asa de arrastre (PointerSensor con distance 4 y
+        // los botones internos frenan la propagación): el grip fijo se comía
+        // ~20 px de una columna de 190 y el nombre quedaba en 2-3 letras.
+        "group flex min-h-6 min-w-0 touch-none items-center gap-1.5 overflow-hidden rounded-md bg-background px-2 py-1 text-xs leading-4 transition-colors select-none",
+        locked ? "cursor-not-allowed opacity-55" : "cursor-grab hover:bg-muted/50 active:cursor-grabbing",
         alreadyAssigned &&
           "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
       )}
     >
-      <button
-        type="button"
-        aria-label={`Arrastrar a ${name}`}
-        title={
-          locked
-            ? "Vinculá a esta persona antes de asignar"
-            : `Arrastrar a ${name}`
-        }
-        disabled={locked}
-        {...(locked ? {} : attributes)}
-        {...(locked ? {} : listeners)}
-        className={cn(
-          "flex size-5 shrink-0 items-center justify-center rounded",
-          locked
-            ? "cursor-not-allowed text-muted-foreground/40"
-            : "cursor-grab touch-none text-muted-foreground/70 hover:text-foreground active:cursor-grabbing",
-          REVEAL_CHROME,
-        )}
-      >
-        <GripVertical aria-hidden className="size-3.5" />
-      </button>
-      <span className="min-w-0 flex-1 truncate" title={name}>
+      <span
+        aria-label={lastWeekend.label}
+        title={lastWeekend.label}
+        className={cn("size-2 shrink-0 rounded-full", lastWeekend.dotClass)}
+      />
+      <span className="min-w-0 flex-1 truncate font-medium" title={name}>
         {name}
       </span>
       {sanctioned ? <SanctionedBadge /> : null}
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de asignar"
-          className="shrink-0 text-[10px] font-semibold tracking-wide text-amber-700 uppercase dark:text-amber-300"
+          className="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
         >
           Revisar
         </span>
@@ -1290,7 +1316,12 @@ function WeekendGrid({
   const counts = columns.map(
     (column) => rows.filter((entry) => lineupDay(entry.row, column.key) !== null).length,
   );
-  const gridTemplate = { gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` };
+  // Con 4 columnas (sáb..mar) las celdas se aplastaban y los nombres quedaban
+  // en 2-3 caracteres: piso de ancho por columna + scroll horizontal cuando no
+  // entra (2026-11-04). El grid nunca comprime por debajo del piso.
+  const gridTemplate = {
+    gridTemplateColumns: `repeat(${columns.length}, minmax(${LINEUP_MIN_COLUMN_PX}px, 1fr))`,
+  };
   const allSortable = useMemo(
     () =>
       columns.flatMap((column) =>
@@ -1343,17 +1374,7 @@ function WeekendGrid({
     );
   }
   return (
-    <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
-      {/* Separación de columnas: un hairline por límite entre columnas.
-          pointer-events-none para no interferir con el drag. */}
-      {columns.slice(1).map((_, index) => (
-        <span
-          key={`divider-${index}`}
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 w-px -translate-x-1/2 bg-foreground/10"
-          style={{ left: `${((index + 1) / columns.length) * 100}%` }}
-        />
-      ))}
+    <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-auto">
       <div
         className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
         style={gridTemplate}
@@ -1366,6 +1387,7 @@ function WeekendGrid({
               key={`header-${column.date}`}
               className={cn(
                 "flex min-w-0 flex-col items-center gap-0 transition-opacity",
+                index < columns.length - 1 && "border-r border-foreground/10",
                 active && highlight === "invalid" && "opacity-60",
               )}
             >
@@ -1390,10 +1412,13 @@ function WeekendGrid({
               className="grid min-h-6 gap-2"
               style={gridTemplate}
             >
-              {columns.map((column) => (
+              {columns.map((column, columnIndex) => (
                 <div
                   key={`cell-${column.date}-${cellIndex}`}
-                  className="flex min-w-0 flex-col justify-center"
+                  className={cn(
+                    "flex min-w-0 flex-col justify-center",
+                    columnIndex < columns.length - 1 && "border-r border-foreground/10",
+                  )}
                 >
                   {renderCell(
                     column.date,
@@ -1576,17 +1601,71 @@ function PoolPanel({
           className="h-7 pl-8"
         />
       </div>
-      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 lg:min-h-0">
-        <div className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
-          style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0,1fr))` }}>
-          {columns.map(column => (
-            <div key={column.key} className="flex min-w-0 flex-col items-center gap-0">
-              <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">{column.weekday}</p>
-              <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
-                {column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(row => row[column.key]).length}
-              </span>
-            </div>
-          ))}
+      {columns.length > 2 ? (
+        // Ventana multi-día (3-4 columnas): lado a lado cada ficha queda en
+        // ~150 px y el nombre se corta. Se pasa a SECCIONES por día apiladas a
+        // todo el ancho del panel: nombre completo y conteo en el header.
+        <div className="flex min-w-0 flex-col gap-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+          {columns.map((column) => {
+            const items = poolRows
+              .map((row) => row[column.key])
+              .filter((candidate): candidate is GuardiasCandidate => candidate != null)
+            return (
+              <section
+                key={column.key}
+                aria-label={`Candidatos ${column.weekday}`}
+                className="rounded-lg border border-foreground/10 bg-muted/10 p-2"
+              >
+                <header className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-foreground uppercase">
+                    {column.weekday}
+                  </span>
+                  <span
+                    title={`${items.length} candidato${items.length === 1 ? "" : "s"} disponibles`}
+                    className={cn(
+                      "shrink-0 rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
+                      items.length > 0 ? "bg-background text-foreground" : "bg-background/60 text-muted-foreground/60",
+                    )}
+                  >
+                    {items.length}
+                  </span>
+                </header>
+                {items.length === 0 ? (
+                  <p className="px-1 text-[11px] text-muted-foreground/60">sin reacciones</p>
+                ) : (
+                  <ul className="flex flex-col gap-1">
+                    {items.map((item) => (
+                      <li key={`${column.key}-${keyForCandidate(item)}`}>{renderPoolCell(item, column.key)}</li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )
+          })}
+        </div>
+      ) : (
+      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-auto lg:min-h-0">
+        <div className="sticky top-0 z-10 grid shrink-0 gap-2 border-b border-foreground/10 bg-background/95 px-1 pb-1.5 backdrop-blur"
+          style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
+          {columns.map(column => {
+            const count = column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(row => row[column.key]).length
+            return (
+              <div key={column.key} className="flex min-w-0 items-center justify-between gap-1.5">
+                <span className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-foreground uppercase">
+                  {column.weekday}
+                </span>
+                <span
+                  title={`${count} candidato${count === 1 ? "" : "s"}`}
+                  className={cn(
+                    "shrink-0 rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
+                    count > 0 ? "bg-muted text-foreground" : "bg-muted/40 text-muted-foreground/60",
+                  )}
+                >
+                  {count}
+                </span>
+              </div>
+            )
+          })}
         </div>
         <div className="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {poolRows.length === 0 ? (
@@ -1598,23 +1677,38 @@ function PoolPanel({
             {poolRows.map((row, index) => (
               <li key={`pool-row-${index}-${columns.map(column => row[column.key] ? keyForCandidate(row[column.key]!) : "empty").join("-")}`}
                 className="grid min-w-0 gap-2"
-                style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0,1fr))` }}>
-                {columns.map(column => (
-                  <div key={column.key} className="flex min-w-0 flex-col justify-center">
-                    {renderPoolCell(row[column.key] ?? null, column.key)}
-                  </div>
-                ))}
+                style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
+                {columns.map(column => {
+                  // Columna sin nadie disponible: se dice explícitamente en la
+                  // primera fila (antes quedaba un hueco que parecía un error).
+                  const columnCount = column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(item => item[column.key]).length
+                  return (
+                    <div key={column.key} className="flex min-w-0 flex-col justify-center">
+                      {index === 0 && columnCount === 0 ? (
+                        <p className="px-1 text-[10px] text-muted-foreground/60">sin reacciones</p>
+                      ) : (
+                        renderPoolCell(row[column.key] ?? null, column.key)
+                      )}
+                    </div>
+                  )
+                })}
               </li>
             ))}
           </ul>
         )}
         </div>
       </div>
+      )}
       {otherGroup.length > 0 || query.trim() !== "" ? (
         <section aria-label="Otros">
-            <p className="mb-1 flex items-baseline justify-between text-[11px] font-medium text-foreground">
-            <span>Otros</span>
-            <span className="font-normal text-muted-foreground tabular-nums">
+            <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] font-medium text-foreground">
+            <span
+              className="min-w-0"
+              title="Reaccionaron a la encuesta pero no marcaron ninguno de los días de esta guardia. Solo se pueden ubicar si se los agrega a mano."
+            >
+              Otros · sin disponibilidad en estos días
+            </span>
+            <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
               {otherGroup.length}
             </span>
           </p>
@@ -1840,7 +1934,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   /** Días asignados (claves `p:`) del último Guardar por columna. */
   function buildInitialDays(): Record<LineupDayKey, string[]> {
-    const days: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [] };
+    const days: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [], mar: [] };
     for (const column of windowColumns) {
       if (column.key === "sab") days.sab = props.initialAssignments.saturday;
       else if (column.key === "dom") days.dom = props.initialAssignments.sunday;
@@ -2061,7 +2155,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
   /** Claves asignadas por columna del armado (vie|sab|dom|lun). */
   const keysByDay = useMemo(() => {
-    const map: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [] };
+    const map: Record<LineupDayKey, string[]> = { vie: [], sab: [], dom: [], lun: [], mar: [] };
     for (const row of rows) {
       for (const day of LINEUP_DAY_ORDER) {
         const key = lineupDay(row, day);
@@ -2246,11 +2340,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     if (!isAllowedKey(personKey, date)) {
       toast.error(
-        availabilityMessage(
-          validDaysForKey(personKey),
-          saturdayDate,
-          sundayDate,
-        ),
+        availabilityMessage(validDaysForKey(personKey), windowColumns),
       );
       return;
     }
@@ -2599,7 +2689,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const others: GuardiasCandidate[] = [];
     for (const candidate of filtered) {
       const presence = poolPresence(candidate, props.windowDays.map(entry => entry.day));
-      if (!presence.sab && !presence.dom && !presence.vie && !presence.lun) {
+      // Sin NINGÚN día de la ventana → Otros. Debe mirar TODAS las columnas:
+      // antes solo chequeaba vie/sab/dom/lun, así que quien estaba disponible
+      // únicamente el martes caía acá en vez de en su sección.
+      if (!Object.values(presence).some(Boolean)) {
         others.push(candidate);
         continue;
       }
@@ -2672,7 +2765,8 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         const presence = poolPresence(candidate, props.windowDays.map(entry => entry.day));
         if (!Object.values(presence).some(Boolean)) continue;
         rows.push({ sab: presence.sab ? candidate : null, dom: presence.dom ? candidate : null,
-          vie: presence.vie ? candidate : null, lun: presence.lun ? candidate : null });
+          vie: presence.vie ? candidate : null, lun: presence.lun ? candidate : null,
+          mar: presence.mar ? candidate : null });
       }
     }
     return {
@@ -2762,7 +2856,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       return !activeValid.includes(date);
     }
     function toastBlocked(): void {
-      toast.error(availabilityMessage(activeValid, saturdayDate, sundayDate));
+      toast.error(availabilityMessage(activeValid, windowColumns));
     }
 
     if (active.kind === "pool") {
@@ -2950,7 +3044,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       }
       const overValid = validDaysForKey(over.key);
       if (!overValid.includes(active.date)) {
-        toast.error(availabilityMessage(overValid, saturdayDate, sundayDate));
+        toast.error(availabilityMessage(overValid, windowColumns));
         return;
       }
       // Cambio de día sobre celda ocupada: swap entre días.
@@ -3021,6 +3115,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
           sab: [],
           dom: [],
           lun: [],
+          mar: [],
         };
         const savedDuty: string[] = [];
         for (const { column, personIds, onDutyPersonIds } of perColumn) {
@@ -3475,7 +3570,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         {mounted ? (
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={dropCollisionDetection}
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
@@ -3546,7 +3641,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
             <DragOverlay dropAnimation={{ duration: 200, easing: "ease-out" }}>
               {activeCandidate ? (
-                <div className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted px-2 py-1 text-xs leading-4 text-foreground ring-1 ring-foreground/15 ring-inset shadow-lg">
+                <div className="flex min-h-6 w-[200px] max-w-[200px] items-center gap-1.5 overflow-hidden rounded-md bg-muted px-2 py-1 text-xs leading-4 text-foreground ring-1 ring-foreground/15 ring-inset shadow-lg">
                   <span className="min-w-0 flex-1 truncate">
                     {activeCandidate.displayName}
                   </span>

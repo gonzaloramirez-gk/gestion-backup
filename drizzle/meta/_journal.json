@@ -78,6 +78,13 @@
       "when": 1793807921078,
       "tag": "0010_dark_genesis",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1793886774978,
+      "tag": "0011_demonic_maggott",
+      "breakpoints": true
     }
   ]
 }

@@ -1176,6 +1176,10 @@ export const weekendPolls = tracker.table(
     // Third date from a holiday glued to the weekend (migration 093).
     // NULL = a normal two-day weekend.
     extraDate: date("extra_date", { mode: "string" }),
+    // Full ISO day list of the poll (migration 119, SQLite). `extra_date` can
+    // only hold one extra day, so a poll naming Monday AND Tuesday lost one.
+    // NULL = legacy poll (fall back to saturday/sunday/extraDate).
+    daysJson: text("days_json"),
     rawText: text("raw_text").notNull(),
     scannedAt: timestamp("scanned_at", { withTimezone: true, mode: "string" }).notNull(),
   },
@@ -1204,7 +1208,7 @@ export const weekendPollReactions = tracker.table(
   (t) => [
     check(
       "weekend_poll_reactions_day_choice_check",
-      sql`day_choice IN ('both', 'saturday', 'sunday', 'none', 'conflict', 'friday', 'monday')`,
+      sql`day_choice IN ('both', 'saturday', 'sunday', 'none', 'conflict', 'friday', 'monday', 'tuesday')`,
     ),
     unique("weekend_poll_reactions_poll_user_unique").on(t.pollId, t.slackUserId),
     index("idx_weekend_poll_reactions_person").on(t.personId),
@@ -1275,7 +1279,7 @@ export const weekendManualCandidates = tracker.table(
   (t) => [
     check(
       "weekend_manual_candidates_day_choice_check",
-      sql`day_choice IN ('both', 'saturday', 'sunday', 'none')`,
+      sql`day_choice IN ('both', 'saturday', 'sunday', 'none', 'friday', 'monday', 'tuesday')`,
     ),
     unique("weekend_manual_candidates_celula_person_unique").on(t.celula, t.personId),
     index("idx_weekend_manual_candidates_celula").on(t.celula),

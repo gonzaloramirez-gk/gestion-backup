@@ -149,12 +149,13 @@ const ENUM_CHECK_PARITY: { check: string; values: readonly string[] }[] = [
 const NARROWER_BY_DESIGN: { check: string; expected: string[]; source: string }[] = [
   {
     // A manual candidate is never a 'conflict' by definition: the board
-    // decides conflicts separately. lib/db/migrations/058_weekend_guaridas.sql
-    // creates this table with exactly these 4 values, while the sibling
-    // weekend_poll_reactions table gets all 5.
+    // decides conflicts separately. lib/db/migrations/120_weekend_manual_candidates_multi_day.sql
+    // rebuilds this table with exactly these 7 values (multi-day window:
+    // friday/monday/tuesday), while the sibling weekend_poll_reactions table
+    // also accepts 'conflict'.
     check: "weekend_manual_candidates_day_choice_check",
-    expected: ["both", "saturday", "sunday", "none"],
-    source: "058_weekend_guaridas.sql",
+    expected: ["both", "saturday", "sunday", "none", "friday", "monday", "tuesday"],
+    source: "120_weekend_manual_candidates_multi_day.sql",
   },
 ]
 

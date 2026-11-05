@@ -26,6 +26,7 @@ import {
 } from "../drizzle-schema";
 import type { WeekendDayChoice } from "../schema";
 import { addDays, isISODate } from "../../domain/date";
+import { parseAvailableDays } from "../../domain/weekend-availability";
 import { normalizeRowTimestamps } from "./normalize-row";
 import { getPersonsByIdsDrizzle } from "./people-drizzle";
 import { normalizePostgresTimestamp } from "../postgres-raw";
@@ -57,9 +58,24 @@ function toPoll(row: PollRow): WeekendPoll {
     saturdayDate: row.saturdayDate,
     sundayDate: row.sundayDate,
     extraDate: row.extraDate ?? null,
+    days: parsePollDays(row.daysJson),
     rawText: row.rawText,
     scannedAt: row.scannedAt,
   });
+}
+
+/** `days_json` → sorted ISO list; anything odd = [] (legacy polls). */
+function parsePollDays(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((date): date is string => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date))
+      .sort();
+  } catch {
+    return [];
+  }
 }
 
 function toReaction(row: ReactionRow): WeekendPollReaction {
@@ -69,6 +85,7 @@ function toReaction(row: ReactionRow): WeekendPollReaction {
     slackUserId: row.slackUserId,
     personId: row.personId,
     dayChoice: row.dayChoice as WeekendPollReaction["dayChoice"],
+    availableDays: parseAvailableDays(row.availableDays),
     conflict: row.conflict,
     createdAt: row.createdAt,
   });
@@ -123,10 +140,14 @@ export async function upsertWeekendPollDrizzle(input: {
   saturdayDate: string | null
   sundayDate: string | null
   extraDate?: string | null
+  /** Full ISO day list (migration 119). */
+  days?: ReadonlyArray<string> | null
   rawText: string
 }): Promise<string> {
   const db = getDrizzleDb();
   const now = new Date().toISOString();
+  const daysJson =
+    input.days && input.days.length > 0 ? JSON.stringify([...input.days].sort()) : null;
   const existing = await db
     .select({ id: weekendPolls.id })
     .from(weekendPolls)
@@ -138,6 +159,7 @@ export async function upsertWeekendPollDrizzle(input: {
         saturdayDate: input.saturdayDate,
         sundayDate: input.sundayDate,
         extraDate: input.extraDate ?? null,
+        daysJson,
         rawText: input.rawText,
         scannedAt: now,
       })
@@ -152,6 +174,7 @@ export async function upsertWeekendPollDrizzle(input: {
     saturdayDate: input.saturdayDate,
     sundayDate: input.sundayDate,
     extraDate: input.extraDate ?? null,
+    daysJson,
     rawText: input.rawText,
     scannedAt: now,
   });
@@ -299,6 +322,10 @@ export async function replaceWeekendPollReactionsDrizzle(
       slackUserId: reaction.slackUserId,
       personId: reaction.personId,
       dayChoice: reaction.dayChoice,
+      availableDays:
+        reaction.availableDays && reaction.availableDays.length > 0
+          ? JSON.stringify(reaction.availableDays)
+          : null,
       conflict: reaction.conflict,
       createdAt: now,
     });

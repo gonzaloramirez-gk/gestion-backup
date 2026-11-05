@@ -478,7 +478,9 @@ async function main(): Promise<void> {
       id: str(r.id), channelId: str(r.channel_id), messageTs: str(r.message_ts),
       saturdayDate: str(r.saturday_date), sundayDate: str(r.sunday_date),
       // 093: optional best-effort third date; NULL when the poll text had none.
-      extraDate: str(r.extra_date), rawText: str(r.raw_text),
+      extraDate: str(r.extra_date),
+      // 119: full ISO day list (up to 5 days). NULL = legacy poll.
+      daysJson: str(r.days_json), rawText: str(r.raw_text),
       scannedAt: str(r.scanned_at),
     }) },
     { name: "weekend_poll_reactions", table: T("weekend_poll_reactions"), target: C("weekend_poll_reactions", "id"), map: (r) => ({

@@ -1,0 +1,5 @@
+ALTER TABLE "Gestion_supervisores"."weekend_manual_candidates" DROP CONSTRAINT "weekend_manual_candidates_day_choice_check";--> statement-breakpoint
+ALTER TABLE "Gestion_supervisores"."weekend_poll_reactions" DROP CONSTRAINT "weekend_poll_reactions_day_choice_check";--> statement-breakpoint
+ALTER TABLE "Gestion_supervisores"."weekend_polls" ADD COLUMN "days_json" text;--> statement-breakpoint
+ALTER TABLE "Gestion_supervisores"."weekend_manual_candidates" ADD CONSTRAINT "weekend_manual_candidates_day_choice_check" CHECK (day_choice IN ('both', 'saturday', 'sunday', 'none', 'friday', 'monday', 'tuesday'));--> statement-breakpoint
+ALTER TABLE "Gestion_supervisores"."weekend_poll_reactions" ADD CONSTRAINT "weekend_poll_reactions_day_choice_check" CHECK (day_choice IN ('both', 'saturday', 'sunday', 'none', 'conflict', 'friday', 'monday', 'tuesday'));

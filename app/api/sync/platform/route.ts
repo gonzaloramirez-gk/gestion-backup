@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm"
 import { isWorkTime } from "@/lib/domain/date"
 import { getDrizzleDb } from "@/lib/db/drizzle"
 import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
+import { listActiveInitiatives } from "@/lib/db/repos/initiatives-switch"
 import {
   isValidSchemaId,
   refreshGapStatsCoverage,
@@ -25,10 +26,10 @@ export const maxDuration = 300
  * Estado: `sync_state` guarda el lease de 5 minutos. Si otra corrida está en
  * vuelo, esta responde `skipped: "locked"` y no toca nada.
  *
- * Body: { schemaIds?: string[], close?: boolean }. Si no viene schemaIds, usa
- * SYNC_TEST_SCHEMA_IDS. `close: true` bypassa el gate de horario para el cierre
- * de las 18:10 ART. Gate normal: isWorkTime (9–18 lun–vie, 9–13 finde), salvo
- * SYNC_ALL_DAY=1.
+ * Body: { schemaIds?: string[], close?: boolean }. Si no viene schemaIds ni
+ * SYNC_TEST_SCHEMA_IDS, sincroniza TODAS las iniciativas activas del catálogo
+ * (modo producción). `close: true` bypassa el gate de horario para el cierre
+ * de las 18:10 ART. Gate normal: isWorkTime, salvo SYNC_ALL_DAY=1.
  */
 const MAX_PER_CALL = 25
 const LEASE_KEY = "lease:platform-sync"
@@ -95,10 +96,15 @@ async function handle(request: Request): Promise<Response> {
     .map((value) => value.trim())
     .filter(Boolean)
 
-  const ids = [...new Set((fromBody.length > 0 ? fromBody : fromEnv).filter(isValidSchemaId))].slice(
-    0,
-    MAX_PER_CALL,
-  )
+  // Producción sin lista explícita: todas las activas del catálogo. El test
+  // sigue usando body.schemaIds o SYNC_TEST_SCHEMA_IDS.
+  const fromCatalog =
+    fromBody.length === 0 && fromEnv.length === 0
+      ? (await listActiveInitiatives()).map((row) => row.schema_id)
+      : []
+  const requested = fromBody.length > 0 ? fromBody : fromEnv.length > 0 ? fromEnv : fromCatalog
+
+  const ids = [...new Set(requested.filter(isValidSchemaId))].slice(0, MAX_PER_CALL)
   if (ids.length === 0) {
     return Response.json(
       { ok: false, error: "Sin schemaIds válidos (body.schemaIds o SYNC_TEST_SCHEMA_IDS)." },

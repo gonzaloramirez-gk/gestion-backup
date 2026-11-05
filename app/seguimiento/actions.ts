@@ -24,9 +24,10 @@
  *   (filas + cobertura + timeline + ventanas/switches/exceso/audit/reuniones),
  *   que es lo que consume el modal de /seguimiento.
  *
- * Los syncs manuales (refresh/register) usan `forceFull: true`: preservan el
- * comportamiento pre-ventana (conteos sobre todo el historial). La
- * optimización por ventana vive en el worker (ventana + full diario).
+ * Los syncs manuales (refresh/register) usan `windowOnly: true`: traen SOLO la
+ * ventana ayer+hoy. El histórico ya vive en las tablas del tracker (daily,
+ * proyección, métricas) y no se re-consulta a la RPC. Un backfill histórico
+ * explícito queda como herramienta aparte, nunca como parte del sync normal.
  */
 import { revalidatePath } from "next/cache"
 
@@ -86,7 +87,7 @@ export async function refreshSeguimientoAction(schemaId: string): Promise<Refres
   }
   try {
     const touched = new Set<string>()
-    const result = await syncInitiativeDeliveries(normalized, { forceFull: true, touchedDates: touched })
+    const result = await syncInitiativeDeliveries(normalized, { windowOnly: true, touchedDates: touched })
     // Bache con rotación descontada al vuelo: el supervisor espera el número
     // correcto, no el del próximo tick.
     await refreshGapStatsCoverage(touched, { force: true })
@@ -132,7 +133,7 @@ export async function registerInitiativeAction(schemaId: string): Promise<Initia
   }
   try {
     const touched = new Set<string>()
-    const result = await syncInitiativeDeliveries(normalized, { forceFull: true, touchedDates: touched })
+    const result = await syncInitiativeDeliveries(normalized, { windowOnly: true, touchedDates: touched })
     await refreshGapStatsCoverage(touched, { force: true })
     revalidatePath("/seguimiento")
     return { ok: true, data: { name: result.name, fetched: result.fetched, upserted: result.upserted } }

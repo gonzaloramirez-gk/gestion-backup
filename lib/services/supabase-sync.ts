@@ -321,6 +321,13 @@ export type SyncDeps = {
    * automático).
    */
   forceFull?: boolean
+  /**
+   * Solo ventana (ayer+hoy): NUNCA camina el historial ni cae a full si la
+   * ventana falla. Es el modo del sync automático de producción: el histórico
+   * se lee de las tablas ya pobladas, no de la RPC. Si la ventana falla, el
+   * caller reintenta en la próxima corrida.
+   */
+  windowOnly?: boolean
 }
 
 /**
@@ -734,24 +741,39 @@ export async function syncInitiativeDeliveries(
   // The actual IDs in the RPC payload are checked by PK below.
   const cached = deps.knownEvents?.get(normalized)
   const seen = cached ?? new Set<number>()
-  const hasHistory = seen.size > 0 || (await query<{ present: number }>(
-    "SELECT 1 AS present FROM initiative_delivery_daily WHERE schema_id = ? LIMIT 1",
-    [normalized],
-  )).length > 0
   if (!cached) deps.knownEvents?.set(normalized, seen)
 
   let rows: InitiativeTaskTimeRow[] | null = null
-  if (!deps.forceFull && hasHistory && lastFullSyncDayBySchema.get(normalized) === todayArt) {
+  if (deps.windowOnly) {
+    // Producción: SOLO la ventana (ayer+hoy). El histórico ya vive en las
+    // tablas del tracker; si la RPC falla, se reintenta en la próxima corrida
+    // en vez de caminar el historial (que es lo que este modo evita).
     rows = await tryFetchWindowRows(transport, normalized, buildSupabaseSyncWindows(now))
     if (rows === null) {
-      // Sin secretos: solo schema + causa genérica (el detalle con status
-      // vive en el log del full si ese también falla).
-      console.warn(`[supabase-sync] ${normalized}: windowed fetch failed, falling back to full history`)
+      throw new Error(`No se pudo leer la ventana de la RPC para la iniciativa ${normalized}`)
     }
-  }
-  if (rows === null) {
-    rows = await fetchFullHistoryOrThrow(transport, normalized, now, deps.historyCutoff)
-    lastFullSyncDayBySchema.set(normalized, todayArt)
+  } else {
+    // A one-row existence probe decides window-vs-full. Do NOT materialize all
+    // historical event_id values on every cold start/UI sync: that alone read
+    // hundreds of thousands of Turso rows before knowing whether the RPC works.
+    // The actual IDs in the RPC payload are checked by PK below.
+    const hasHistory = seen.size > 0 || (await query<{ present: number }>(
+      "SELECT 1 AS present FROM initiative_delivery_daily WHERE schema_id = ? LIMIT 1",
+      [normalized],
+    )).length > 0
+
+    if (!deps.forceFull && hasHistory && lastFullSyncDayBySchema.get(normalized) === todayArt) {
+      rows = await tryFetchWindowRows(transport, normalized, buildSupabaseSyncWindows(now))
+      if (rows === null) {
+        // Sin secretos: solo schema + causa genérica (el detalle con status
+        // vive en el log del full si ese también falla).
+        console.warn(`[supabase-sync] ${normalized}: windowed fetch failed, falling back to full history`)
+      }
+    }
+    if (rows === null) {
+      rows = await fetchFullHistoryOrThrow(transport, normalized, now, deps.historyCutoff)
+      lastFullSyncDayBySchema.set(normalized, todayArt)
+    }
   }
 
   // Guard de cambio de fuente: lo anterior a SUPABASE_SYNC_SOURCE_SWITCH_DATE

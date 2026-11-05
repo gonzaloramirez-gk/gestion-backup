@@ -258,7 +258,12 @@ describe("drizzle-schema parity with the migrated SQLite schema", () => {
   })
 
   it("declares no Postgres table that SQLite does not have", () => {
-    const extra = [...pgByName.keys()].filter((t) => !sqliteTables.includes(t)).sort()
+    // `sync_state` es estado de orquestación del scheduler Postgres
+    // (leases/cursors). No tiene equivalente en libsql y no debe tenerlo.
+    const POSTGRES_ONLY_TABLES = new Set(["sync_state"])
+    const extra = [...pgByName.keys()]
+      .filter((t) => !sqliteTables.includes(t) && !POSTGRES_ONLY_TABLES.has(t))
+      .sort()
     assert.deepEqual(extra, [], `tables declared in lib/db/drizzle-schema.ts but absent from SQLite`)
   })
 

@@ -47,6 +47,7 @@ import {
   doublePrecision,
   index,
   integer,
+  jsonb,
   pgSchema,
   primaryKey,
   text,
@@ -2052,6 +2053,15 @@ export const seedRuns = tracker.table("seed_runs", {
 // as `tracker.<name>`. Bare (unqualified) names on purpose — this list is the
 // vocabulary the raw SQL in lib/ is checked against, and raw SQL must stay
 // unqualified because it relies on the session `search_path`.
+export const syncState = tracker.table("sync_state", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  // Transient rows (leases, cursors) carry a TTL; a daily cleanup drops them.
+  // Durable markers (last_full_sync_day:<schema_id>) keep it NULL.
+  expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+});
+
 export const TABLE_NAMES = [
   "users",
   "people",
@@ -2143,4 +2153,5 @@ export const TABLE_NAMES = [
   "manual_task_loads",
   "schema_migrations",
   "seed_runs",
+  "sync_state",
 ] as const;

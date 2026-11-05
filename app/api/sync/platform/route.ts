@@ -1,3 +1,10 @@
+import { randomUUID } from "node:crypto"
+
+import { sql } from "drizzle-orm"
+
+import { isWorkTime } from "@/lib/domain/date"
+import { getDrizzleDb } from "@/lib/db/drizzle"
+import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import {
   isValidSchemaId,
   refreshGapStatsCoverage,
@@ -9,20 +16,22 @@ export const runtime = "nodejs"
 export const maxDuration = 300
 
 /**
- * Endpoint de sync automático de iniciativas de plataforma.
+ * Sync automático de iniciativas de plataforma (Supabase Cron → pg_net).
  *
- * Lo llama Supabase Cron (pg_cron + pg_net) cada N minutos. A diferencia del
- * worker VPS, no mantiene estado entre invocaciones: el motor decide ventana vs
- * full walk con su propio criterio, y las agregaciones son idempotentes.
+ * Modo producción: `windowOnly` (ayer+hoy). NUNCA camina el historial ni cae a
+ * full walk: el histórico se lee de las tablas ya pobladas del tracker, no de
+ * la RPC. Si la ventana falla, la próxima corrida reintenta.
  *
- * Body: { schemaIds?: string[] }. Si no viene, usa SYNC_TEST_SCHEMA_IDS
- * (coma-separado). El límite por llamada evita que una corrida se pase del
- * maxDuration de la función.
+ * Estado: `sync_state` guarda el lease de 5 minutos. Si otra corrida está en
+ * vuelo, esta responde `skipped: "locked"` y no toca nada.
  *
- * Protegido por CRON_SECRET. Sin CRON_SECRET configurado solo responde fuera de
- * producción, igual que /api/cron/sync.
+ * Body: { schemaIds?: string[] }. Si no viene, usa SYNC_TEST_SCHEMA_IDS.
+ * Gate de horario: isWorkTime (9–18 lun–vie, 9–13 finde) salvo SYNC_ALL_DAY=1.
  */
-const MAX_PER_CALL = 10
+const MAX_PER_CALL = 25
+const LEASE_KEY = "lease:platform-sync"
+const LEASE_MINUTES = 5
+const DEFAULT_MAX_MS = 240_000
 
 function authorized(request: Request): boolean {
   const expected = process.env.CRON_SECRET
@@ -32,9 +41,40 @@ function authorized(request: Request): boolean {
   return expected ? provided === expected : process.env.NODE_ENV !== "production"
 }
 
+async function acquireLease(holder: string): Promise<boolean> {
+  const db = getDrizzleDb()
+  const rows = (await db.execute(sql`
+    insert into ${sql.raw(`${TRACKER_SCHEMA_SQL}.sync_state`)} as s
+      (key, value, expires_at, updated_at)
+    values
+      (${LEASE_KEY}, ${JSON.stringify(holder)}::jsonb,
+       now() + (${LEASE_MINUTES} * interval '1 minute'), now())
+    on conflict (key) do update
+      set value = excluded.value,
+          expires_at = excluded.expires_at,
+          updated_at = now()
+      where s.expires_at is not null and s.expires_at < now()
+    returning key
+  `)) as unknown as Array<{ key: string }>
+  return rows.length > 0
+}
+
+async function releaseLease(holder: string): Promise<void> {
+  const db = getDrizzleDb()
+  await db.execute(sql`
+    delete from ${sql.raw(`${TRACKER_SCHEMA_SQL}.sync_state`)}
+     where key = ${LEASE_KEY}
+       and value = ${JSON.stringify(holder)}::jsonb
+  `)
+}
+
 async function handle(request: Request): Promise<Response> {
   if (!authorized(request)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
+  if (process.env.SYNC_ALL_DAY !== "1" && !isWorkTime(new Date())) {
+    return Response.json({ ok: true, skipped: true, reason: "outside-work-hours" })
   }
 
   const body = (await request.json().catch(() => ({}))) as { schemaIds?: unknown }
@@ -57,44 +97,60 @@ async function handle(request: Request): Promise<Response> {
     )
   }
 
+  const holder = randomUUID()
+  if (!(await acquireLease(holder))) {
+    return Response.json({ ok: true, skipped: "locked" })
+  }
+
   const started = Date.now()
+  const maxMs = Number(process.env.SYNC_MAX_MS ?? DEFAULT_MAX_MS)
   const touched = new Set<string>()
   const results: Array<Record<string, unknown>> = []
 
-  for (const schemaId of ids) {
-    const itemStarted = Date.now()
-    try {
-      const result = await syncInitiativeDeliveries(schemaId, {
-        forceFull: false,
-        touchedDates: touched,
-      })
-      results.push({
-        schemaId,
-        ok: true,
-        name: result.name,
-        fetched: result.fetched,
-        upserted: result.upserted,
-        skipped: result.skipped,
-        ms: Date.now() - itemStarted,
-      })
-    } catch (error) {
-      results.push({
-        schemaId,
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-        ms: Date.now() - itemStarted,
-      })
+  try {
+    for (const schemaId of ids) {
+      if (Date.now() - started > maxMs) {
+        results.push({ skipped: "time-budget", remaining: ids.length - results.length })
+        break
+      }
+      const itemStarted = Date.now()
+      try {
+        const result = await syncInitiativeDeliveries(schemaId, {
+          forceFull: false,
+          windowOnly: true,
+          touchedDates: touched,
+        })
+        results.push({
+          schemaId,
+          ok: true,
+          name: result.name,
+          fetched: result.fetched,
+          upserted: result.upserted,
+          skipped: result.skipped,
+          ms: Date.now() - itemStarted,
+        })
+      } catch (error) {
+        results.push({
+          schemaId,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+          ms: Date.now() - itemStarted,
+        })
+      }
     }
+
+    // Espejo del camino manual: rotación de cobertura de bache + métricas.
+    await refreshGapStatsCoverage(touched, { force: false }).catch(() => undefined)
+
+    return Response.json({
+      ok: results.every((result) => result.ok === true),
+      mode: "window",
+      ms: Date.now() - started,
+      results,
+    })
+  } finally {
+    await releaseLease(holder).catch(() => undefined)
   }
-
-  // Espejo del camino manual: rotación de cobertura de bache + métricas.
-  await refreshGapStatsCoverage(touched, { force: false }).catch(() => undefined)
-
-  return Response.json({
-    ok: results.every((result) => result.ok === true),
-    ms: Date.now() - started,
-    results,
-  })
 }
 
 export async function POST(request: Request): Promise<Response> {

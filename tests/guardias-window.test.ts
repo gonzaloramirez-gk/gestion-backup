@@ -88,3 +88,23 @@ it("poll extraDate restores Monday when holiday cache is empty; unrelated dates 
   assert.deepEqual(resolveGuardiasWindow("2026-10-10", "2026-10-11", new Set(), "2026-10-12").days, ["saturday", "sunday", "monday"])
   assert.deepEqual(resolveGuardiasWindow("2026-10-10", "2026-10-11", new Set(), "2026-10-19").days, ["saturday", "sunday"])
 })
+
+it("encuesta multi-día: la lista de fechas estira la ventana a sáb+dom+lun+mar", () => {
+  // Pedido Meli 2026-11-04: sáb 7, dom 8, lun 9, mar 10 (el lunes además feriado).
+  const window = resolveGuardiasWindow(
+    "2026-11-07",
+    "2026-11-08",
+    new Set(["2026-11-09"]),
+    ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"],
+  )
+  assert.deepEqual(window.days, ["saturday", "sunday", "monday", "tuesday"])
+  assert.equal(window.startDate, "2026-11-07")
+  assert.equal(window.endDate, "2026-11-10")
+  assert.equal(window.weekendKey, "2026-11-07|2026-11-08|2026-11-09|2026-11-10")
+  assert.equal(isValidWeekendKey(window.weekendKey), true)
+  // Sin el martes en la lista, la ventana se queda en 3 días.
+  assert.deepEqual(
+    resolveGuardiasWindow("2026-11-07", "2026-11-08", new Set(["2026-11-09"]), ["2026-11-07", "2026-11-08", "2026-11-09"]).days,
+    ["saturday", "sunday", "monday"],
+  )
+})

@@ -1,3 +1,8 @@
+import { sql } from "drizzle-orm"
+
+import { toArgDate } from "@/lib/domain/date"
+import { getDrizzleDb } from "@/lib/db/drizzle"
+import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import { listSyncJobNames, runSyncJobByName } from "@/lib/services/sync-jobs"
 import { acquireJobLease, releaseJobLease } from "@/lib/services/job-lease"
 
@@ -6,23 +11,41 @@ export const runtime = "nodejs"
 export const maxDuration = 300
 
 /**
- * Runner genérico de jobs del registro (Supabase Cron → Vercel).
+ * Dos modos:
  *
- * Cada job mantiene su propia guarda `isDue` (ventana laboral, cadencia, día),
- * así que la cadencia real la sigue decidiendo el cron y el job solo ejecuta
- * cuando corresponde. El lease por job en `sync_state` evita que dos corridas
- * del mismo job se pisen cuando Vercel escala instancias.
+ * - `{"job":"<name>"}`: ejecuta ese job puntual (manual/debug).
+ * - `{"mode":"tick"}` o sin job: ejecuta SOLO los jobs cuya cadencia venció.
+ *   Es el modo del cron único `tracker-jobs-tick` (cada minuto). La cadencia
+ *   real vive en `sync_state` (`last_run:<job>` / `last_day:<job>`), porque en
+ *   Vercel el estado en memoria se pierde en cada cold start.
  *
- * Body/query: { job?: string } o { jobs?: string[] }.
- * Protegido por CRON_SECRET.
- *
- * Excluidos a propósito:
+ * Excluidos del tick:
  * - `manual-loads`: vive en el VPS junto a Soketi (drain a Google Sheets).
  * - `supabase`: tiene su propio endpoint (`/api/sync/platform`).
+ * - `ingest`: el push de Apps Script va directo a `/api/ingest/sheets`.
  */
 const MAX_JOBS_PER_CALL = 5
 const VPS_ONLY = new Set(["manual-loads"])
 const HANDLED_ELSEWHERE = new Set(["supabase"])
+const TICK_EXCLUDED = new Set(["ingest"])
+
+const MIN_INTERVAL_MS: Record<string, number> = {
+  sync: 15 * 60_000,
+  meetings: 20 * 60_000,
+  "supa-gaps": 15 * 60_000,
+  "bache-acc": 15 * 60_000,
+  "meetings-now": 5 * 60_000,
+  captcha: 2 * 60_000,
+  "captcha-pending": 2 * 60_000,
+  "captcha-ranking": 60_000,
+  "daily-guardia": 60_000,
+  "weekend-queue": 5 * 60_000,
+  "weekend-poll": 5 * 60_000,
+}
+const DAILY_JOBS = new Set(["rollover", "holidays", "peopleforce"])
+const DEFAULT_INTERVAL_MS = 5 * 60_000
+
+type Marker = Record<string, unknown>
 
 function authorized(request: Request): boolean {
   const expected = process.env.CRON_SECRET
@@ -36,13 +59,97 @@ function validJobNames(): string[] {
   return listSyncJobNames().filter((name) => !VPS_ONLY.has(name) && !HANDLED_ELSEWHERE.has(name))
 }
 
+async function readMarkers(): Promise<Map<string, Marker>> {
+  const db = getDrizzleDb()
+  const rows = (await db.execute(sql`
+    select key, value from ${sql.raw(`${TRACKER_SCHEMA_SQL}.sync_state`)}
+     where key like 'last:%'
+  `)) as unknown as Array<{ key: string; value: Marker | string | null }>
+  const markers = new Map<string, Marker>()
+  for (const row of rows) {
+    if (row.value === null) continue
+    markers.set(
+      row.key,
+      typeof row.value === "string" ? (JSON.parse(row.value) as Marker) : row.value,
+    )
+  }
+  return markers
+}
+
+async function setMarker(key: string, value: Marker): Promise<void> {
+  const db = getDrizzleDb()
+  await db.execute(sql`
+    insert into ${sql.raw(`${TRACKER_SCHEMA_SQL}.sync_state`)} (key, value, expires_at, updated_at)
+    values (${key}, ${JSON.stringify(value)}::jsonb, null, now())
+    on conflict (key) do update
+      set value = excluded.value, updated_at = now()
+  `)
+}
+
+async function runOne(name: string, now: Date): Promise<Record<string, unknown>> {
+  const started = Date.now()
+  const lease = await acquireJobLease(name)
+  if (!lease) return { name, ok: true, skipped: "locked", ms: Date.now() - started }
+  try {
+    const result = await runSyncJobByName(name, now)
+    return {
+      ...result,
+      skipped: result.due ? undefined : "not-due",
+      ms: Date.now() - started,
+    }
+  } finally {
+    await releaseJobLease(lease).catch(() => undefined)
+  }
+}
+
+/** Tick del scheduler: corre solo los jobs cuya cadencia venció. */
+async function runTick(): Promise<Record<string, unknown>> {
+  const now = new Date()
+  const today = toArgDate(now.toISOString())
+  const markers = await readMarkers()
+  const allowed = new Set(validJobNames().filter((name) => !TICK_EXCLUDED.has(name)))
+
+  const ran: Array<Record<string, unknown>> = []
+  let skippedCadence = 0
+
+  for (const name of allowed) {
+    if (DAILY_JOBS.has(name)) {
+      if (markers.get(`last_day:${name}`)?.day === today) {
+        skippedCadence += 1
+        continue
+      }
+      const result = await runOne(name, now)
+      if (result.due === true) await setMarker(`last_day:${name}`, { day: today })
+      ran.push(result)
+      continue
+    }
+
+    const min = MIN_INTERVAL_MS[name] ?? DEFAULT_INTERVAL_MS
+    const lastAt = markers.get(`last_run:${name}`)?.at
+    const lastMs = typeof lastAt === "string" ? Date.parse(lastAt) : Number.NaN
+    if (Number.isFinite(lastMs) && now.getTime() - lastMs < min) {
+      skippedCadence += 1
+      continue
+    }
+    const result = await runOne(name, now)
+    if (result.due === true) await setMarker(`last_run:${name}`, { at: now.toISOString() })
+    ran.push(result)
+  }
+
+  return { ok: ran.every((item) => item.ok !== false), mode: "tick", skippedCadence, results: ran }
+}
+
 async function handle(request: Request): Promise<Response> {
   if (!authorized(request)) {
     return Response.json({ error: "Unauthorized" }, { status: 401 })
   }
 
   const url = new URL(request.url)
-  const body = (await request.json().catch(() => ({}))) as { job?: unknown; jobs?: unknown }
+  const body = (await request.json().catch(() => ({}))) as {
+    job?: unknown
+    jobs?: unknown
+    mode?: unknown
+  }
 
   const requested: string[] = []
   const push = (value: unknown) => {
@@ -54,44 +161,28 @@ async function handle(request: Request): Promise<Response> {
 
   const allowed = new Set(validJobNames())
   const names = [...new Set(requested)].filter((name) => allowed.has(name)).slice(0, MAX_JOBS_PER_CALL)
-  if (names.length === 0) {
-    return Response.json(
-      {
-        ok: false,
-        error: "Sin jobs válidos.",
-        valid: validJobNames().sort(),
-      },
-      { status: 400 },
-    )
+
+  if (names.length > 0) {
+    const started = Date.now()
+    const results: Array<Record<string, unknown>> = []
+    for (const name of names) results.push(await runOne(name, new Date()))
+    return Response.json({ ok: results.every((item) => item.ok !== false), ms: Date.now() - started, results })
   }
 
-  const started = Date.now()
-  const results: Array<Record<string, unknown>> = []
-
-  for (const name of names) {
-    const itemStarted = Date.now()
-    const lease = await acquireJobLease(name)
-    if (!lease) {
-      results.push({ name, ok: true, skipped: "locked", ms: Date.now() - itemStarted })
-      continue
-    }
-    try {
-      const result = await runSyncJobByName(name)
-      results.push({
-        ...result,
-        skipped: result.due ? undefined : "not-due",
-        ms: Date.now() - itemStarted,
-      })
-    } finally {
-      await releaseJobLease(lease).catch(() => undefined)
-    }
+  if (body.mode === "tick" || requested.length === 0) {
+    const started = Date.now()
+    const result = await runTick()
+    return Response.json({ ...result, ms: Date.now() - started })
   }
 
-  return Response.json({
-    ok: results.every((result) => result.ok !== false),
-    ms: Date.now() - started,
-    results,
-  })
+  return Response.json(
+    {
+      ok: false,
+      error: "Sin jobs válidos. Usá {\"job\":\"...\"} o {\"mode\":\"tick\"}.",
+      valid: validJobNames().sort(),
+    },
+    { status: 400 },
+  )
 }
 
 export async function POST(request: Request): Promise<Response> {

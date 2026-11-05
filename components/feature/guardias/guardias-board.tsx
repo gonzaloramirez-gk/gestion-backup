@@ -575,19 +575,13 @@ export function validDaysForCandidate(
   return dates.filter(entry => days.includes(entry.day)).map(entry => entry.date);
 }
 
-/** Neutral Spanish message when the target day is not allowed. */
-function availabilityMessage(
-  validDays: string[],
-  saturdayDate: string,
-  sundayDate: string,
-): string {
-  const hasSab = validDays.includes(saturdayDate);
-  const hasDom = validDays.includes(sundayDate);
-  if (hasSab && !hasDom) return "Solo anotado en sábado";
-  if (hasDom && !hasSab) return "Solo anotado en domingo";
-  if (hasSab && hasDom) return "Solo anotado sábado/domingo";
-  if (validDays.length > 0) return "Solo anotado el feriado";
-  return "Solo anotado sábado/domingo";
+/** Neutral Spanish message when the target day is not allowed. Lista los días
+ *  REALES de la ventana (con la ventana multi-día no alcanza con sáb/dom: un
+ *  feriado o un martes del poll se anunciaban como "el feriado"). */
+function availabilityMessage(validDays: string[], dayLabels: ReadonlyArray<{ date: string; weekday: string }>): string {
+  if (validDays.length === 0) return "No está anotado en ningún día de la guardia"
+  const names = validDays.map((date) => dayLabels.find((column) => column.date === date)?.weekday ?? date)
+  return `Solo anotado: ${names.join(", ")}`
 }
 
 function formatHistoryDate(iso: string): string {
@@ -1591,6 +1585,49 @@ function PoolPanel({
           className="h-7 pl-8"
         />
       </div>
+      {columns.length > 2 ? (
+        // Ventana multi-día (3-4 columnas): lado a lado cada ficha queda en
+        // ~150 px y el nombre se corta. Se pasa a SECCIONES por día apiladas a
+        // todo el ancho del panel: nombre completo y conteo en el header.
+        <div className="flex min-w-0 flex-col gap-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+          {columns.map((column) => {
+            const items = poolRows
+              .map((row) => row[column.key])
+              .filter((candidate): candidate is GuardiasCandidate => candidate != null)
+            return (
+              <section
+                key={column.key}
+                aria-label={`Candidatos ${column.weekday}`}
+                className="rounded-lg border border-foreground/10 bg-muted/10 p-2"
+              >
+                <header className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-foreground uppercase">
+                    {column.weekday}
+                  </span>
+                  <span
+                    title={`${items.length} candidato${items.length === 1 ? "" : "s"} disponibles`}
+                    className={cn(
+                      "shrink-0 rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
+                      items.length > 0 ? "bg-background text-foreground" : "bg-background/60 text-muted-foreground/60",
+                    )}
+                  >
+                    {items.length}
+                  </span>
+                </header>
+                {items.length === 0 ? (
+                  <p className="px-1 text-[11px] text-muted-foreground/60">sin reacciones</p>
+                ) : (
+                  <ul className="flex flex-col gap-1">
+                    {items.map((item) => (
+                      <li key={`${column.key}-${keyForCandidate(item)}`}>{renderPoolCell(item, column.key)}</li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )
+          })}
+        </div>
+      ) : (
       <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-auto lg:min-h-0">
         <div className="sticky top-0 z-10 grid shrink-0 gap-2 border-b border-foreground/10 bg-background/95 px-1 pb-1.5 backdrop-blur"
           style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
@@ -1645,6 +1682,7 @@ function PoolPanel({
         )}
         </div>
       </div>
+      )}
       {otherGroup.length > 0 || query.trim() !== "" ? (
         <section aria-label="Otros">
             <p className="mb-1 flex items-baseline justify-between text-[11px] font-medium text-foreground">
@@ -2281,11 +2319,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     }
     if (!isAllowedKey(personKey, date)) {
       toast.error(
-        availabilityMessage(
-          validDaysForKey(personKey),
-          saturdayDate,
-          sundayDate,
-        ),
+        availabilityMessage(validDaysForKey(personKey), windowColumns),
       );
       return;
     }
@@ -2798,7 +2832,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       return !activeValid.includes(date);
     }
     function toastBlocked(): void {
-      toast.error(availabilityMessage(activeValid, saturdayDate, sundayDate));
+      toast.error(availabilityMessage(activeValid, windowColumns));
     }
 
     if (active.kind === "pool") {
@@ -2986,7 +3020,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
       }
       const overValid = validDaysForKey(over.key);
       if (!overValid.includes(active.date)) {
-        toast.error(availabilityMessage(overValid, saturdayDate, sundayDate));
+        toast.error(availabilityMessage(overValid, windowColumns));
         return;
       }
       // Cambio de día sobre celda ocupada: swap entre días.

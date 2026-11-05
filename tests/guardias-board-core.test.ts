@@ -406,3 +406,24 @@ it("same person may cover Saturday, Sunday and holiday Monday but never twice wi
   }
   for (const day of ["sab", "dom", "lun"] as const) assert.equal(countInDay(payload, day, "p:ana"), 1)
 })
+
+describe("ventana de 4 días: la columna mar sobrevive el server", () => {
+  it("applyGuardiasOp coloca en `mar` y normalize lo conserva", () => {
+    const result = applyGuardiasOp(emptyPayload(), {
+      kind: "place",
+      day: "mar",
+      personKey: "p:ana",
+      index: 2,
+    }, SUP)
+    assert.equal(result.changed, true)
+    assert.equal(lineupDay(result.payload.rows[2]!, "mar"), "p:ana")
+  })
+
+  it("coerceBoardPayload no pierde `mar` (antes lo descartaba al normalizar)", () => {
+    const coerced = coerceBoardPayload({
+      rows: [{ vie: null, sab: null, dom: null, lun: null, mar: "p:ana" }],
+      onDuty: [],
+    })
+    assert.equal(lineupDay(coerced.rows[0]!, "mar"), "p:ana")
+  })
+})

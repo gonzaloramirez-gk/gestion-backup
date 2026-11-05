@@ -47,6 +47,7 @@ function emptyPayload(): BoardPayload {
       sab: null,
       dom: null,
       lun: null,
+      mar: null,
     })),
     onDuty: [],
   }

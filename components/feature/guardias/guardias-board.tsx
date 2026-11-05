@@ -292,12 +292,24 @@ export type GuardiasBoardProps = {
 };
 
 const MANUAL_CHOICES = [
-  { value: "both", label: "Ambos días" },
+  { value: "both", label: "Sábado y domingo" },
   { value: "saturday", label: "Solo sábado" },
   { value: "sunday", label: "Solo domingo" },
+  { value: "monday", label: "Solo lunes" },
+  { value: "tuesday", label: "Solo martes" },
 ] as const;
 
 const DROP_POOL = "drop:pool";
+
+/**
+ * Piso de ancho por columna del Armado (px). Con la ventana multi-día (4
+ * columnas: sáb, dom, lun, mar) las celdas quedaban en ~90 px y los nombres se
+ * truncaban a 2-3 caracteres; el grid scrollea horizontal en vez de aplastar.
+ */
+const LINEUP_MIN_COLUMN_PX = 180;
+
+/** Piso de ancho por columna del pool de candidatos (panel derecho, 4 días). */
+const POOL_MIN_COLUMN_PX = 150;
 
 /** Storage key for a candidate: linked (p:) or unlinked Slack (s:). */
 function keyForCandidate(candidate: GuardiasCandidate): string {
@@ -1308,7 +1320,12 @@ function WeekendGrid({
   const counts = columns.map(
     (column) => rows.filter((entry) => lineupDay(entry.row, column.key) !== null).length,
   );
-  const gridTemplate = { gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` };
+  // Con 4 columnas (sáb..mar) las celdas se aplastaban y los nombres quedaban
+  // en 2-3 caracteres: piso de ancho por columna + scroll horizontal cuando no
+  // entra (2026-11-04). El grid nunca comprime por debajo del piso.
+  const gridTemplate = {
+    gridTemplateColumns: `repeat(${columns.length}, minmax(${LINEUP_MIN_COLUMN_PX}px, 1fr))`,
+  };
   const allSortable = useMemo(
     () =>
       columns.flatMap((column) =>
@@ -1361,17 +1378,7 @@ function WeekendGrid({
     );
   }
   return (
-    <div className="relative flex min-w-0 flex-1 flex-col gap-1.5">
-      {/* Separación de columnas: un hairline por límite entre columnas.
-          pointer-events-none para no interferir con el drag. */}
-      {columns.slice(1).map((_, index) => (
-        <span
-          key={`divider-${index}`}
-          aria-hidden
-          className="pointer-events-none absolute inset-y-0 w-px -translate-x-1/2 bg-foreground/10"
-          style={{ left: `${((index + 1) / columns.length) * 100}%` }}
-        />
-      ))}
+    <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-auto">
       <div
         className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
         style={gridTemplate}
@@ -1384,6 +1391,7 @@ function WeekendGrid({
               key={`header-${column.date}`}
               className={cn(
                 "flex min-w-0 flex-col items-center gap-0 transition-opacity",
+                index < columns.length - 1 && "border-r border-foreground/10",
                 active && highlight === "invalid" && "opacity-60",
               )}
             >
@@ -1408,10 +1416,13 @@ function WeekendGrid({
               className="grid min-h-6 gap-2"
               style={gridTemplate}
             >
-              {columns.map((column) => (
+              {columns.map((column, columnIndex) => (
                 <div
                   key={`cell-${column.date}-${cellIndex}`}
-                  className="flex min-w-0 flex-col justify-center"
+                  className={cn(
+                    "flex min-w-0 flex-col justify-center",
+                    columnIndex < columns.length - 1 && "border-r border-foreground/10",
+                  )}
                 >
                   {renderCell(
                     column.date,
@@ -1594,9 +1605,9 @@ function PoolPanel({
           className="h-7 pl-8"
         />
       </div>
-      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 lg:min-h-0">
+      <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-auto lg:min-h-0">
         <div className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
-          style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0,1fr))` }}>
+          style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
           {columns.map(column => (
             <div key={column.key} className="flex min-w-0 flex-col items-center gap-0">
               <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">{column.weekday}</p>
@@ -1616,7 +1627,7 @@ function PoolPanel({
             {poolRows.map((row, index) => (
               <li key={`pool-row-${index}-${columns.map(column => row[column.key] ? keyForCandidate(row[column.key]!) : "empty").join("-")}`}
                 className="grid min-w-0 gap-2"
-                style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0,1fr))` }}>
+                style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
                 {columns.map(column => (
                   <div key={column.key} className="flex min-w-0 flex-col justify-center">
                     {renderPoolCell(row[column.key] ?? null, column.key)}

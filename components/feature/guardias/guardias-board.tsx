@@ -309,7 +309,7 @@ const DROP_POOL = "drop:pool";
 const LINEUP_MIN_COLUMN_PX = 180;
 
 /** Piso de ancho por columna del pool de candidatos (panel derecho, 4 días). */
-const POOL_MIN_COLUMN_PX = 150;
+const POOL_MIN_COLUMN_PX = 190;
 
 /** Storage key for a candidate: linked (p:) or unlinked Slack (s:). */
 function keyForCandidate(candidate: GuardiasCandidate): string {
@@ -877,9 +877,6 @@ function PoolChip({
         aria-hidden
         className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted/30 px-2 py-1 text-xs leading-4 text-muted-foreground outline-1 outline-dashed outline-zinc-400/70 transition-colors"
       >
-        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground/50">
-          <GripVertical aria-hidden className="size-3.5" />
-        </span>
         <span className="min-w-0 flex-1 truncate">{name}</span>
       </div>
     );
@@ -888,44 +885,33 @@ function PoolChip({
   return (
     <div
       ref={setNodeRef}
+      {...(locked ? {} : attributes)}
+      {...(locked ? {} : listeners)}
       title={locked ? "Vinculá a esta persona antes de asignar" : name}
       aria-disabled={locked}
       className={cn(
-        "group flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-background px-2 py-1 text-xs leading-4 transition-colors",
-        locked ? "cursor-not-allowed opacity-55" : "hover:bg-muted/50",
+        // La ficha entera es el asa de arrastre (PointerSensor con distance 4 y
+        // los botones internos frenan la propagación): el grip fijo se comía
+        // ~20 px de una columna de 190 y el nombre quedaba en 2-3 letras.
+        "group flex min-h-6 min-w-0 touch-none items-center gap-1.5 overflow-hidden rounded-md bg-background px-2 py-1 text-xs leading-4 transition-colors select-none",
+        locked ? "cursor-not-allowed opacity-55" : "cursor-grab hover:bg-muted/50 active:cursor-grabbing",
         alreadyAssigned &&
           "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
       )}
     >
-      <button
-        type="button"
-        aria-label={`Arrastrar a ${name}`}
-        title={
-          locked
-            ? "Vinculá a esta persona antes de asignar"
-            : `Arrastrar a ${name}`
-        }
-        disabled={locked}
-        {...(locked ? {} : attributes)}
-        {...(locked ? {} : listeners)}
-        className={cn(
-          "flex size-5 shrink-0 items-center justify-center rounded",
-          locked
-            ? "cursor-not-allowed text-muted-foreground/40"
-            : "cursor-grab touch-none text-muted-foreground/70 hover:text-foreground active:cursor-grabbing",
-          REVEAL_CHROME,
-        )}
-      >
-        <GripVertical aria-hidden className="size-3.5" />
-      </button>
-      <span className="min-w-0 flex-1 truncate" title={name}>
+      <span
+        aria-label={lastWeekend.label}
+        title={lastWeekend.label}
+        className={cn("size-2 shrink-0 rounded-full", lastWeekend.dotClass)}
+      />
+      <span className="min-w-0 flex-1 truncate font-medium" title={name}>
         {name}
       </span>
       {sanctioned ? <SanctionedBadge /> : null}
       {conflict ? (
         <span
           title="Reaccionó con más de una opción — revisar antes de asignar"
-          className="shrink-0 text-[10px] font-semibold tracking-wide text-amber-700 uppercase dark:text-amber-300"
+          className="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
         >
           Revisar
         </span>
@@ -1606,16 +1592,27 @@ function PoolPanel({
         />
       </div>
       <div className="relative flex min-w-0 flex-1 flex-col gap-1.5 overflow-x-auto lg:min-h-0">
-        <div className="grid shrink-0 gap-2 border-b border-foreground/10 px-1 pb-0.5"
+        <div className="sticky top-0 z-10 grid shrink-0 gap-2 border-b border-foreground/10 bg-background/95 px-1 pb-1.5 backdrop-blur"
           style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
-          {columns.map(column => (
-            <div key={column.key} className="flex min-w-0 flex-col items-center gap-0">
-              <p className="max-w-full truncate text-xs leading-tight font-semibold text-foreground">{column.weekday}</p>
-              <span className="text-[11px] leading-tight text-muted-foreground tabular-nums">
-                {column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(row => row[column.key]).length}
-              </span>
-            </div>
-          ))}
+          {columns.map(column => {
+            const count = column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(row => row[column.key]).length
+            return (
+              <div key={column.key} className="flex min-w-0 items-center justify-between gap-1.5">
+                <span className="min-w-0 truncate text-[11px] font-semibold tracking-wide text-foreground uppercase">
+                  {column.weekday}
+                </span>
+                <span
+                  title={`${count} candidato${count === 1 ? "" : "s"}`}
+                  className={cn(
+                    "shrink-0 rounded-full px-1.5 text-[10px] font-semibold tabular-nums",
+                    count > 0 ? "bg-muted text-foreground" : "bg-muted/40 text-muted-foreground/60",
+                  )}
+                >
+                  {count}
+                </span>
+              </div>
+            )
+          })}
         </div>
         <div className="min-w-0 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {poolRows.length === 0 ? (
@@ -1628,11 +1625,20 @@ function PoolPanel({
               <li key={`pool-row-${index}-${columns.map(column => row[column.key] ? keyForCandidate(row[column.key]!) : "empty").join("-")}`}
                 className="grid min-w-0 gap-2"
                 style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(${POOL_MIN_COLUMN_PX}px,1fr))` }}>
-                {columns.map(column => (
-                  <div key={column.key} className="flex min-w-0 flex-col justify-center">
-                    {renderPoolCell(row[column.key] ?? null, column.key)}
-                  </div>
-                ))}
+                {columns.map(column => {
+                  // Columna sin nadie disponible: se dice explícitamente en la
+                  // primera fila (antes quedaba un hueco que parecía un error).
+                  const columnCount = column.key === "sab" ? sabCount : column.key === "dom" ? domCount : poolRows.filter(item => item[column.key]).length
+                  return (
+                    <div key={column.key} className="flex min-w-0 flex-col justify-center">
+                      {index === 0 && columnCount === 0 ? (
+                        <p className="px-1 text-[10px] text-muted-foreground/60">sin reacciones</p>
+                      ) : (
+                        renderPoolCell(row[column.key] ?? null, column.key)
+                      )}
+                    </div>
+                  )
+                })}
               </li>
             ))}
           </ul>

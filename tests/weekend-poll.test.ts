@@ -1441,3 +1441,42 @@ describe("pollWindowDates: días de la ventana desde un poll guardado", () => {
     )
   })
 })
+// ---------------------------------------------------------------------------
+// Scan end-to-end de la encuesta multi-día real (2026-11-04)
+// ---------------------------------------------------------------------------
+
+describe("scan multi-día: sáb 7, dom 8, lun 9, mar 10", () => {
+  const text = `Buenas! <!channel>
+Este Sabado 7, Domingo 8, lunes 9 y Martes 10 de Noviembre.
+Horario 9 a 13 hs
+:large_yellow_circle: Sábado
+:large_orange_circle: Domingo
+:large_blue_circle: Lunes
+:white_circle: Martes
+:red_circle: Ningún día disponible`
+
+  it("guarda la lista de días y la disponibilidad de martes", async () => {
+    stubSlack({
+      history: () => ({ ok: true, messages: [{ ts: "777.0", text }] }),
+      reactions: () => ({ ok: true, message: { reactions: [
+        { name: "large_yellow_circle", users: ["SAT"] },
+        { name: "large_orange_circle", users: ["SUN"] },
+        { name: "large_blue_circle", users: ["MON"] },
+        { name: "white_circle", users: ["TUE", "MON"] },
+        { name: "red_circle", users: ["NONE"] },
+      ] } }),
+    })
+    const summary = await scanWeekendPolls({ force: true, now: new Date("2026-11-04T12:00:00Z") })
+    assert.equal(summary.failed, 0)
+    const [{ poll, reactions }] = await listWeekendPollsWithReactions()
+    assert.equal(poll.saturdayDate, "2026-11-07")
+    assert.equal(poll.sundayDate, "2026-11-08")
+    assert.deepEqual(poll.days, ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"])
+    const byUser = new Map(reactions.map(row => [row.slackUserId, row]))
+    assert.deepEqual(byUser.get("TUE")?.availableDays, ["tuesday"])
+    assert.equal(byUser.get("TUE")?.dayChoice, "tuesday")
+    assert.deepEqual(byUser.get("MON")?.availableDays, ["monday", "tuesday"])
+    assert.equal(byUser.get("SAT")?.dayChoice, "saturday")
+    assert.equal(byUser.get("NONE"), undefined, "rojo solo no se persiste")
+  })
+})

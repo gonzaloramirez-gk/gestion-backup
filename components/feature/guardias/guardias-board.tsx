@@ -311,7 +311,7 @@ function isLinkedKey(key: string): boolean {
 }
 
 /** Día de ventana (`resolveGuardiasWindow`) → columna del armado. */
-const LINEUP_KEY_BY_WINDOW_DAY: Record<GuardiasDayKey, LineupDayKey> = {
+export const LINEUP_KEY_BY_WINDOW_DAY: Record<GuardiasDayKey, LineupDayKey> = {
   friday: "vie",
   saturday: "sab",
   sunday: "dom",
@@ -526,13 +526,30 @@ function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
     mar: available.includes("tuesday") };
 }
 
+/** Día de disponibilidad de una fecha extra respecto del sábado de la ventana
+ *  (`-1` viernes, `+1` lunes, `+2` martes). Antes cualquier fecha posterior al
+ *  sábado se mapeaba a "monday", así que la columna del martes validaba contra
+ *  la disponibilidad del lunes. */
+export function availabilityDayOfDate(saturdayDate: string, date: string): AvailabilityDay {
+  const sat = Date.parse(`${saturdayDate}T00:00:00Z`)
+  const cur = Date.parse(`${date}T00:00:00Z`)
+  if (!Number.isFinite(sat) || !Number.isFinite(cur)) return date < saturdayDate ? "friday" : "monday"
+  // Offset relativo al SÁBADO: -1 vie, 0 sáb, 1 dom, 2 lun, 3 mar.
+  const offset = Math.round((cur - sat) / 86_400_000)
+  if (offset === -1) return "friday"
+  if (offset === 0) return "saturday"
+  if (offset === 1) return "sunday"
+  if (offset === 2) return "monday"
+  if (offset === 3) return "tuesday"
+  return date < saturdayDate ? "friday" : "monday"
+}
+
 /** Valid drop days for a real choice: saturday -> [sab], sunday -> [dom],
  *  both -> [sab, dom], none/conflict + supervisor -> [sab, dom] (preloaded),
- *  friday/monday (poll del feriado) -> solo los días extra, none/conflict
- *  without supervisor (Otros) -> [] (stays blocked). El feriado pegado se
- *  suma a los días base: cualquier persona ya anotada en el finde puede cubrir
- *  el día extra. */
-function validDaysForCandidate(
+ *  friday/monday/tuesday (días extra del poll) -> solo esos días, none/conflict
+ *  without supervisor (Otros) -> [] (stays blocked). El día extra se suma a los
+ *  días base: cualquier persona ya anotada en el finde puede cubrirlo. */
+export function validDaysForCandidate(
   candidate: GuardiasCandidate | undefined,
   saturdayDate: string,
   sundayDate: string,
@@ -541,7 +558,7 @@ function validDaysForCandidate(
   if (!candidate || candidate.personId === null) return [];
   const dates = [{ day: "saturday" as const, date: saturdayDate },
     { day: "sunday" as const, date: sundayDate },
-    ...extraDates.map(date => ({ day: (date < saturdayDate ? "friday" : "monday") as AvailabilityDay, date }))];
+    ...extraDates.map(date => ({ day: availabilityDayOfDate(saturdayDate, date), date }))];
   const days = candidateAvailability(candidate, dates.map(entry => entry.day));
   return dates.filter(entry => days.includes(entry.day)).map(entry => entry.date);
 }

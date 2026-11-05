@@ -20,9 +20,11 @@ Delivery: commits work-unit sobre `main` + push a `kelsoft` y `origin` (práctic
 | T2 | S1 | inline | persistencia: `weekend_polls.days_json` + CHECK de reacciones con `tuesday` (migración 119) | ✅ |
 | T3 | S2,S5 | inline | parser: 4 fechas (sáb/dom/lun/mar) + emojis amarillo/naranja/azul/blanco/rojo → `available_days` | ✅ |
 | T4 | S1,S4 | inline | board: columna `mar`, pool por día, celdas `mar:i`, on-duty por fecha | ✅ |
-| T5 | T1-T4 | inline | tests de modelo/parser + suite completa | ⏳ |
+| T5 | T1-T4 | inline | verificación del caso exclusivo: ventana, columnas y candidatos por día + no-regresión de otros findes | ✅ |
 
 ## Log
 
 - **L1 (2026-11-04, pedido verbatim del usuario)**: "Che quiero una featuer para la rama main sobre las guaridas de findes" + la encuesta del canal matcheador: "Este Sabado 7, Domingo 8, lunes 9 y Martes 10 de Noviembre. Horario 9 a 13 hs" con los emojis "🟡 Sábado / 🟠 Domingo / 🔵 Lunes / ⚪ Martes / 🔴 Ningún día disponible", y "por lo cual, tanto el armado como candidatos hay que poner los dias sabado domingo lunes y martes 7,8,9,10 de noviembre respectivamente".
 - **L2 (diagnóstico)**: el modelo actual solo expresa `friday|saturday|sunday|monday` (un único día extra), `weekend_polls` guarda UN `extra_date`, `weekend_poll_reactions.day_choice` tiene CHECK sin `tuesday`, el parser no busca "martes", el legend solo entiende verde/naranja/amarillo, y el board deriva la clave del día comparando fechas (asume vie/lun). Además la última encuesta escaneada (2026-11-03) quedó con `saturday_date = 2026-10-31` (el sábado anterior) y el `weekend_board_state.weekend_key` quedó corrupto (`2026-10-31|2026-11-08|2026-11-09`).
+
+- **L3 (2026-11-04, verificación pedida por el usuario)**: 	ests/guardias-multi-day.test.ts recorre el caso real de punta a punta (texto → días → ventana → columnas sab/dom/lun/mar → candidatos por día) y los contracasos (finde normal = 2 días, feriado lunes = 3). Encontró un bug: alidDaysForCandidate infería el día con date < sábado ? viernes : lunes, así que la columna del martes validaba contra la disponibilidad del lunes; se reemplazó por vailabilityDayOfDate (offset real respecto del sábado).

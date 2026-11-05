@@ -29,6 +29,7 @@
  * Exit codes: 0 = every table matches, 1 = a table differs, 2 = blocked.
  */
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 
 import { createClient } from "@libsql/client";
 import { sql } from "drizzle-orm";
@@ -41,6 +42,20 @@ import { TRACKER_SCHEMA_SQL } from "../lib/db/env";
 const IDENTITY_COLUMNS = new Set(["seq", "id"]);
 /** Tables that are intentionally NOT copied (see the migration script). */
 const NOT_COPIED = new Set(["task_recompute_queue", "initiative_delivery_daily_meta", "events"]);
+
+/** Loads .env.local like the migration script does (same zero-dep parser). */
+function loadLocalEnv(): void {
+  if (!existsSync(".env.local")) return;
+  for (const line of readFileSync(".env.local", "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const i = trimmed.indexOf("=");
+    if (i === -1) continue;
+    const key = trimmed.slice(0, i).trim();
+    if (process.env[key] !== undefined) continue;
+    process.env[key] = trimmed.slice(i + 1).trim().replace(/^["']|["']$/g, "");
+  }
+}
 
 const MOD64 = BigInt("18446744073709551616");
 
@@ -81,7 +96,14 @@ function canonicalRow(row: Json, table: string, columns: string[]): string {
       // sides: Postgres parses them in the session TZ (pinned to UTC) and
       // `Date.parse` would otherwise use the machine's local TZ.
       const hasZone = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/.test(text);
-      const ms = Date.parse(hasZone ? text : `${text.replace(" ", "T")}Z`);
+      // Postgres prints `+00` (2-digit offset) and a space separator; V8 needs
+      // `+00:00` and `T` to parse it. Normalize before falling back to text.
+      const iso = text
+        .replace(" ", "T")
+        .replace(/([+-]\d{2})(\d{2})?$/, (_match, hours: string, minutes?: string) =>
+          `${hours}:${minutes ?? "00"}`,
+        );
+      const ms = Date.parse(hasZone ? iso : `${iso}Z`);
       if (Number.isFinite(ms)) {
         // Date-only columns: libsql stores `YYYY-MM-DD` while the Postgres
         // column may be a timestamptz at midnight UTC. Both are the same day,
@@ -136,6 +158,7 @@ async function main(): Promise<void> {
     console.error("BLOCKED - no tables selected.");
     process.exit(2);
   }
+  loadLocalEnv();
   if (!process.env.SUPABASE_DB_URL && !process.env.DATABASE_URL) {
     console.error("BLOCKED - missing SUPABASE_DB_URL (the Postgres target).");
     process.exit(2);

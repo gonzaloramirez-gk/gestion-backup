@@ -124,6 +124,12 @@ function clientOptions(purpose: "runtime" | "migrations", mode: ReturnType<typeo
       // and `date` round-trips could shift a day. Pinning it in the startup
       // packet makes every connection agree, exactly like `search_path`.
       timezone: "UTC",
+  // The server default is 0, which prints float8 with only 15 significant
+  // digits. Epoch-second columns (captcha_tasks.created_at/claimed_at/
+  // completed_at) need 16-17, so reading them back at 0 rounds the value and
+  // every content comparison fails on ~1e-6 s of noise. 3 is the maximum and
+  // preserves the shortest exact round-trip.
+  extra_float_digits: "3",
       // Milliseconds (GUC). Kills a transaction abandoned mid-flight so it
       // cannot hold row locks and a pool slot until the socket dies.
       idle_in_transaction_session_timeout: 60_000,

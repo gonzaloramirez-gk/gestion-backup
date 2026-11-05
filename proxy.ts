@@ -80,6 +80,10 @@ export function proxy(request: NextRequest) {
   // Cron endpoints authenticate via CRON_SECRET header (the route itself
   // returns 401 when it's missing/wrong), not via session cookie.
   const isCron = pathname.startsWith("/api/cron/")
+  // Platform sync endpoint: mismo contrato que /api/cron/* (x-cron-secret,
+  // sin cookies). Sin esta excepción el proxy lo manda a /login y pg_net
+  // recibe el HTML del login con 200 — el sync nunca corre.
+  const isPlatformSync = pathname === "/api/sync/platform"
   // Extension endpoint: the Chrome extension authenticates with
   // Authorization: Bearer (no cookies), so the proxy must let it through
   // and let the route decide (it returns 200 JSON, loggedIn true/false).
@@ -124,6 +128,7 @@ export function proxy(request: NextRequest) {
     !session &&
     !isLogin &&
     !isCron &&
+    !isPlatformSync &&
     !isOAuth &&
     !isSessionStatus &&
     !isAnalyticsApi &&

@@ -43,6 +43,14 @@ describe("proxy — APIs con token pasan sin cookie (regresión 2026-10-14)", ()
     assert.equal(isPassThrough(call("/api/ingest/sheets", "POST")), true)
   })
 
+  it("los endpoints de cron (plataforma y jobs) pasan sin cookie", () => {
+    // Regresión 2026-11-05: /api/sync/platform no estaba exento y pg_net
+    // recibía el HTML de /login con 200; el sync nunca corría.
+    assert.equal(isPassThrough(call("/api/sync/platform", "POST")), true)
+    assert.equal(isPassThrough(call("/api/cron/jobs", "POST")), true)
+    assert.equal(isPassThrough(call("/api/cron/sync", "POST")), true)
+  })
+
   it("las APIs de sesión y la home siguen redirigiendo a /login sin cookie", () => {
     assert.equal(redirectTarget(call("/api/sync-status")), "/login")
     assert.equal(redirectTarget(call("/api/ingest/sheets")), "/login")

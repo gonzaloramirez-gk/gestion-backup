@@ -5,12 +5,12 @@
 .env*.local
 .env
 
-# Local data: the Turso snapshot is 1.09 GB and is only used by the migration
-# scripts, never by the deployed app.
-data/
-*.db
-*.db-wal
-*.db-shm
+# Local data: the Turso snapshot (1.09 GB) never ships, but the Wordle corpus
+# does: lib/wordle/dictionary.ts reads data/wordle/*.json at runtime.
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/USUARIOS.xlsx
 
 # Build artifacts and dependencies: Vercel installs and builds on its side.
 .next/

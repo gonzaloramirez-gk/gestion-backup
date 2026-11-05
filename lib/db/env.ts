@@ -166,17 +166,34 @@ export function getDirectConnectionMode(): ConnectionMode {
 }
 
 /**
+ * True on hosts that fan out into many short-lived instances instead of one
+ * long-lived Node process (Vercel Functions, AWS Lambda). The connection budget
+ * math is completely different there: every warm instance owns its own pool, so
+ * the per-process ceiling has to be small or the database pooler hits its
+ * client limit under normal traffic.
+ */
+export function isServerlessRuntime(): boolean {
+  return process.env.VERCEL === "1" || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+}
+
+/**
  * Pool ceiling per process. Overridable because the right number depends on how
  * many app instances exist, and Supabase's own guidance is that
  * (direct + Supavisor backend + PgBouncer backend) connections must sum to
- * below the Postgres max_connections. 5 is a deliberately conservative default
- * for a long-lived Next.js server: a burst of concurrent route handlers cannot
- * multiply out past the database's budget.
+ * below the Postgres max_connections.
+ *
+ * Serverless (Vercel/Lambda): 1. Each instance serves one request at a time and
+ * the connection is idle-closed quickly, so a bigger pool only multiplies the
+ * client count against the pooler's limit (Supabase's session pooler allows 15
+ * by default) without adding throughput.
+ *
+ * Long-lived server: 5. A burst of concurrent route handlers cannot multiply
+ * out past the database's budget.
  */
 export function getMaxPoolConnections(): number {
   const raw = optional("SUPABASE_DB_MAX_CONNECTIONS");
-  if (!raw) return 5;
-  const parsed = Number.parseInt(raw, 10);
+  if (!raw) return isServerlessRuntime() ? 1 : 5;
+  const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < 1) {
     throw new Error(
       `Invalid environment variable SUPABASE_DB_MAX_CONNECTIONS: expected a positive integer, ` +

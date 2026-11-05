@@ -57,6 +57,7 @@ import {
   getRuntimeConnectionMode,
   getRuntimeDatabaseUrl,
   getStatementTimeoutMs,
+  isServerlessRuntime,
 } from "./env";
 
 export type DrizzleDb = PostgresJsDatabase<typeof schema>;
@@ -107,12 +108,14 @@ function clientOptions(purpose: "runtime" | "migrations", mode: ReturnType<typeo
     application_name: purpose === "runtime" ? "tracker-app" : "tracker-migrations",
     // Seconds. A dead backend is detected in ~10s instead of hanging a request.
     connect_timeout: 10,
-    // Seconds. Sockets the pool is not using are closed, which matters on a
-    // serverless host that keeps instances warm between requests.
-    idle_timeout: 30,
+    // Seconds. Sockets the pool is not using are closed. Serverless closes them
+    // fast (5s) so a scaled-to-zero instance stops holding a pooler client; a
+    // long-lived server can afford to keep them warm.
+    idle_timeout: isServerlessRuntime() ? 5 : 30,
     // Seconds. Recycles connections so a long-lived process never keeps a
     // half-broken socket, a stale DNS result or a stale plan cache forever.
-    max_lifetime: 30 * 60,
+    // Serverless instances are ephemeral anyway, so a shorter ceiling is enough.
+    max_lifetime: isServerlessRuntime() ? 5 * 60 : 30 * 60,
     // Startup-packet parameters (postgres.js `connection` option). The value is
     // the same for pooled and direct connections, so the two paths cannot
     // disagree about which schema the raw SQL resolves against.

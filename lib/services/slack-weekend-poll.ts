@@ -316,8 +316,34 @@ export function parseWeekendDates(text: string, referenceDate: string): ParsedWe
   }
 }
 
-/** Read the legend itself, not the surrounding prose or fixed emoji colors. */
-export function parseWeekendLegend(text: string): Record<string, AvailabilityDay[]> {
+/**
+ * Fechas de la ventana a partir de un poll GUARDADO. `days_json` (migración 119)
+ * manda; si falta —poll escaneado por un worker viejo— se deriva del TEXTO, que
+ * siempre se guarda, quedándose solo con los días contiguos al finde del poll.
+ * Sin nada parseable cae a `extraDate` (compat 093).
+ */
+export function pollWindowDates(poll: {
+  days?: ReadonlyArray<string> | null
+  saturdayDate: string | null
+  sundayDate: string | null
+  extraDate?: string | null
+  rawText: string
+  scannedAt: string
+}): string[] | string | null {
+  if (poll.days && poll.days.length > 0) return [...poll.days]
+  const isoReference = (poll.scannedAt ?? "").slice(0, 10)
+  const reference = /^\d{4}-\d{2}-\d{2}$/.test(isoReference) ? isoReference : toArgDate(new Date().toISOString())
+  const parsed = parseWeekendDates(poll.rawText ?? "", reference)
+  const sat = poll.saturdayDate
+  const sun = poll.sundayDate
+  const contiguous = parsed.days.filter(
+    (date) => (!sat || date >= addDays(sat, -1)) && (!sun || date <= addDays(sun, 2)),
+  )
+  if (contiguous.length > 2) return contiguous
+  return poll.extraDate ?? null
+}
+
+/** Read the legend itself, not the surrounding prose or fixed emoji colors. */export function parseWeekendLegend(text: string): Record<string, AvailabilityDay[]> {
   const result: Record<string, AvailabilityDay[]> = {}
   const normalized = stripAccents(text.toLowerCase())
   const names: Record<AvailabilityDay, string> = {

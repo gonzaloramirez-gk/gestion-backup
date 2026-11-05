@@ -26,6 +26,7 @@ import {
   isWeekendScanWindow,
   parseWeekendDates as parseWeekendDatesRaw,
   parseWeekendLegend,
+  pollWindowDates,
   scanWeekendPolls,
   WEEKEND_GENERAL_CHANNEL_ID,
   WEEKEND_POLL_DEFAULT_HOURS,
@@ -1404,5 +1405,39 @@ describe("encuesta multi-día: lista de fechas y emojis por día", () => {
     assert.deepEqual(legend.large_orange_circle, ["sunday"])
     assert.deepEqual(legend.large_blue_circle, ["monday"])
     assert.deepEqual(legend.white_circle, ["tuesday"])
+  })
+})
+describe("pollWindowDates: días de la ventana desde un poll guardado", () => {
+  const poll = {
+    saturdayDate: "2026-11-07",
+    sundayDate: "2026-11-08",
+    extraDate: null as string | null,
+    rawText: MULTI_DAY_TEXT,
+    scannedAt: "2026-11-04T12:00:00.000Z",
+  }
+
+  it("usa days_json cuando está", () => {
+    assert.deepEqual(pollWindowDates({ ...poll, days: ["2026-11-07", "2026-11-08", "2026-11-09", "2026-11-10"] }), [
+      "2026-11-07",
+      "2026-11-08",
+      "2026-11-09",
+      "2026-11-10",
+    ])
+  })
+
+  it("sin days_json deriva del TEXTO (worker viejo) y agrega el martes", () => {
+    assert.deepEqual(pollWindowDates({ ...poll, days: [] }), [
+      "2026-11-07",
+      "2026-11-08",
+      "2026-11-09",
+      "2026-11-10",
+    ])
+  })
+
+  it("sin días parseables cae a extraDate", () => {
+    assert.equal(
+      pollWindowDates({ ...poll, days: null, rawText: "sin fechas", extraDate: "2026-11-09" }),
+      "2026-11-09",
+    )
   })
 })

@@ -17,7 +17,7 @@ import {
 import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links"
 import { listSanctionsUpTo } from "@/lib/db/repos/timeoff"
 import { isSanctionedForGuardias } from "@/lib/services/timeoff"
-import { weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
+import { pollWindowDates, weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
 import { getHolidaysSet } from "@/lib/services/holidays"
 import { todayISO, addDays, isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
@@ -126,7 +126,9 @@ export default async function GuardiasPage({
   // feriado, el armado se estira a 3 días (Vie..Dom o Sáb..Lun). getHolidaysSet
   // refresca el cache del día (isHoliday NO refresca). Best-effort: sin cache
   // de feriados se conserva la fecha extra reconocida en la encuesta.
-  const pollDayDates = latest ? (latest.poll.days.length > 0 ? latest.poll.days : latest.poll.extraDate) : null
+  // `pollWindowDates` cae al TEXTO guardado cuando `days_json` todavía no está
+  // (worker viejo): así la ventana de 4 días funciona sin esperar el re-scan.
+  const pollDayDates = latest ? pollWindowDates(latest.poll) : null
   let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), pollDayDates)
   if (isISODate(saturdayDate) && isISODate(sundayDate)) {
     try {

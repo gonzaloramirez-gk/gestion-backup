@@ -25,7 +25,7 @@
  *   que es lo que consume el modal de /seguimiento.
  *
  * Los syncs manuales (refresh/register) usan `windowOnly: true`: traen SOLO la
- * ventana ayer+hoy. El histórico ya vive en las tablas del tracker (daily,
+ * ventana de HOY. El histórico ya vive en las tablas del tracker (daily,
  * proyección, métricas) y no se re-consulta a la RPC. Un backfill histórico
  * explícito queda como herramienta aparte, nunca como parte del sync normal.
  */

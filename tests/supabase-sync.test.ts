@@ -18,6 +18,7 @@ import {
   buildPlatformRpcQuery,
   buildSupabaseFullHistoryWindows,
   buildSupabaseSyncWindows,
+  buildSupabaseTodayWindow,
   isValidSchemaId,
   resolvePlatformTransport,
   SUPABASE_RPC_FUNCTION,
@@ -431,6 +432,18 @@ describe("buildSupabaseSyncWindows — ART windows with 2h overlap", () => {
       { date: "2026-09-06", startTime: "07:00:00", endTime: "13:00:00" },
       { date: "2026-09-07", startTime: "07:00:00", endTime: "18:00:00" },
     ])
+  })
+})
+
+describe("buildSupabaseTodayWindow — solo HOY (modo producción)", () => {
+  it("weekday (Thu): only today, 07:00-18:00", () => {
+    const windows = buildSupabaseTodayWindow(new Date("2026-10-30T12:00:00Z"))
+    assert.deepEqual(windows, [{ date: "2026-10-30", startTime: "07:00:00", endTime: "18:00:00" }])
+  })
+
+  it("weekend (Sun): only today, 07:00-13:00", () => {
+    const windows = buildSupabaseTodayWindow(new Date("2026-09-06T15:00:00Z"))
+    assert.deepEqual(windows, [{ date: "2026-09-06", startTime: "07:00:00", endTime: "13:00:00" }])
   })
 })
 

@@ -18,15 +18,17 @@ export const maxDuration = 300
 /**
  * Sync automático de iniciativas de plataforma (Supabase Cron → pg_net).
  *
- * Modo producción: `windowOnly` (ayer+hoy). NUNCA camina el historial ni cae a
+ * Modo producción: `windowOnly` (solo HOY). NUNCA camina el historial ni cae a
  * full walk: el histórico se lee de las tablas ya pobladas del tracker, no de
  * la RPC. Si la ventana falla, la próxima corrida reintenta.
  *
  * Estado: `sync_state` guarda el lease de 5 minutos. Si otra corrida está en
  * vuelo, esta responde `skipped: "locked"` y no toca nada.
  *
- * Body: { schemaIds?: string[] }. Si no viene, usa SYNC_TEST_SCHEMA_IDS.
- * Gate de horario: isWorkTime (9–18 lun–vie, 9–13 finde) salvo SYNC_ALL_DAY=1.
+ * Body: { schemaIds?: string[], close?: boolean }. Si no viene schemaIds, usa
+ * SYNC_TEST_SCHEMA_IDS. `close: true` bypassa el gate de horario para el cierre
+ * de las 18:10 ART. Gate normal: isWorkTime (9–18 lun–vie, 9–13 finde), salvo
+ * SYNC_ALL_DAY=1.
  */
 const MAX_PER_CALL = 25
 const LEASE_KEY = "lease:platform-sync"
@@ -73,11 +75,18 @@ async function handle(request: Request): Promise<Response> {
     return Response.json({ error: "Unauthorized" }, { status: 401 })
   }
 
-  if (process.env.SYNC_ALL_DAY !== "1" && !isWorkTime(new Date())) {
+  const body = (await request.json().catch(() => ({}))) as {
+    schemaIds?: unknown
+    close?: unknown
+  }
+
+  // `close: true` es el cierre del día (18:10 ART): corre aunque el gate ya
+  // esté cerrado, para capturar los eventos de los últimos minutos. La ventana
+  // sigue siendo HOY (recortada a 18:00), así que no trae días viejos.
+  if (process.env.SYNC_ALL_DAY !== "1" && body.close !== true && !isWorkTime(new Date())) {
     return Response.json({ ok: true, skipped: true, reason: "outside-work-hours" })
   }
 
-  const body = (await request.json().catch(() => ({}))) as { schemaIds?: unknown }
   const fromBody = Array.isArray(body.schemaIds)
     ? body.schemaIds.filter((value): value is string => typeof value === "string")
     : []

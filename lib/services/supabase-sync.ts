@@ -181,6 +181,16 @@ export function buildSupabaseSyncWindows(now: Date = new Date()): SupabaseSyncWi
 }
 
 /**
+ * Ventana de HOY únicamente. Es la que usa el sync automático/manual de
+ * producción: el histórico NO se vuelve a pedir a la RPC, se lee de las tablas
+ * del tracker. `buildSupabaseSyncWindows` (ayer+hoy) queda solo para el camino
+ * legacy del worker y sus tests.
+ */
+export function buildSupabaseTodayWindow(now: Date = new Date()): SupabaseSyncWindow[] {
+  return [windowForArtDate(toArgDate(now.toISOString()))]
+}
+
+/**
  * Caminata del full-history: un SupabaseSyncWindow por día ART, HOY primero
  * retrocediendo hasta `cutoff` (inclusive), recortado a
  * SUPABASE_SYNC_FULL_WALK_MAX_WINDOWS. El fetch la recorre en este orden y
@@ -322,7 +332,7 @@ export type SyncDeps = {
    */
   forceFull?: boolean
   /**
-   * Solo ventana (ayer+hoy): NUNCA camina el historial ni cae a full si la
+   * Solo la ventana de HOY: NUNCA camina el historial ni cae a full si la
    * ventana falla. Es el modo del sync automático de producción: el histórico
    * se lee de las tablas ya pobladas, no de la RPC. Si la ventana falla, el
    * caller reintenta en la próxima corrida.
@@ -745,10 +755,10 @@ export async function syncInitiativeDeliveries(
 
   let rows: InitiativeTaskTimeRow[] | null = null
   if (deps.windowOnly) {
-    // Producción: SOLO la ventana (ayer+hoy). El histórico ya vive en las
-    // tablas del tracker; si la RPC falla, se reintenta en la próxima corrida
-    // en vez de caminar el historial (que es lo que este modo evita).
-    rows = await tryFetchWindowRows(transport, normalized, buildSupabaseSyncWindows(now))
+    // Producción: SOLO la ventana de HOY. El histórico ya vive en las tablas
+    // del tracker; si la RPC falla, se reintenta en la próxima corrida en vez
+    // de caminar el historial (que es lo que este modo evita).
+    rows = await tryFetchWindowRows(transport, normalized, buildSupabaseTodayWindow(now))
     if (rows === null) {
       throw new Error(`No se pudo leer la ventana de la RPC para la iniciativa ${normalized}`)
     }

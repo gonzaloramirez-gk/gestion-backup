@@ -210,9 +210,12 @@ export default async function GuardiasPage({
   const seenSlackUserIds = new Set<string>()
   // Círculo rojo puro (none sin otro día) excluido: no trabaja y no interesa.
   // Rojo + día ya viene resuelto como día con conflict = 1 y sí se muestra.
+  // Además: disponibilidad EXPLÍCITA pero vacía ([] de una encuesta multi-día)
+  // tampoco se lista — no marcó ningún día.
   for (const entry of latestList) {
     for (const reaction of entry.reactions) {
       if (reaction.dayChoice === "none") continue
+      if (Array.isArray(reaction.availableDays) && reaction.availableDays.length === 0) continue
       if (seenSlackUserIds.has(reaction.slackUserId)) continue
       seenSlackUserIds.add(reaction.slackUserId)
       candidates.push({

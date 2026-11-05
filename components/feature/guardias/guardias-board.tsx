@@ -531,7 +531,7 @@ export type PoolRow = {
 
 /** Pool presence: which columns a candidate belongs to. Supervisors with
  *  choice none/conflict render in both columns (always available). */
-function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
+export function poolPresence(candidate: GuardiasCandidate, days: AvailabilityDay[]) {
   const available = candidateAvailability(candidate, days);
   return { vie: available.includes("friday"), sab: available.includes("saturday"),
     dom: available.includes("sunday"), lun: available.includes("monday"),
@@ -1685,9 +1685,14 @@ function PoolPanel({
       )}
       {otherGroup.length > 0 || query.trim() !== "" ? (
         <section aria-label="Otros">
-            <p className="mb-1 flex items-baseline justify-between text-[11px] font-medium text-foreground">
-            <span>Otros</span>
-            <span className="font-normal text-muted-foreground tabular-nums">
+            <p className="mb-1 flex items-baseline justify-between gap-2 text-[11px] font-medium text-foreground">
+            <span
+              className="min-w-0"
+              title="Reaccionaron a la encuesta pero no marcaron ninguno de los días de esta guardia. Solo se pueden ubicar si se los agrega a mano."
+            >
+              Otros · sin disponibilidad en estos días
+            </span>
+            <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
               {otherGroup.length}
             </span>
           </p>
@@ -2668,7 +2673,10 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
     const others: GuardiasCandidate[] = [];
     for (const candidate of filtered) {
       const presence = poolPresence(candidate, props.windowDays.map(entry => entry.day));
-      if (!presence.sab && !presence.dom && !presence.vie && !presence.lun) {
+      // Sin NINGÚN día de la ventana → Otros. Debe mirar TODAS las columnas:
+      // antes solo chequeaba vie/sab/dom/lun, así que quien estaba disponible
+      // únicamente el martes caía acá en vez de en su sección.
+      if (!Object.values(presence).some(Boolean)) {
         others.push(candidate);
         continue;
       }

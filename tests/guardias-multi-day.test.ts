@@ -19,6 +19,7 @@ import { candidateAvailability, type AvailabilityDay } from "@/lib/domain/weeken
 import {
   LINEUP_KEY_BY_WINDOW_DAY,
   availabilityDayOfDate,
+  poolPresence,
   validDaysForCandidate,
 } from "@/components/feature/guardias/guardias-board"
 import type { GuardiasCandidate } from "@/components/feature/guardias/guardias-board"
@@ -127,5 +128,22 @@ describe("el cambio no toca otros findes", () => {
       pollWindowDates({ ...poll, days: [SAT, SUN, MON, TUE] }),
       [SAT, SUN, MON, TUE],
     )
+  })
+})
+
+describe("pool de Candidatos: quién entra en cada día y quién va a Otros", () => {
+  const windowDays = ["saturday", "sunday", "monday", "tuesday"] as const
+
+  it("disponible solo el martes entra en la columna del martes, NO en Otros", () => {
+    const onlyTuesday = candidate({ choice: "tuesday", availableDays: ["tuesday"] })
+    const presence = poolPresence(onlyTuesday, [...windowDays])
+    assert.deepEqual(presence, { vie: false, sab: false, dom: false, lun: false, mar: true })
+    assert.equal(Object.values(presence).some(Boolean), true, "no cae en Otros")
+  })
+
+  it("sin ningún día de la ventana va a Otros (no se lista en columnas)", () => {
+    const onlyFriday = candidate({ choice: "friday", availableDays: ["friday"] })
+    const presence = poolPresence(onlyFriday, [...windowDays])
+    assert.equal(Object.values(presence).some(Boolean), false)
   })
 })

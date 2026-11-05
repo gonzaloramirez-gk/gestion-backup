@@ -23,20 +23,21 @@ export const maxDuration = 300
  * - `manual-loads`: vive en el VPS junto a Soketi (drain a Google Sheets).
  * - `supabase`: tiene su propio endpoint (`/api/sync/platform`).
  * - `ingest`: el push de Apps Script va directo a `/api/ingest/sheets`.
+ * - `sync`: las planillas entran por el push de Apps Script a Vercel; el
+ *   pull por cron no se usa. El job queda solo para un backfill manual.
  */
 const MAX_JOBS_PER_CALL = 5
 const VPS_ONLY = new Set(["manual-loads"])
 const HANDLED_ELSEWHERE = new Set(["supabase"])
-const TICK_EXCLUDED = new Set(["ingest"])
+const TICK_EXCLUDED = new Set(["ingest", "sync"])
 
 const MIN_INTERVAL_MS: Record<string, number> = {
-  sync: 15 * 60_000,
   meetings: 20 * 60_000,
   "supa-gaps": 15 * 60_000,
   "bache-acc": 15 * 60_000,
   "meetings-now": 5 * 60_000,
-  captcha: 2 * 60_000,
-  "captcha-pending": 2 * 60_000,
+  captcha: 5 * 60_000,
+  "captcha-pending": 5 * 60_000,
   "captcha-ranking": 60_000,
   "daily-guardia": 60_000,
   "weekend-queue": 5 * 60_000,

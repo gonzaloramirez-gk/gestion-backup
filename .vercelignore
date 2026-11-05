@@ -1,0 +1,25 @@
+# Vercel upload exclusions (drag-and-drop and CLI).
+# `.env.local` never goes up: the deployed project reads its vars from the
+# Vercel project settings, not from this file.
+.env.local
+.env*.local
+.env
+
+# Local data: the Turso snapshot is 1.09 GB and is only used by the migration
+# scripts, never by the deployed app.
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Build artifacts and dependencies: Vercel installs and builds on its side.
+.next/
+node_modules/
+out/
+
+# Postgres migration folder: not needed at runtime.
+drizzle/
+
+# Local task tracking and docs are not part of the deployed bundle.
+odd/
+docs/

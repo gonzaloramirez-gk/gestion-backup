@@ -100,10 +100,12 @@ import {
   PointerSensor,
   TouchSensor,
   closestCenter,
+  pointerWithin,
   useSensor,
   useSensors,
   useDraggable,
   useDroppable,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
@@ -310,6 +312,20 @@ const LINEUP_MIN_COLUMN_PX = 180;
 
 /** Piso de ancho por columna del pool de candidatos (panel derecho, 4 días). */
 const POOL_MIN_COLUMN_PX = 190;
+
+/**
+ * Drop = dónde está el PUNTERO, no dónde está el centro de la ficha.
+ *
+ * Con `closestCenter` y fichas anchas (el pool apilado de la ventana multi-día
+ * ocupa ~500 px) el centro de la ficha caía en la columna siguiente y soltar
+ * "en sábado" terminaba guardando en domingo. `pointerWithin` usa el cursor;
+ * si no hay colisión (hueco entre celdas) o el arrastre es por teclado, cae al
+ * `closestCenter` de siempre.
+ */
+const dropCollisionDetection: CollisionDetection = (args) => {
+  const within = pointerWithin(args);
+  return within.length > 0 ? within : closestCenter(args);
+};
 
 /** Storage key for a candidate: linked (p:) or unlinked Slack (s:). */
 function keyForCandidate(candidate: GuardiasCandidate): string {
@@ -3554,7 +3570,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
         {mounted ? (
           <DndContext
             sensors={sensors}
-            collisionDetection={closestCenter}
+            collisionDetection={dropCollisionDetection}
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
             onDragCancel={handleDragCancel}
@@ -3625,7 +3641,7 @@ export function GuardiasBoard(props: GuardiasBoardProps) {
 
             <DragOverlay dropAnimation={{ duration: 200, easing: "ease-out" }}>
               {activeCandidate ? (
-                <div className="flex min-h-6 min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-muted px-2 py-1 text-xs leading-4 text-foreground ring-1 ring-foreground/15 ring-inset shadow-lg">
+                <div className="flex min-h-6 w-[200px] max-w-[200px] items-center gap-1.5 overflow-hidden rounded-md bg-muted px-2 py-1 text-xs leading-4 text-foreground ring-1 ring-foreground/15 ring-inset shadow-lg">
                   <span className="min-w-0 flex-1 truncate">
                     {activeCandidate.displayName}
                   </span>

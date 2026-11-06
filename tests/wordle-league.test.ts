@@ -68,6 +68,11 @@ describe("prevLaborable", () => {
   it("desde sábado vuelve al viernes", () => {
     assert.equal(prevLaborable("2026-10-10"), "2026-10-09")
   })
+  it("salta los feriados 9 y 10 de noviembre", () => {
+    assert.equal(prevLaborable("2026-11-09"), "2026-11-06")
+    assert.equal(prevLaborable("2026-11-10"), "2026-11-06")
+    assert.equal(prevLaborable("2026-11-11"), "2026-11-06")
+  })
 })
 
 describe("scoring por intentos", () => {
@@ -100,6 +105,10 @@ describe("wordForDate", () => {
   ]
   it("finde en pausa", () => {
     assert.equal(wordForDate("2026-10-10", words).status, "paused_weekend") // sábado
+  })
+  it("feriado 9 y 10 de noviembre en pausa", () => {
+    assert.equal(wordForDate("2026-11-09", words).status, "paused_holiday")
+    assert.equal(wordForDate("2026-11-10", words).status, "paused_holiday")
   })
   it("antes del start: not_started", () => {
     assert.equal(wordForDate("2026-10-02", words).status, "not_started")
@@ -177,6 +186,11 @@ describe("racha sobre laborables", () => {
   it("sin victorias => 0", () => {
     assert.equal(computeStreak(new Set<string>(), "2026-10-12"), 0)
   })
+  it("los feriados 9 y 10 de noviembre no cortan la racha", () => {
+    const wins = new Set<string>(["2026-11-06"])
+    assert.equal(computeStreak(wins, "2026-11-09"), 1)
+    assert.equal(computeStreak(wins, "2026-11-10"), 1)
+  })
 })
 
 describe("palabra del día cargada por el admin (fuente: daily_words)", () => {
@@ -192,6 +206,17 @@ describe("palabra del día cargada por el admin (fuente: daily_words)", () => {
     assert.equal(r.status, "ok")
     assert.equal(r.word, "SHEIN")
   })
+  it("feriado 9 y 10 de noviembre: paused_holiday aunque haya palabra", () => {
+    assert.deepEqual(resolveWordForPlayDate("2026-11-09", { word: "SHEIN", hint: "" }, 5), {
+      word: null,
+      status: "paused_holiday",
+      index: -1,
+    })
+    assert.equal(
+      resolveWordForPlayDate("2026-11-10", { word: "SHEIN", hint: "" }, 5).status,
+      "paused_holiday",
+    )
+  })
 })
 
 describe("countdown a la próxima palabra (solo lunes a viernes)", () => {
@@ -201,6 +226,8 @@ describe("countdown a la próxima palabra (solo lunes a viernes)", () => {
     ["2026-10-22T20:00:00Z", 16 * H, "jueves -> viernes"],
     // viernes 10:00 ART -> lunes 09:00 ART (el finde no se juega)
     ["2026-10-23T13:00:00Z", 71 * H, "viernes -> lunes"],
+    // viernes 6/11 10:00 ART -> miércoles 11/11 09:00 ART (finde + feriados 9 y 10)
+    ["2026-11-06T13:00:00Z", 119 * H, "viernes -> miércoles por feriados"],
     // viernes 08:00 ART (antes del corte) -> viernes 09:00 ART
     ["2026-10-23T11:00:00Z", 1 * H, "viernes antes de las 09"],
     // sábado -> lunes 09:00 ART

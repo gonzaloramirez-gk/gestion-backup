@@ -25,6 +25,7 @@ export function screenForPlayState(input: {
 /** Texto del día cuando no hay tablero (finde, sin palabra, mal configurada). */
 export function statusMessageFor(status: string): string {
   if (status === "paused_weekend") return "Finde: la liga descansa. Volvé el lunes."
+  if (status === "paused_holiday") return "Feriado: la liga descansa. Volvemos el próximo día hábil."
   if (status === "finished") return "La liga terminó. Gracias por jugar."
   if (status === "no_word" || status === "not_started") {
     return "La liga todavía no empezó o no hay palabra cargada."

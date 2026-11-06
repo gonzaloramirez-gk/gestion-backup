@@ -63,38 +63,59 @@ export function isWeekend(ymd: string): boolean {
   return dow === 0 || dow === 6
 }
 
+/**
+ * Feriados de la liga: no hay Wordle y la racha no se corta. Se mantiene acá
+ * (y no en la tabla `holidays`) porque el cliente también calcula la racha y
+ * el countdown; una env del servidor no llegaría al bundle del navegador.
+ * Al sumar un feriado, agregarlo también acá.
+ */
+export const WORDLE_HOLIDAYS: ReadonlySet<string> = new Set([
+  "2026-11-09", // Visita del papa León XIV
+  "2026-11-10", // Feriado
+])
+
+export function isWordleHoliday(ymd: string): boolean {
+  return WORDLE_HOLIDAYS.has(ymd)
+}
+
+/** Día sin juego: fin de semana o feriado. */
+export function isNonWorkingDay(ymd: string): boolean {
+  return isWeekend(ymd) || isWordleHoliday(ymd)
+}
+
 const DAY_MS = 24 * 3600 * 1000
 
 /**
  * Milisegundos hasta el próximo arranque de jornada: 09:00 ART (12:00 UTC) del
- * próximo día LABORABLE. Sábados y domingos no hay juego: el viernes apunta al
- * lunes (la liga y la racha son de lunes a viernes).
+ * próximo día LABORABLE. Sábados, domingos y feriados no hay juego: el viernes
+ * apunta al próximo día hábil (la liga y la racha son de lunes a viernes, sin
+ * feriados).
  */
 export function msUntilNextWord(now: number): number {
   const d = new Date(now)
   let target = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12, 0, 0)
   if (target <= now) target += DAY_MS
-  while (isWeekend(new Date(target).toISOString().slice(0, 10))) target += DAY_MS
+  while (isNonWorkingDay(new Date(target).toISOString().slice(0, 10))) target += DAY_MS
   return target - now
 }
 
-/** Cantidad de días laborables (lun–vie) desde start..playDate inclusive; -1 si playDate < start. */
+/** Cantidad de días laborables (lun–vie, sin feriados) desde start..playDate inclusive; -1 si playDate < start. */
 export function laborableIndex(playDate: string, startDate: string = LEAGUE_START_DATE): number {
   if (!DATE_RE.test(playDate) || !DATE_RE.test(startDate)) return -1
   if (playDate < startDate) return -1
   let count = 0
   let cur = startDate
   while (cur <= playDate) {
-    if (!isWeekend(cur)) count += 1
+    if (!isNonWorkingDay(cur)) count += 1
     cur = addDays(cur, 1)
   }
   return count - 1
 }
 
-/** Día laborable anterior a `ymd` (salta fines de semana hacia atrás). */
+/** Día laborable anterior a `ymd` (salta fines de semana y feriados hacia atrás). */
 export function prevLaborable(ymd: string): string {
   let cur = addDays(ymd, -1)
-  while (isWeekend(cur)) cur = addDays(cur, -1)
+  while (isNonWorkingDay(cur)) cur = addDays(cur, -1)
   return cur
 }
 
@@ -103,7 +124,7 @@ export interface DailyEntry {
   hint: string
 }
 
-export type WordStatus = "ok" | "paused_weekend" | "not_started" | "finished" | "misconfigured_word" | "no_word"
+export type WordStatus = "ok" | "paused_weekend" | "paused_holiday" | "not_started" | "finished" | "misconfigured_word" | "no_word"
 
 export interface WordForDateResult {
   word: string | null
@@ -118,6 +139,7 @@ export interface WordForDateResult {
  */
 export function wordForDate(playDate: string, words: DailyEntry[]): WordForDateResult {
   if (isWeekend(playDate)) return { word: null, status: "paused_weekend", index: -1 }
+  if (isWordleHoliday(playDate)) return { word: null, status: "paused_holiday", index: -1 }
   const index = laborableIndex(playDate)
   if (index < 0) return { word: null, status: "not_started", index }
   if (index >= words.length) return { word: null, status: "finished", index }
@@ -176,6 +198,7 @@ export function resolveWordForPlayDate(
   wordLength = 5,
 ): WordForDateResult {
   if (isWeekend(playDate)) return { word: null, status: "paused_weekend", index: -1 }
+  if (isWordleHoliday(playDate)) return { word: null, status: "paused_holiday", index: -1 }
   if (playDate < LEAGUE_START_DATE) return { word: null, status: "not_started", index: -1 }
   if (!entry) return { word: null, status: "no_word", index: -1 }
   // La DB es la fuente de verdad del admin: normalizamos acá para que una fila
@@ -188,8 +211,8 @@ export function resolveWordForPlayDate(
 /**
  * Racha de un jugador a partir de las fechas (YYYY-MM-DD) que ganó. Retrocede
  * laborable a laborable desde `from` (default: hoy) mientras haya ganado ese
- * día; los findes se saltan sin cortar la racha. `wonDates` es el set de
- * fechas con victoria.
+ * día; los findes y feriados se saltan sin cortar la racha. `wonDates` es el
+ * set de fechas con victoria.
  */
 export function computeStreak(wonDates: ReadonlySet<string>, from: string = getPlayDate()): number {
   let streak = 0
@@ -198,7 +221,7 @@ export function computeStreak(wonDates: ReadonlySet<string>, from: string = getP
     if (wonDates.has(cursor)) {
       streak += 1
       cursor = prevLaborable(cursor)
-    } else if (isWeekend(cursor)) {
+    } else if (isNonWorkingDay(cursor)) {
       cursor = prevLaborable(cursor)
     } else {
       break

@@ -118,11 +118,13 @@ export function GameBoard({ initial }: { initial: DayState | null }) {
         <p className="text-sm text-muted-foreground">
           {initial.status === "paused_weekend"
             ? "Finde: la liga descansa. Volvé el lunes."
-            : initial.status === "no_word"
-              ? "Todavía no hay palabra cargada para hoy."
-              : initial.status === "finished"
-                ? "Se terminaron las palabras de esta liga."
-                : "La liga todavía no arrancó."}
+            : initial.status === "paused_holiday"
+              ? "Feriado: la liga descansa. Volvemos el próximo día hábil."
+              : initial.status === "no_word"
+                ? "Todavía no hay palabra cargada para hoy."
+                : initial.status === "finished"
+                  ? "Se terminaron las palabras de esta liga."
+                  : "La liga todavía no arrancó."}
         </p>
       </div>
     )

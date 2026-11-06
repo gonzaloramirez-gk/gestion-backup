@@ -110,7 +110,7 @@ const Welcome: React.FC<{ email?: string }> = ({ email }) => {
     setChecking(false)
     if (!v.ok) {
       if (v.reason === "not_allowlisted") setError("Ese mail no está en la lista de la célula.")
-      else if (v.reason === "no_game") setError(v.status === "paused_weekend" ? "Hoy no hay juego: la liga sigue el lunes." : "La liga todavía no empezó o ya terminó.")
+      else if (v.reason === "no_game") setError(v.status === "paused_weekend" ? "Hoy no hay juego: la liga sigue el lunes." : v.status === "paused_holiday" ? "Hoy no hay juego: feriado." : "La liga todavía no empezó o ya terminó.")
       else setError("No se pudo conectar. Revisá que `npm run dev` esté corriendo.")
       return
     }

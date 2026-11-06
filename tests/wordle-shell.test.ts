@@ -30,7 +30,7 @@ describe("pantalla según el estado del día", () => {
       "podium",
     )
   })
-  for (const status of ["paused_weekend", "no_word", "not_started", "misconfigured_word"]) {
+  for (const status of ["paused_weekend", "paused_holiday", "no_word", "not_started", "misconfigured_word"]) {
     it(`${status} => mensaje (nunca tablero vacío)`, () => {
       assert.equal(screenForPlayState({ status, ended: false, alreadyPlayed: false }), "message")
     })
@@ -40,6 +40,9 @@ describe("pantalla según el estado del día", () => {
 describe("mensajes de estado", () => {
   it("finde: avisa que se juega el lunes", () => {
     assert.match(statusMessageFor("paused_weekend"), /lunes/i)
+  })
+  it("feriado: avisa que la liga descansa", () => {
+    assert.match(statusMessageFor("paused_holiday"), /feriado/i)
   })
   it("liga terminada", () => {
     assert.match(statusMessageFor("finished"), /termin/i)

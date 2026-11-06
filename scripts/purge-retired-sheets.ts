@@ -50,12 +50,17 @@ async function main(): Promise<void> {
   const db = getDrizzleDb();
   // Los nombres salen de constantes de este archivo, nunca de input del usuario.
   const table = (name: string) => sql.raw(`${TRACKER_SCHEMA_SQL}."${name}"`);
+  // `all(${KEEP})` no funciona en Postgres: Drizzle expande el array como una
+  // tupla ($1, $2) y `<> all(tupla)` es inválido. Un NOT IN con placeholders
+  // explícitos es equivalente y funciona igual en los dos motores.
+  const keepValues = sql.join(KEEP.map((value) => sql`${value}`), sql`, `);
+  const keepPredicate = KEEP.length > 0 ? sql`title not in (${keepValues})` : sql`true`;
 
   const retired = (await db.execute(sql`
     select id, title, sheet_url
       from ${table("tasks")}
      where coalesce(sheet_url, '') <> ''
-       and title <> all(${KEEP})
+       and ${keepPredicate}
      order by title
   `)) as unknown as Array<{ id: string; title: string; sheet_url: string }>;
 

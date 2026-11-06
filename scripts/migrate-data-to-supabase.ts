@@ -765,6 +765,54 @@ async function main(): Promise<void> {
         `GAP STATS FAIL — ${error instanceof Error ? error.message : error}`,
       );
     }
+  } else if (!dryRun && selected.some((spec) => spec.name === "initiative_delivery_daily")) {
+    // Modo liviano: NO se copió la proyección. Los baches se toman de la tabla
+    // chica del origen (`initiative_daily_gap_stats`, ~4.8k filas) y se
+    // escriben en la misma fila diaria del target. El histórico de números
+    // queda idéntico; el detalle de timeline viejo no se copia.
+    try {
+      const gapRows = (await lite.execute(`
+        select art_date, schema_id, rpc_username, bache_seconds, bache_count, computed_at
+          from initiative_daily_gap_stats
+      `)).rows as unknown as Array<{
+        art_date: string;
+        schema_id: string;
+        rpc_username: string;
+        bache_seconds: number;
+        bache_count: number;
+        computed_at: string;
+      }>;
+      const CHUNK = 500;
+      let updated = 0;
+      for (let i = 0; i < gapRows.length; i += CHUNK) {
+        const chunk = gapRows.slice(i, i + CHUNK);
+        const values = sql.join(
+          chunk.map(
+            (row) =>
+              sql`(${row.art_date}, ${row.schema_id}, ${row.rpc_username}, ${Number(row.bache_seconds)}, ${Number(row.bache_count)}, ${row.computed_at})`,
+          ),
+          sql`, `,
+        );
+        await db.execute(sql`
+          update ${sql.raw(`"${TRACKER_SCHEMA}"."initiative_delivery_daily"`)} as d
+             set bache_seconds = v.bache_seconds,
+                 bache_count = v.bache_count,
+                 computed_at = v.computed_at::timestamptz
+            from (values ${values}) as v(art_date, schema_id, rpc_username, bache_seconds, bache_count, computed_at)
+           where d.art_date = v.art_date::date
+             and d.schema_id = v.schema_id
+             and d.rpc_username = v.rpc_username
+        `);
+        updated += chunk.length;
+      }
+      console.log(
+        `GAP STATS — ${updated} filas de bache desde initiative_daily_gap_stats (sin proyección)`,
+      );
+    } catch (error) {
+      console.log(
+        `GAP STATS (gap stats) FAIL — ${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   // Refresh planner statistics for every copied table. Without this, Postgres

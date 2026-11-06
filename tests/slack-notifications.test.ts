@@ -13,7 +13,7 @@ import assert from "node:assert/strict"
 import type { Client } from "@libsql/client"
 
 import { assignTasks } from "@/lib/services/daily-tasks"
-import { buildAssignmentMessage, notifyAssignedTasks, isNotifyWindow, argHour, argWeekday } from "@/lib/services/slack-notifications"
+import { buildAssignmentMessage, buildFollowupMessage, notifyAssignedTasks, isNotifyWindow, argHour, argWeekday } from "@/lib/services/slack-notifications"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client
@@ -168,15 +168,27 @@ describe("message delivery", () => {
 
     assert.equal(
       buildAssignmentMessage("Juan Pérez", 1),
-      "¡Hola Juan Pérez! 🙌 Tenés 1 tarea nueva asignada en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>",
+      "¡Hola Juan Pérez! 🙌 Tenés 1 tarea nueva asignada en Gestión. La podes ver desde aca: <https://gestion-gk.vercel.app/mis-tareas>",
     )
     assert.equal(
       buildAssignmentMessage("María Gómez", 3),
-      "¡Hola María Gómez! 🙌 Tenés 3 tareas nuevas asignadas en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>",
+      "¡Hola María Gómez! 🙌 Tenés 3 tareas nuevas asignadas en Gestión. La podes ver desde aca: <https://gestion-gk.vercel.app/mis-tareas>",
     )
     const texts = postBodies().map((b) => (b as { text: string }).text)
     assert.ok(texts.some((t) => t.includes("¡Hola Juan Pérez! 🙌 Tenés 1 tarea nueva asignada en Gestión.")))
     assert.ok(texts.some((t) => t.includes("¡Hola María Gómez! 🙌 Tenés 3 tareas nuevas asignadas en Gestión.")))
+  })
+
+  it("uses APP_URL for the mis-tareas link", () => {
+    const previous = process.env.APP_URL
+    process.env.APP_URL = "https://example.test/"
+    try {
+      assert.ok(buildAssignmentMessage("Ana", 1).includes("<https://example.test/mis-tareas>"))
+      assert.ok(buildFollowupMessage(1, 0).includes("<https://example.test/mis-tareas>"))
+    } finally {
+      if (previous === undefined) delete process.env.APP_URL
+      else process.env.APP_URL = previous
+    }
   })
 
   it("prefers given_name + family_name, falls back to display_name", async () => {
@@ -208,7 +220,7 @@ describe("message delivery", () => {
     const body = JSON.parse(String(post.init.body)) as { channel: string; text: string; mrkdwn: boolean }
     assert.equal(body.channel, "U123")
     assert.equal(body.mrkdwn, true)
-    assert.ok(body.text.includes("tracker-gk.vercel.app/mis-tareas"))
+    assert.ok(body.text.includes("gestion-gk.vercel.app/mis-tareas"))
   })
 })
 

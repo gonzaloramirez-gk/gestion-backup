@@ -14,6 +14,7 @@
  * - No token (SLACK_BOT_TOKEN unset/empty) = silent skip (debug log), so
  *   dev/test environments work normally.
  */
+import { getAppUrl } from "@/lib/app-url"
 import { getPersonById } from "@/lib/db/repos/people-switch"
 import { recordAssignNotified } from "@/lib/db/repos/slack-assign-state-switch"
 import { todayISO } from "@/lib/domain/date"
@@ -86,17 +87,25 @@ export function isNotifyWindow(now: Date = new Date()): boolean {
  */
 export function buildAssignmentMessage(personName: string, count: number): string {
   const noun = count === 1 ? "1 tarea nueva asignada" : `${count} tareas nuevas asignadas`
-  return `¡Hola ${personName}! 🙌 Tenés ${noun} en Gestión. La podes ver desde aca: <https://tracker-gk.vercel.app/mis-tareas>`
+  return `¡Hola ${personName}! 🙌 Tenés ${noun} en Gestión. La podes ver desde aca: ${misTareasLink()}`
 }
 
-const MIS_TAREAS_LINK = "<https://tracker-gk.vercel.app/mis-tareas>"
+/**
+ * Absolute link to the employee area. Uses APP_URL so the same code points to
+ * the current deployment (the old hardcoded tracker-gk.vercel.app link kept
+ * sending people to the deprecated app after the cutover).
+ */
+function misTareasLink(): string {
+  const base = (getAppUrl() ?? "https://gestion-gk.vercel.app").replace(/\/+$/, "")
+  return `<${base}/mis-tareas>`
+}
 
 /**
  * Banco de variantes cortas para la 2da asignación del día en adelante —
  * sin volver a saludar. Se rota por índice (followups ya enviados % total).
  */
 export function buildFollowupMessage(count: number, variantIndex: number): string {
-  const link = MIS_TAREAS_LINK
+  const link = misTareasLink()
   const qty = count === 1 ? "1 tarea nueva" : `${count} tareas nuevas`
   const templates = [
     `Se te ha asignado ${count === 1 ? "una nueva tarea" : `${count} tareas nuevas`} en Gestión. La podes ver desde aca: ${link}`,

@@ -795,8 +795,8 @@ async function main(): Promise<void> {
         );
         await db.execute(sql`
           update ${sql.raw(`"${TRACKER_SCHEMA}"."initiative_delivery_daily"`)} as d
-             set bache_seconds = v.bache_seconds,
-                 bache_count = v.bache_count,
+             set bache_seconds = v.bache_seconds::double precision,
+                 bache_count = v.bache_count::integer,
                  computed_at = v.computed_at::timestamptz
             from (values ${values}) as v(art_date, schema_id, rpc_username, bache_seconds, bache_count, computed_at)
            where d.art_date = v.art_date::date

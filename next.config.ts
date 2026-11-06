@@ -20,6 +20,15 @@ const nextConfig: NextConfig = {
       bodySizeLimit: "40mb",
     },
   },
+  // El diccionario del wordle se lee con readFileSync en runtime, no con un
+  // import: sin esto el tracer de Next no lo mete en el bundle de las
+  // funciones y el juego queda sin palabras en producción (el deploy incluye
+  // los JSON, pero la función serverless no los encuentra en /var/task).
+  outputFileTracingIncludes: {
+    "/wordle": ["./data/wordle/**/*"],
+    "/mis-tareas/wordle": ["./data/wordle/**/*"],
+    "/api/wordle/*": ["./data/wordle/**/*"],
+  },
   // El service worker nunca debe quedar cacheado viejo: sin headers, /public
   // se sirve con `public, max-age=0` y el SW podría sobrevivir a deploys.
   // Combinado con `updateViaCache: "none"` en el registro, el navegador

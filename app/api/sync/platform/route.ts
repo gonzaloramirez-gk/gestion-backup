@@ -31,7 +31,11 @@ export const maxDuration = 300
  * (modo producción). `close: true` bypassa el gate de horario para el cierre
  * de las 18:10 ART. Gate normal: isWorkTime, salvo SYNC_ALL_DAY=1.
  */
-const MAX_PER_CALL = 25
+// 26 activas al 2026-11-06: el tope de 25 dejaba una iniciativa afuera en
+// TODAS las corridas (el endpoint siempre toma las primeras N). El presupuesto
+// de 240s y el maxDuration de 300s aguantan 30; si el catálogo crece más, el
+// loop corta por time-budget y reporta las que faltan.
+const MAX_PER_CALL = 30
 const LEASE_KEY = "lease:platform-sync"
 const LEASE_MINUTES = 5
 const DEFAULT_MAX_MS = 240_000

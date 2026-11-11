@@ -19,7 +19,7 @@
  * devolvía eventos `submitted` de metrics_data.task_events; esta devuelve la
  * tabla propia de la iniciativa, una fila por tarea con su estado final. Por
  * eso el sync normaliza la fila (normalizeDeliveredTaskRow) antes de tocar la
- * base: sólo se persisten las tareas `completed` (entregadas), el
+ * base: se persisten las tareas `completed` y `approved` (entregadas), el
  * `submitted_at` es `completed_at` y la duración es el span real
  * `completed_at − captured_at`.
  *

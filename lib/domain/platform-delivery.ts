@@ -65,6 +65,10 @@ export type InitiativeTaskTimeRow = {
  * cualquier otro estado queda afuera: es trabajo que todavía no se cerró y
  * además cambiaria de `completed_at` (y por lo tanto de id) al completarse.
  */
+/** Estados que cuentan como entrega: `completed` y `approved`. */
+export const DELIVERED_TASK_STATUSES = new Set<string>(["completed", "approved"])
+
+/** @deprecated usar DELIVERED_TASK_STATUSES. Se mantiene por compatibilidad. */
 export const DELIVERED_TASK_STATUS = "completed"
 
 /** FNV-1a de 32 bits (sin BigInt: el tsconfig apunta por debajo de ES2020). */
@@ -92,7 +96,7 @@ export function stableTaskEventId(parts: readonly string[]): number {
 /**
  * Traduce una fila de `get_task_times_from_schema` al contrato interno.
  * Devuelve null cuando la fila NO es una entrega (estado distinto de
- * `completed`, sin username o sin `completed_at` válido): esas filas se
+ * `completed` o `approved`, sin username o sin `completed_at` válido): esas filas se
  * descartan sin contarse como error.
  *
  * - `submitted_at` = `completed_at` (el día ART de la entrega).
@@ -110,7 +114,7 @@ export function normalizeDeliveredTaskRow(
   schemaId: string,
 ): InitiativeTaskTimeRow | null {
   const status = String(row.status ?? "").trim().toLowerCase()
-  if (status !== DELIVERED_TASK_STATUS) return null
+  if (!DELIVERED_TASK_STATUSES.has(status)) return null
 
   const username = String(row.assignee_username ?? "").trim()
   if (username.length === 0) return null

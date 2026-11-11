@@ -1,3 +1,17 @@
 {
-  "crons": []
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [],
+  "redirects": [
+    {
+      "source": "/:path((?!api/analytics).*)",
+      "destination": "https://gestion-gk.vercel.app/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "tracker-gk\\.vercel\\.app"
+        }
+      ],
+      "permanent": false
+    }
+  ]
 }

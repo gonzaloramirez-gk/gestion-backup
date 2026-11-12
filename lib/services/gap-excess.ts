@@ -230,7 +230,11 @@ export async function loadSupabaseExcessBucketsForPersonDate(
   if (own.length === 0) return emptyExcessBuckets()
   const intervals: TaskInterval[] = []
   for (const winner of dedupeDeliveries(own)) {
-    const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+    const interval = toInterval(
+      winner.submitted_at,
+      winner.duration_seconds,
+      (winner as { session_submits_ms?: readonly number[] }).session_submits_ms,
+    )
     if (interval) intervals.push(interval)
   }
   const coverWindows = await loadSupabaseCoverageForPersonDate(cleanPersonId, schemaId, date)

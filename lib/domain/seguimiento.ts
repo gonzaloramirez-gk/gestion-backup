@@ -46,6 +46,15 @@ export type DeliveryLike = {
   rpc_username?: string | null
   /** Initiative display name from the catalog join (absent = unknown). */
   initiative_name?: string | null
+  /**
+   * Submits (ms epoch) de la sesión con el MISMO arranque: la plataforma mide
+   * la duración de cada entrega desde el `captured_at` de la tarea, así que una
+   * tarea batch (capturada una vez, entregada N veces) produce N filas con el
+   * mismo `startMs`. `collapseSameStartSessions` deja UNA fila envolvente y
+   * anota acá los submits del clúster para que el motor de baches sepa que la
+   * sesión tuvo actividad interna. Ausente = fila normal (una sola entrega).
+   */
+  session_submits_ms?: readonly number[]
 }
 
 /** La RPC trae duration_seconds como STRING numérico — parseo en el borde. */
@@ -111,6 +120,7 @@ export function collapseSameStartSessions<T extends DeliveryLike>(rows: T[]): T[
     else candidates.set(key, [candidate])
   }
   const dropped = new Set<number>()
+  const keptSubmits = new Map<number, number[]>()
   for (const list of candidates.values()) {
     if (list.length < 2) continue
     const ordered = [...list].sort((a, b) => a.startMs - b.startMs)
@@ -131,6 +141,12 @@ export function collapseSameStartSessions<T extends DeliveryLike>(rows: T[]): T[
         for (const item of cluster) {
           if (item !== keep) dropped.add(item.index)
         }
+        // La sesión batch conserva sus submits internos: el motor de baches los
+        // necesita para no marcar "En tarea" un tramo con actividad real.
+        const submits = [...new Set(cluster.map((item) => item.submittedMs))].sort(
+          (a, b) => a - b,
+        )
+        keptSubmits.set(keep.index, submits)
       }
       cluster = []
     }
@@ -141,8 +157,18 @@ export function collapseSameStartSessions<T extends DeliveryLike>(rows: T[]): T[
     }
     flush()
   }
-  if (dropped.size === 0) return rows
-  return rows.filter((_, index) => !dropped.has(index))
+  if (dropped.size === 0 && keptSubmits.size === 0) return rows
+  const out: T[] = []
+  for (let index = 0; index < rows.length; index += 1) {
+    if (dropped.has(index)) continue
+    const submits = keptSubmits.get(index)
+    if (!submits || submits.length < 2) {
+      out.push(rows[index])
+      continue
+    }
+    out.push(Object.assign({}, rows[index], { session_submits_ms: submits }) as T)
+  }
+  return out
 }
 
 /**
@@ -183,7 +209,15 @@ export function dedupeDeliveries<T extends DeliveryLike>(rows: T[]): T[] {
   return collapseSameStartSessions([...best.values()])
 }
 
-export type TaskInterval = { startMs: number; endMs: number }
+export type TaskInterval = {
+  startMs: number
+  endMs: number
+  /**
+   * Submits internos de una sesión batch (ver `DeliveryLike.session_submits_ms`).
+   * `buildNetGaps` los usa para no marcar "En tarea" una sesión con actividad.
+   */
+  sessionSubmitsMs?: readonly number[]
+}
 
 /**
  * Inicio derivado de una entrega: submitted_at − duration_seconds.
@@ -198,12 +232,20 @@ export type TaskInterval = { startMs: number; endMs: number }
  * Mismo criterio de "los segundos-del-día no son comparables entre días" que
  * ya aplican `isIdleSpan`, `getLunchOverlapSeconds` y el guard del splitter.
  */
-export function toInterval(submittedAt: string, durationSeconds: number): TaskInterval | null {
+export function toInterval(
+  submittedAt: string,
+  durationSeconds: number,
+  sessionSubmitsMs?: readonly number[],
+): TaskInterval | null {
   const endMs = new Date(submittedAt).getTime()
   if (Number.isNaN(endMs)) return null
   const startMs = endMs - Math.max(0, durationSeconds) * 1000
   if (artDayUtcMidnightMs(startMs) !== artDayUtcMidnightMs(endMs)) return null
-  return { startMs, endMs }
+  const interval: TaskInterval = { startMs, endMs }
+  if (sessionSubmitsMs && sessionSubmitsMs.length > 0) {
+    interval.sessionSubmitsMs = sessionSubmitsMs
+  }
+  return interval
 }
 
 /**
@@ -314,7 +356,7 @@ export function aggregateMemberDeliveries<T extends DeliveryLike>(
   const promedio = durations.reduce((acc, d) => acc + d, 0) / durations.length
   const intervals: TaskInterval[] = []
   for (const row of unique) {
-    const interval = toInterval(row.submitted_at, row.duration_seconds)
+    const interval = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
     if (interval) intervals.push(interval)
   }
   // Última entrega: MAX sobre las filas DEDUPLICADAS con fecha válida
@@ -824,6 +866,11 @@ export type NetGapInput = {
   source?: string | null
   /** Nombre display de la iniciativa (para etiquetas "Rotación: X → Y"). */
   initiativeName?: string | null
+  /**
+   * Submits internos de una sesión batch (ver `TaskInterval`). El self "En
+   * tarea" se suprime cuando la sesión tuvo actividad interna regular.
+   */
+  sessionSubmitsMs?: readonly number[]
 }
 
 /** Fuente canónica de un lado de una transición ("Planilla"/"Supabase"). */
@@ -1066,7 +1113,7 @@ export function isIdleCoverSpan(
  * ventanas lunch/break.
  */
 export function shouldEmitIntraGap(
-  interval: Pick<NetGapInput, "startMs" | "endMs" | "key">,
+  interval: Pick<NetGapInput, "startMs" | "endMs" | "key" | "sessionSubmitsMs">,
   all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs" | "key">>,
 ): boolean {
   const { startMs, endMs } = interval
@@ -1074,6 +1121,7 @@ export function shouldEmitIntraGap(
   if ((endMs - startMs) / 1000 < BACHE_MIN_SECONDS) return false
   if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
   if (isIdleSpan(interval, all)) return false // el idle ya emite por su vía
+  if (hasSessionActivity(interval, BACHE_MIN_SECONDS)) return false
   for (const other of all) {
     if (other === (interval as object)) continue
     if (other.startMs === startMs && other.endMs === endMs) continue
@@ -1157,8 +1205,33 @@ export function netTaskSeconds(startMs: number, endMs: number): number {
  * ventanas sheets (su intra lo owns buildGapDetails). Overlaps con otras
  * tareas NO la descalifican: cada tarea larga cuenta por sí misma.
  */
+/**
+ * Una sesión con el mismo arranque que tuvo submits internos regulares no es un
+ * "En tarea": el tramo está cubierto por entregas aunque el dedupe haya
+ * colapsado la fila a su envolvente. Devuelve true cuando el hueco máximo entre
+ * checkpoints (arranque + submits internos + fin) queda por debajo del umbral.
+ */
+function hasSessionActivity(
+  interval: Pick<NetGapInput, "startMs" | "endMs" | "sessionSubmitsMs">,
+  thresholdSeconds: number,
+): boolean {
+  const submits = interval.sessionSubmitsMs
+  if (!submits || submits.length < 2) return false
+  const points = [interval.startMs]
+  for (const ms of submits) {
+    if (Number.isFinite(ms) && ms > interval.startMs && ms < interval.endMs) points.push(ms)
+  }
+  points.sort((a, b) => a - b)
+  let maxGapMs = interval.endMs - points[points.length - 1]
+  for (let i = 1; i < points.length; i += 1) {
+    const gap = points[i] - points[i - 1]
+    if (gap > maxGapMs) maxGapMs = gap
+  }
+  return maxGapMs < thresholdSeconds * 1000
+}
+
 export function isSelfBache(
-  interval: Pick<NetGapInput, "startMs" | "endMs" | "key">,
+  interval: Pick<NetGapInput, "startMs" | "endMs" | "key" | "sessionSubmitsMs">,
   all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs" | "key">>,
   thresholdSeconds: number = BACHE_MIN_SECONDS,
 ): boolean {
@@ -1166,6 +1239,7 @@ export function isSelfBache(
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false
   if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
   if (isIdleSpan(interval, all)) return false
+  if (hasSessionActivity(interval, thresholdSeconds)) return false
   return netTaskSeconds(startMs, endMs) >= thresholdSeconds
 }
 
@@ -1543,6 +1617,7 @@ export function buildNetGaps(
     if (idle.has(i)) return false
     return netTaskSeconds(sorted[i].startMs, sorted[i].endMs) >= selfThresholdSeconds &&
       !isIdleSpan(sorted[i], sorted) &&
+      !hasSessionActivity(sorted[i], selfThresholdSeconds) &&
       !(typeof sorted[i].key === "string" && (sorted[i].key as string).startsWith(SHEETS_INITIATIVE_PREFIX))
   }
 
@@ -1882,34 +1957,49 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   if (rows.length === 0) return empty
 
   const unique = dedupeDeliveries(rows)
-  const withMs: Array<{ row: T; startMs: number; endMs: number }> = []
+  const withMs: Array<{
+    row: T
+    startMs: number
+    endMs: number
+    sessionSubmitsMs?: readonly number[]
+  }> = []
   for (const row of unique) {
-    const interval = toInterval(row.submitted_at, row.duration_seconds)
+    const interval = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
     if (!interval) continue
-    withMs.push({ row, startMs: interval.startMs, endMs: interval.endMs })
+    withMs.push({
+      row,
+      startMs: interval.startMs,
+      endMs: interval.endMs,
+      ...(interval.sessionSubmitsMs ? { sessionSubmitsMs: interval.sessionSubmitsMs } : null),
+    })
   }
   if (withMs.length === 0) return empty
   withMs.sort((a, b) => a.startMs - b.startMs)
 
   const allMs = withMs.map(({ startMs, endMs }) => ({ startMs, endMs }))
-  const intervals: DayTimelineInterval[] = withMs.map(({ row, startMs, endMs }) => {
-    const idle = isIdleSpan({ startMs, endMs }, allMs)
-    const net = netTaskSeconds(startMs, endMs)
-    const self = !idle && net >= BACHE_MIN_SECONDS &&
-      !(typeof (row.schema_id ?? null) === "string" && ((row.schema_id ?? "") as string).startsWith(SHEETS_INITIATIVE_PREFIX))
-    return {
-      taskId: row.task_id,
-      startIso: new Date(startMs).toISOString(),
-      endIso: new Date(endMs).toISOString(),
-      durationSeconds: row.duration_seconds,
-      attemptNumber: row.attempt_number,
-      schemaId: row.schema_id ?? null,
-      initiativeName: row.initiative_name ?? null,
-      isBache: self,
-      isIdle: idle,
-      netSeconds: net,
-    }
-  })
+  const intervals: DayTimelineInterval[] = withMs.map(
+    ({ row, startMs, endMs, sessionSubmitsMs }) => {
+      const idle = isIdleSpan({ startMs, endMs }, allMs)
+      const net = netTaskSeconds(startMs, endMs)
+      const self = isSelfBache(
+        { startMs, endMs, key: row.schema_id ?? null, sessionSubmitsMs },
+        allMs,
+        BACHE_MIN_SECONDS,
+      )
+      return {
+        taskId: row.task_id,
+        startIso: new Date(startMs).toISOString(),
+        endIso: new Date(endMs).toISOString(),
+        durationSeconds: row.duration_seconds,
+        attemptNumber: row.attempt_number,
+        schemaId: row.schema_id ?? null,
+        initiativeName: row.initiative_name ?? null,
+        isBache: self,
+        isIdle: idle,
+        netSeconds: net,
+      }
+    },
+  )
 
   // Detección sobre intervalos reales (el merge < 2 min es solo visual).
   const switches = detectInitiativeSwitches(
@@ -1926,12 +2016,13 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   // (micros incluidos + self >=600); coveredBySwitch sigue siendo solo flag
   // visual acá (NO toca los totales — ver buildUnifiedDayTimeline).
   const net = buildNetGaps(
-    withMs.map(({ startMs, endMs, row }) => ({
+    withMs.map(({ startMs, endMs, row, sessionSubmitsMs }) => ({
       startMs,
       endMs,
       key: row.schema_id ?? null,
       source: "supabase",
       initiativeName: row.initiative_name ?? null,
+      ...(sessionSubmitsMs ? { sessionSubmitsMs } : null),
     })),
     {
       thresholdSeconds: 0,
@@ -2189,18 +2280,24 @@ export type UnifiedInterval = {
    */
   workSeconds: number
   /**
-   * Remanente intra de planilla (`net − M`) a emitir como gap en el stream
+   * Remanente intra de planilla (`net - M`) a emitir como gap en el stream
    * canónico: `workSeconds + intraRemainderSeconds = net` (sin doble conteo ni
    * minutos faltantes). Ausente/0 = sin remanente (Supabase o fila `net <= M`).
    */
   intraRemainderSeconds?: number
+  /**
+   * Submits internos de una sesión batch (Supabase) - ver
+   * `DeliveryLike.session_submits_ms`. Lo consume `buildNetGaps` para no marcar
+   * "En tarea" una sesión con actividad interna.
+   */
+  sessionSubmitsMs?: readonly number[]
 }
 
 /** Entregas Supabase → intervalos unificados (dedupe + inicio derivado). */
 export function supabaseRowsToUnified<T extends DeliveryLike>(rows: T[]): UnifiedInterval[] {
   const out: UnifiedInterval[] = []
   for (const row of dedupeDeliveries(rows)) {
-    const interval = toInterval(row.submitted_at, row.duration_seconds)
+    const interval = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
     if (!interval) continue
     out.push({
       startMs: interval.startMs,
@@ -2211,6 +2308,7 @@ export function supabaseRowsToUnified<T extends DeliveryLike>(rows: T[]): Unifie
       initiativeName: row.initiative_name ?? null,
       durationSeconds: row.duration_seconds,
       attemptNumber: row.attempt_number,
+      ...(interval.sessionSubmitsMs ? { sessionSubmitsMs: interval.sessionSubmitsMs } : null),
       // Plataforma no tiene intra: el intervalo ES el trabajo.
       workSeconds: row.duration_seconds,
     })
@@ -2366,6 +2464,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       key: item.initiativeKey,
       source: item.source,
       initiativeName: item.initiativeName,
+      ...(item.sessionSubmitsMs ? { sessionSubmitsMs: item.sessionSubmitsMs } : null),
     })),
     {
       thresholdSeconds: 0,

@@ -901,7 +901,11 @@ export async function buildDailyReport(
       date: artDate,
       intervals: dedupeDeliveries(rows)
         .map((row) => {
-          const interval = toInterval(row.submitted_at, row.duration_seconds)
+          const interval = toInterval(
+            row.submitted_at,
+            row.duration_seconds,
+            (row as { session_submits_ms?: readonly number[] }).session_submits_ms,
+          )
           if (!interval) return null
           return {
             ...interval,

@@ -41,6 +41,12 @@ export type DeliveryDailyRawRow = {
   submitted_at: string
   duration_seconds: number
   attempt_number: number
+  /**
+   * Transitorio (no es columna): lo setea `dedupeDeliveries` en la fila
+   * envolvente de una sesión batch con el mismo arranque. Lo consume el motor
+   * de baches para no marcar "En tarea" un tramo con submits internos.
+   */
+  session_submits_ms?: readonly number[]
 }
 
 /** One folded `(art_date, schema_id, normalized username)` aggregate row. */
@@ -274,7 +280,11 @@ export function foldDeliveryGapStats(
     const winners = dedupeDeliveries(group.rows)
     const intervals: TaskInterval[] = []
     for (const winner of winners) {
-      const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+      const interval = toInterval(
+        winner.submitted_at,
+        winner.duration_seconds,
+        winner.session_submits_ms,
+      )
       if (interval) intervals.push(interval)
     }
     const perSchema = coverage?.get(gapCoverageKey(group.art_date, group.rpc_username))
@@ -450,7 +460,11 @@ export function foldDeliveryExcessBuckets(
   for (const group of groups.values()) {
     const intervals: TaskInterval[] = []
     for (const winner of dedupeDeliveries(group.rows)) {
-      const interval = toInterval(winner.submitted_at, winner.duration_seconds)
+      const interval = toInterval(
+        winner.submitted_at,
+        winner.duration_seconds,
+        winner.session_submits_ms,
+      )
       if (interval) intervals.push(interval)
     }
     // Modelo cortito (bache-overtime-in-tarea 2026-09-30): piso M (`G <= M`

@@ -45,10 +45,10 @@ const PAIR_B = delivery({
   duration_seconds: 1058,
 })
 
-function intervalsOf(rows: DeliveryLike[]): Array<{ startMs: number; endMs: number }> {
-  const out: Array<{ startMs: number; endMs: number }> = []
+function intervalsOf(rows: DeliveryLike[]): Array<{ startMs: number; endMs: number; sessionSubmitsMs?: readonly number[] }> {
+  const out: Array<{ startMs: number; endMs: number; sessionSubmitsMs?: readonly number[] }> = []
   for (const row of rows) {
-    const interval = toInterval(row.submitted_at, row.duration_seconds)
+    const interval = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
     if (interval) out.push(interval)
   }
   return out
@@ -111,5 +111,47 @@ describe("collapseSameStartSessions (doble bache 2026-10-15)", () => {
     assert.equal(collapsed.length, 1)
     assert.equal(collapsed[0].task_id, "c3")
     assert.equal(collapseSameStartSessions(collapsed).length, 1)
+  })
+
+  it("una tarea BATCH con submits internos regulares no es 'En tarea'", () => {
+    // Caso real 2026-11-12 (ext_macabero): la tarea se abrió una vez y entregó
+    // un resultado cada ~2 min. Sin los checkpoints, el envelope de 12 min
+    // quedaba como un self falso.
+    const startMs = Date.parse("2026-11-12T15:06:18.000Z")
+    const rows = [2, 4, 6, 8, 10, 12].map((minutes, index) =>
+      delivery({
+        task_id: `batch-${index}`,
+        submitted_at: new Date(startMs + minutes * 60_000).toISOString(),
+        duration_seconds: minutes * 60,
+      }),
+    )
+    const collapsed = dedupeDeliveries(rows)
+    assert.equal(collapsed.length, 1)
+    assert.deepEqual(collapsed[0].session_submits_ms, [
+      startMs + 2 * 60_000,
+      startMs + 4 * 60_000,
+      startMs + 6 * 60_000,
+      startMs + 8 * 60_000,
+      startMs + 10 * 60_000,
+      startMs + 12 * 60_000,
+    ])
+    const net = buildNetGaps(intervalsOf(collapsed), { thresholdSeconds: 600 })
+    assert.equal(net.counted.filter((gap) => gap.kind === "self").length, 0)
+    assert.equal(net.totalSeconds, 0)
+  })
+
+  it("un silencio >=10 min dentro de la sesión sigue contando como bache", () => {
+    const startMs = Date.parse("2026-11-12T15:00:00.000Z")
+    const rows = [2, 4, 16].map((minutes, index) =>
+      delivery({
+        task_id: `silent-${index}`,
+        submitted_at: new Date(startMs + minutes * 60_000).toISOString(),
+        duration_seconds: minutes * 60,
+      }),
+    )
+    const net = buildNetGaps(intervalsOf(dedupeDeliveries(rows)), { thresholdSeconds: 600 })
+    const selves = net.counted.filter((gap) => gap.kind === "self")
+    assert.equal(selves.length, 1)
+    assert.equal(selves[0].seconds, 16 * 60)
   })
 })

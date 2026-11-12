@@ -110,4 +110,22 @@ describe("modal de seguimiento — sesiones con el mismo arranque", () => {
 
     assert.equal(result.gaps.length, 2)
   })
+
+  it("una tarea batch con submits internos regulares no lista baches", () => {
+    // Caso real 2026-11-12 (ext_macabero): una tarea abierta una sola vez con
+    // un resultado cada ~2 min. El envelope de 12 min no es "En tarea".
+    const startMs = Date.parse("2026-11-12T15:06:18.000Z")
+    const rows = [2, 4, 6, 8, 10, 12].map((minutes, index) =>
+      delivery({
+        task_id: `batch-${index}`,
+        submitted_at: new Date(startMs + minutes * 60_000).toISOString(),
+        duration_seconds: minutes * 60,
+      }),
+    )
+
+    const result = buildSingleModalGaps(rows, DAY, [], [], [])
+
+    assert.equal(result.gaps.length, 0)
+    assert.equal(result.totals.totalNetSeconds, 0)
+  })
 })

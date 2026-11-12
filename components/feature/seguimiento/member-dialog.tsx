@@ -247,7 +247,11 @@ export function buildSingleModalGaps(
   type BuiltInterval = { startMs: number; endMs: number; key: string | null; source: string; initiativeName: string | null; taskId: string }
   const intervals: BuiltInterval[] = []
   for (const row of uniqueRows) {
-    const iv = toInterval(row.submitted_at, row.duration_seconds)
+    const iv = toInterval(
+      row.submitted_at,
+      row.duration_seconds,
+      (row as { session_submits_ms?: readonly number[] }).session_submits_ms,
+    )
     if (!iv) continue
     intervals.push({
       ...iv,
@@ -1352,7 +1356,11 @@ export function toTaskViews(
   }
   const views: Array<Omit<TaskView, "gapAfterSeconds" | "gapAfterFromHM" | "gapAfterToHM" | "gapAfterLunchExcludedSeconds" | "gapAfterBreakExcludedSeconds" | "gapAfterPauseCuts" | "gapAfterFrom" | "gapAfterTo" | "gapAfterIsRotation" | "gapAfterCrossSource" | "gapAfterRotationLabel" | "gapAfterCrossLabel" | "autoBreakSeconds" | "gapAfterAutoBreakSeconds" | "gapAfterCoveredByInitiative"> & { startMs: number; endMs: number; netSeconds: number; schemaId: string | null; initiativeName: string | null }> = []
   for (const item of unique) {
-    const interval = toInterval(item.submitted_at, item.duration_seconds)
+    const interval = toInterval(
+      item.submitted_at,
+      item.duration_seconds,
+      (item as { session_submits_ms?: readonly number[] }).session_submits_ms,
+    )
     if (!interval) continue
     const net = netTaskSeconds(interval.startMs, interval.endMs)
     views.push({

@@ -548,6 +548,12 @@ export type DayTimelineGap = {
    * justificado lo resuelve la UI). Ausente/false = pendiente.
    */
   justified?: boolean
+  /**
+   * Minutos justificados de ESTA ventana (spec partial-justify). Ausente =
+   * legado booleano: los totales caen a ventana completa. Con el valor, el
+   * header/footer descuentan solo lo justificado (25′ de 43′ → 25′, no 43′).
+   */
+  justifiedMinutes?: number | null
   /** Autor de la justificación (username, para el tooltip "por X · fecha"). */
   justifiedBy?: string | null
   /** Fecha de la justificación (YYYY-MM-DD, para el tooltip). */
@@ -1799,6 +1805,12 @@ export type TimelineJustifiedOptions = {
   date?: string | null
   /** Set de view-keys justificadas; null/ausente = sin justificados. */
   justifiedKeys?: ReadonlySet<string> | null
+  /**
+   * Minutos justificados por view-key (spec partial-justify): la MISMA clave
+   * que `justifiedKeys`. Sin esto el header/footer solo ven el booleano y
+   * cuentan la ventana ENTERA como justificada (25′ de 43′ aparecía como 43′).
+   */
+  justifiedMinutes?: ReadonlyMap<string, number> | null
   /** Autor por view-key (para el tooltip "por X · fecha"); ausente = sin autor. */
   justifiedMeta?: ReadonlyMap<string, { authorName: string | null }> | null
 }
@@ -1963,6 +1975,36 @@ export function unionCoverNames(
  * `totals.gapSeconds` — van a `totals.coveredGapSeconds`. Sin la opción el
  * resultado es EXACTAMENTE el de siempre.
  */
+/**
+ * Minutos justificados y autor de un gap de timeline. La ventana PADRE manda
+ * cuando el gap es un tramo partido por pausas (misma identidad que usa el
+ * motor): `justifiedKeys` ya hacía ese fallback; los minutos tienen que
+ * seguirlo o un parcial de la ventana padre se pierde en el header.
+ */
+function justifiedGapDetails(
+  gap: { fromMs: number; toMs: number; gapGroupFromMs?: number; gapGroupToMs?: number },
+  opts:
+    | {
+        date?: string | null
+        justifiedMinutes?: ReadonlyMap<string, number> | null
+        justifiedMeta?: ReadonlyMap<string, { authorName: string | null }> | null
+      }
+    | undefined,
+): { meta: { authorName: string | null } | null; minutes: number | null } {
+  if (!opts?.date) return { meta: null, minutes: null }
+  const key = justifiedGapViewKey(opts.date, artMsToHHMM(gap.fromMs), artMsToHHMM(gap.toMs))
+  const parentKey =
+    gap.gapGroupFromMs !== undefined && gap.gapGroupToMs !== undefined
+      ? justifiedGapViewKey(opts.date, artMsToHHMM(gap.gapGroupFromMs), artMsToHHMM(gap.gapGroupToMs))
+      : null
+  const at = <V>(map: ReadonlyMap<string, V> | null | undefined): V | null =>
+    map?.get(key) ?? (parentKey !== null ? map?.get(parentKey) ?? null : null)
+  return {
+    meta: at(opts.justifiedMeta) ?? null,
+    minutes: at(opts.justifiedMinutes) ?? null,
+  }
+}
+
 export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: TimelineOptions): DayTimeline {
   const empty: DayTimeline = {
     intervals: [],
@@ -2052,11 +2094,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   )
   const gaps: DayTimelineGap[] = net.raw.map((g) => {
     const justified = g.justifiedSeconds > 0
-    const viewKey =
-      opts?.justifiedKeys && opts?.date
-        ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
-        : null
-    const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
+    const { meta, minutes: justifiedMinutes } = justifiedGapDetails(g, opts)
     return {
     fromIso: new Date(g.fromMs).toISOString(),
     toIso: new Date(g.toMs).toISOString(),
@@ -2109,6 +2147,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     ...(justified
       ? {
           justified: true as const,
+          ...(typeof justifiedMinutes === "number" ? { justifiedMinutes } : null),
           justifiedBy: meta?.authorName ?? null,
           justifiedDate: opts?.date ?? null,
         }
@@ -2534,11 +2573,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
     // solape real viaja en `net.coverageHits` como tramos aparte; el hueco
     // conserva solo lo no cubierto.
     const justified = g.justifiedSeconds > 0
-    const viewKey =
-      opts?.justifiedKeys && opts?.date
-        ? justifiedGapViewKey(opts.date, artMsToHHMM(g.fromMs), artMsToHHMM(g.toMs))
-        : null
-    const meta = viewKey ? opts?.justifiedMeta?.get(viewKey) ?? null : null
+    const { meta, minutes: justifiedMinutes } = justifiedGapDetails(g, opts)
     return {
       fromIso: new Date(g.fromMs).toISOString(),
       toIso: new Date(g.toMs).toISOString(),
@@ -2580,6 +2615,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       ...(justified
         ? {
             justified: true as const,
+            ...(typeof justifiedMinutes === "number" ? { justifiedMinutes } : null),
             justifiedBy: meta?.authorName ?? null,
             justifiedDate: opts?.date ?? null,
           }
@@ -2666,7 +2702,10 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
         ? justifiedGapViewKey(opts.date, artMsToHHMM(item.startMs), artMsToHHMM(item.endMs))
         : null
     const justified = viewKey !== null && opts?.justifiedKeys?.has(viewKey) === true
-    const meta = viewKey !== null ? opts?.justifiedMeta?.get(viewKey) ?? null : null
+    const { meta, minutes: justifiedMinutes } = justifiedGapDetails(
+      { fromMs: item.startMs, toMs: item.endMs },
+      opts,
+    )
     gaps.push({
       fromIso: new Date(item.startMs).toISOString(),
       toIso: new Date(item.endMs).toISOString(),
@@ -2681,6 +2720,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       ...(justified
         ? {
             justified: true as const,
+            ...(typeof justifiedMinutes === "number" ? { justifiedMinutes } : null),
             justifiedBy: meta?.authorName ?? null,
             justifiedDate: opts?.date ?? null,
           }

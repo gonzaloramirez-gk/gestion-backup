@@ -249,6 +249,10 @@ export function timelinePauseReconcile(
             ? `${gap.gapGroupFromMs}|${gap.gapGroupToMs}`
             : null,
         justified: gap.justified === true,
+        // Minutes-aware (spec partial-justify): el booleano solo dice que hay
+        // justificación; sin los minutos el header contaba la ventana ENTERA
+        // como justificada (25′ de 43′ aparecía como 43′).
+        ...(typeof gap.justifiedMinutes === "number" ? { justifiedMinutes: gap.justifiedMinutes } : null),
         // Remanente intra (`net − M`, sheets): el piso de tolerancia no se
         // vuelve a aplicar (mismo flag que el header de planilla).
         ...(gap.alreadyNetted === true ? { alreadyNetted: true } : null),

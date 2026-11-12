@@ -27,6 +27,7 @@ import {
   timelineGapPaint,
   timelineGapSplit,
   timelineGapTooltip,
+  timelinePauseReconcile,
 } from "@/components/feature/seguimiento/member-timeline"
 import { createJustification } from "@/lib/db/repos/gap-justifications"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
@@ -107,6 +108,28 @@ describe("timeline justificada azul — Supabase (puro)", () => {
     const timeline = buildDayTimeline(rows, { date: DAY, justifiedKeys: keys })
     assert.equal(timeline.gaps[0].justified, undefined)
     assert.ok(timelineGapPaint(timeline.gaps[0]).bar.includes("amber"))
+  })
+
+  it("parcial: 10′ de 15′ justificados dejan 5′ pendientes en el header", () => {
+    // Caso real 2026-11-12 (Santiago Salinas): se justificaron 25′ de 43′ y el
+    // header contaba la ventana entera como justificada porque la timeline
+    // viajaba con el booleano y sin los minutos.
+    const rows = [delivery("t1", 10, 6, 60), delivery("t2", 10, 22, 60)]
+    const key = "2026-09-08|10:06|10:21"
+    const timeline = buildDayTimeline(rows, {
+      date: DAY,
+      justifiedKeys: new Set([key]),
+      justifiedMinutes: new Map([[key, 10]]),
+      justifiedMeta: new Map([[key, { authorName: "sup" }]]),
+    })
+    const gap = timeline.gaps[0]
+    assert.equal(gap.justified, true)
+    assert.equal(gap.justifiedMinutes, 10)
+    const reconcile = timelinePauseReconcile(timeline, 0)
+    assert.equal(reconcile.justifiedBacheSeconds, 10 * 60)
+    assert.equal(reconcile.pendingBacheSeconds, 5 * 60)
+    assert.equal(reconcile.justifiedTotalSeconds, 10 * 60)
+    assert.equal(reconcile.pendingCountedSeconds, 5 * 60)
   })
 })
 

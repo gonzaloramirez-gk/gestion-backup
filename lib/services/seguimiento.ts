@@ -750,7 +750,14 @@ export async function buildDailyReport(
   // `windowJustifiedByPerson` (WU5): la MISMA query alimenta el aporte
   // minutes-aware de cada ventana (suma apilada por persona+ventana), que el
   // bache canónico descuenta — idéntico al overview (R-STACK "Se suman").
-  const justifiedByPerson = new Map<string, { keys: Set<string>; meta: Map<string, { authorName: string | null }> }>()
+  const justifiedByPerson = new Map<
+    string,
+    {
+      keys: Set<string>
+      meta: Map<string, { authorName: string | null }>
+      minutes: Map<string, number>
+    }
+  >()
   const windowJustifiedByPerson = new Map<string, number>()
   if (schemaId) {
     try {
@@ -759,16 +766,18 @@ export async function buildDailyReport(
         if (!j.personId) continue
         let entry = justifiedByPerson.get(j.personId)
         if (!entry) {
-          entry = { keys: new Set(), meta: new Map() }
+          entry = { keys: new Set(), meta: new Map(), minutes: new Map() }
           justifiedByPerson.set(j.personId, entry)
         }
         const key = justifiedGapViewKey(j.gapDate, j.windowFrom, j.windowTo)
+        const minutes = Math.max(0, Math.round(Number(j.minutes)))
         entry.keys.add(key)
         if (!entry.meta.has(key)) entry.meta.set(key, { authorName: j.authorName })
+        entry.minutes.set(key, (entry.minutes.get(key) ?? 0) + minutes)
         const stackedKey = `${j.personId}|${normalizeGapHM(j.windowFrom)}|${normalizeGapHM(j.windowTo)}`
         windowJustifiedByPerson.set(
           stackedKey,
-          (windowJustifiedByPerson.get(stackedKey) ?? 0) + Math.max(0, Math.round(Number(j.minutes))),
+          (windowJustifiedByPerson.get(stackedKey) ?? 0) + minutes,
         )
       }
     } catch {
@@ -845,7 +854,13 @@ export async function buildDailyReport(
         ? null
         : buildDayTimeline(rows, {
             date: artDate,
-            ...(justified ? { justifiedKeys: justified.keys, justifiedMeta: justified.meta } : null),
+            ...(justified
+              ? {
+                  justifiedKeys: justified.keys,
+                  justifiedMeta: justified.meta,
+                  justifiedMinutes: justified.minutes,
+                }
+              : null),
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
             ...(busy.length > 0 ? { busy } : null),
           })
@@ -2147,15 +2162,18 @@ export async function getMemberDayTimeline(
       return buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) })
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
+    const minutes = new Map<string, number>()
     for (const j of actives) {
       const key = justifiedGapViewKey(j.gapDate, j.windowFrom, j.windowTo)
       keys.add(key)
       if (!meta.has(key)) meta.set(key, { authorName: j.authorName })
+      minutes.set(key, (minutes.get(key) ?? 0) + Math.max(0, Math.round(Number(j.minutes))))
     }
     return buildDayTimeline(deliveries, {
         date: artDate,
         justifiedKeys: keys,
         justifiedMeta: meta,
+        justifiedMinutes: minutes,
         ...(withExternal ?? {}),
         ...(withBusy ?? {}),
       })

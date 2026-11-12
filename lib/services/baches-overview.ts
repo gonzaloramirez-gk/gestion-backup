@@ -2182,14 +2182,14 @@ async function buildSupabaseBaches(
       // post-split).
       const intervals = rows
         .map((r) => {
-          const iv = toInterval(r.submitted_at, r.duration_seconds)
+          const iv = toInterval(r.submitted_at, r.duration_seconds, (r as { session_submits_ms?: readonly number[] }).session_submits_ms)
           if (!iv) return null
           // Key/nombre para la transición canónica (en este grupo todos
           // comparten schema: nunca hay rotación intra-grupo, pero el
           // passthrough queda cableado para la UI sin tocar totales).
           return { ...iv, key: r.schema_id, source: "supabase", initiativeName: r.initiative_name ?? null }
         })
-        .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
+        .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null; sessionSubmitsMs?: readonly number[] } => iv !== null)
         .sort((a, b) => a.startMs - b.startMs);
       const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? [];
       const net = buildNetGaps(intervals, {

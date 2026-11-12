@@ -495,13 +495,13 @@ async function getSupabaseBacheWindows(
     if (artDay < desde || artDay > hasta) continue
     const intervals = rows
       .map((r) => {
-        const iv = toInterval(r.submitted_at, r.duration_seconds)
+        const iv = toInterval(r.submitted_at, r.duration_seconds, (r as { session_submits_ms?: readonly number[] }).session_submits_ms)
         if (!iv) return null
         // Key/nombre para la transición canónica (mismo schema en este
         // grupo: sin rotación intra-grupo, passthrough cableado sin totales).
         return { ...iv, key: r.schema_id, source: "supabase", initiativeName: r.initiative_name ?? null }
       })
-      .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null } => iv !== null)
+      .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null; sessionSubmitsMs?: readonly number[] } => iv !== null)
       .sort((a, b) => a.startMs - b.startMs)
     // Contexto del día para `unionCoverNames` (idle-filter): los intervalos
     // PROPIOS de la persona, en ms, tal cual (sin dedupe).

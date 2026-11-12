@@ -1121,7 +1121,7 @@ export function shouldEmitIntraGap(
   if ((endMs - startMs) / 1000 < BACHE_MIN_SECONDS) return false
   if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
   if (isIdleSpan(interval, all)) return false // el idle ya emite por su vía
-  if (hasSessionActivity(interval, BACHE_MIN_SECONDS)) return false
+  if (hasSplitSession(interval)) return false
   for (const other of all) {
     if (other === (interval as object)) continue
     if (other.startMs === startMs && other.endMs === endMs) continue
@@ -1206,28 +1206,12 @@ export function netTaskSeconds(startMs: number, endMs: number): number {
  * tareas NO la descalifican: cada tarea larga cuenta por sí misma.
  */
 /**
- * Una sesión con el mismo arranque que tuvo submits internos regulares no es un
- * "En tarea": el tramo está cubierto por entregas aunque el dedupe haya
- * colapsado la fila a su envolvente. Devuelve true cuando el hueco máximo entre
- * checkpoints (arranque + submits internos + fin) queda por debajo del umbral.
+ * Una sesión batch (mismo arranque, 2+ submits) se parte en tramos entre
+ * submits dentro de `buildNetGaps`. La envolvente nunca es un self "En tarea"
+ * por sí sola: el bache, si existe, es uno de esos tramos.
  */
-function hasSessionActivity(
-  interval: Pick<NetGapInput, "startMs" | "endMs" | "sessionSubmitsMs">,
-  thresholdSeconds: number,
-): boolean {
-  const submits = interval.sessionSubmitsMs
-  if (!submits || submits.length < 2) return false
-  const points = [interval.startMs]
-  for (const ms of submits) {
-    if (Number.isFinite(ms) && ms > interval.startMs && ms < interval.endMs) points.push(ms)
-  }
-  points.sort((a, b) => a - b)
-  let maxGapMs = interval.endMs - points[points.length - 1]
-  for (let i = 1; i < points.length; i += 1) {
-    const gap = points[i] - points[i - 1]
-    if (gap > maxGapMs) maxGapMs = gap
-  }
-  return maxGapMs < thresholdSeconds * 1000
+function hasSplitSession(interval: Pick<NetGapInput, "sessionSubmitsMs">): boolean {
+  return (interval.sessionSubmitsMs?.length ?? 0) >= 2
 }
 
 export function isSelfBache(
@@ -1239,7 +1223,7 @@ export function isSelfBache(
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false
   if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
   if (isIdleSpan(interval, all)) return false
-  if (hasSessionActivity(interval, thresholdSeconds)) return false
+  if (hasSplitSession(interval)) return false
   return netTaskSeconds(startMs, endMs) >= thresholdSeconds
 }
 
@@ -1387,6 +1371,39 @@ export function trimEnvelopeIntervals<T extends { startMs: number; endMs: number
   return out.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs)
 }
 
+/**
+ * Una sesión batch (mismo arranque, N submits) se evalúa por los tramos entre
+ * submits, no por su envolvente. Sin esto, un silencio largo (el almuerzo es el
+ * caso típico) marca como bache toda la franja posterior aunque adentro haya
+ * entregas cada pocos minutos. Los tramos son disjuntos y cubren exactamente la
+ * misma envolvente, así que la cobertura del día no cambia.
+ */
+function expandSessionPieces<
+  T extends { startMs: number; endMs: number; sessionSubmitsMs?: readonly number[] },
+>(items: readonly T[]): T[] {
+  const out: T[] = []
+  for (const item of items) {
+    const checkpoints = item.sessionSubmitsMs
+    if (!checkpoints || checkpoints.length < 2) {
+      out.push(item)
+      continue
+    }
+    const points = [item.startMs]
+    for (const ms of checkpoints) {
+      if (Number.isFinite(ms) && ms > item.startMs && ms < item.endMs) points.push(ms)
+    }
+    points.push(item.endMs)
+    points.sort((a, b) => a - b)
+    const unique = [...new Set(points)]
+    for (let i = 1; i < unique.length; i += 1) {
+      if (unique[i] > unique[i - 1]) {
+        out.push({ ...item, startMs: unique[i - 1], endMs: unique[i], sessionSubmitsMs: undefined })
+      }
+    }
+  }
+  return out
+}
+
 export function buildNetGaps(
   sortedInput: ReadonlyArray<NetGapInput>,
   opts?: BuildNetGapsOptions,
@@ -1412,7 +1429,9 @@ export function buildNetGaps(
   if (sortedInput.length === 0) return empty
   // Envolventes primero: una fila abierta mientras el agente hacía otras tareas
   // no es un bloque continuo (ver `trimEnvelopeIntervals`). La unión no cambia.
-  const sorted = trimEnvelopeIntervals(sortedInput).sort((a, b) => a.startMs - b.startMs)
+  const sorted = trimEnvelopeIntervals(expandSessionPieces(sortedInput)).sort(
+    (a, b) => a.startMs - b.startMs,
+  )
   const idle = new Set<number>()
   for (let i = 0; i < sorted.length; i++) {
     // Planilla: las ventanas son bloques de trabajo programado — el heurístico
@@ -1617,7 +1636,7 @@ export function buildNetGaps(
     if (idle.has(i)) return false
     return netTaskSeconds(sorted[i].startMs, sorted[i].endMs) >= selfThresholdSeconds &&
       !isIdleSpan(sorted[i], sorted) &&
-      !hasSessionActivity(sorted[i], selfThresholdSeconds) &&
+      !hasSplitSession(sorted[i]) &&
       !(typeof sorted[i].key === "string" && (sorted[i].key as string).startsWith(SHEETS_INITIATIVE_PREFIX))
   }
 

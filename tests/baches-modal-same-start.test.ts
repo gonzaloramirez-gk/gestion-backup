@@ -82,8 +82,8 @@ describe("modal de seguimiento — sesiones con el mismo arranque", () => {
       result.gaps.map((gap) => gap.kind),
       ["self", "self"],
     )
-    // Sobrevive el envelope de cada par: 1216 s + 940 s.
-    assert.equal(result.totals.totalNetSeconds, 1216 + 940)
+    // Sobrevive el tramo entre submits de cada par (no la envolvente).
+    assert.equal(Math.round(result.totals.totalNetSeconds), 2136)
     assert.equal(result.totals.count, 2)
     assert.equal(new Set(result.gaps.map((gap) => gap.key)).size, 2, "sin claves duplicadas")
   })

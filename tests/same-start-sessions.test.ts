@@ -55,7 +55,7 @@ function intervalsOf(rows: DeliveryLike[]): Array<{ startMs: number; endMs: numb
 }
 
 describe("collapseSameStartSessions (doble bache 2026-10-15)", () => {
-  it("reproduce el reporte: sin colapso hay DOS self; con colapso, UNO de 1058s", () => {
+  it("reproduce el reporte: sin colapso hay DOS self; con colapso, UNO de 672s", () => {
     // Control: el artefacto crudo duplica el self "En tarea" (el bug reportado).
     const raw = buildNetGaps(intervalsOf([PAIR_A, PAIR_B]), { thresholdSeconds: 600 })
     assert.equal(raw.counted.filter((gap) => gap.kind === "self").length, 2)
@@ -66,7 +66,9 @@ describe("collapseSameStartSessions (doble bache 2026-10-15)", () => {
     const net = buildNetGaps(intervalsOf(collapsed), { thresholdSeconds: 600 })
     const selves = net.counted.filter((gap) => gap.kind === "self")
     assert.equal(selves.length, 1)
-    assert.equal(selves[0].seconds, 1058)
+    // La sesión se evalúa por el tramo entre submits: el silencio hasta el
+    // primer submit (672 s), no la envolvente completa (1058 s).
+    assert.equal(Math.round(selves[0].seconds), 672)
   })
 
   it("dedupeDeliveries lo aplica DESPUÉS del dedupe por (schema_id, task_id)", () => {
@@ -152,6 +154,7 @@ describe("collapseSameStartSessions (doble bache 2026-10-15)", () => {
     const net = buildNetGaps(intervalsOf(dedupeDeliveries(rows)), { thresholdSeconds: 600 })
     const selves = net.counted.filter((gap) => gap.kind === "self")
     assert.equal(selves.length, 1)
-    assert.equal(selves[0].seconds, 16 * 60)
+    // El tramo silencioso real (4′ → 16′), no la envolvente completa.
+    assert.equal(selves[0].seconds, 12 * 60)
   })
 })

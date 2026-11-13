@@ -361,6 +361,12 @@ export type AuditPieceInput = {
   seconds: number
   kind: "self" | "gap"
   alreadyNetted?: boolean
+  /**
+   * Inicio del remanente para asignar el período (el remanente puede empezar
+   * después del inicio de la tarea). Solo intra; la ventana visible sigue
+   * siendo `fromIso`/`toIso`.
+   */
+  periodFromIso?: string
   parentNetSeconds?: number
   justified?: boolean
 }
@@ -411,6 +417,12 @@ export function groupTimelineGapsByExcessBucket(
     alreadyNetted?: boolean | null;
     /** Origen del cortito ("self" = en tarea, "gap" = entre tareas). */
     kind?: "self" | "gap" | null;
+    /**
+     * Inicio del remanente para asignar el período (solo intra): el remanente
+     * puede empezar después del inicio de la tarea. La ventana visible sigue
+     * siendo `fromIso`/`toIso`.
+     */
+    periodFromIso?: string | null;
   }>,
   artDate: string,
   toleranceSeconds: number,
@@ -432,7 +444,7 @@ export function groupTimelineGapsByExcessBucket(
     if (!qualifies) continue;
     const contribution = Math.max(0, gap.seconds);
     if (bacheMinutes(contribution) <= 0) continue;
-    const startMs = new Date(gap.fromIso).getTime();
+    const startMs = new Date(gap.periodFromIso ?? gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;
     const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
     const key = period ? excessBucketFormKey(artDate, period) : excessOutsidePeriodKey(artDate);

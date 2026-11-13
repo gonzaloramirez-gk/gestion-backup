@@ -203,6 +203,12 @@ export type BacheAuditGapPiece = {
   /** Remanente intra (`net − M`): el tope de tarea YA está descontado. */
   alreadyNetted?: boolean
   /**
+   * Inicio del REMANENTE para asignar el período del bucket (el remanente
+   * puede empezar después del inicio de la tarea). Solo intra. La ventana
+   * visible sigue siendo `fromIso`/`toIso` (span completo de la tarea).
+   */
+  periodFromIso?: string
+  /**
    * Neto post-pausas del hueco PADRE (gate R4.3 del agrupador): un tramo
    * sub-10-min de un padre bache (≥ 10 min) no lista — misma semántica que la
    * timeline del cliente. Ausente = tramo único.
@@ -746,6 +752,29 @@ async function getSupabaseBacheWindows(
       if (isExcessCovered(cleanPersonId, artDay, range.fromSec, range.toSec)) continue
       const parentFrom = toArgTime(new Date(midnight + range.fromSec * 1000))
       const parentTo = toArgTime(new Date(midnight + range.toSec * 1000))
+      // Intra (remanente `net − M`): UNA fila con el SPAN COMPLETO de la tarea
+      // (inicio → fin) y el remanente como aporte. El usuario ve cuánto duraba
+      // la tarea y cuánto de eso quedó por encima de la tolerancia; la cola
+      // exacta (trabajo al inicio) no es la ventana que se justifica.
+      if (netted) {
+        const seconds = Math.max(0, range.netSeconds)
+        if (bacheMinutes(seconds) <= 0) continue
+        const justified = activeWindowKeys.has(`${artDay}|${parentFrom}|${parentTo}`)
+        auditGaps.push({
+          date: artDay,
+          fromIso: new Date(midnight + range.fromSec * 1000).toISOString(),
+          toIso: new Date(midnight + range.toSec * 1000).toISOString(),
+          seconds,
+          kind: "self",
+          alreadyNetted: true,
+          ...(range.ranges.length > 0
+            ? { periodFromIso: new Date(midnight + range.ranges[0]!.fromSec * 1000).toISOString() }
+            : null),
+          parentNetSeconds: range.netSeconds,
+          ...(justified ? { justified: true } : null),
+        })
+        continue
+      }
       for (const piece of range.ranges) {
         const seconds = Math.max(0, piece.toSec - piece.fromSec)
         if (seconds <= 0) continue
@@ -759,8 +788,7 @@ async function getSupabaseBacheWindows(
           fromIso: pieceFrom.toISOString(),
           toIso: pieceTo.toISOString(),
           seconds,
-          kind: netted ? "self" : "gap",
-          ...(netted ? { alreadyNetted: true } : null),
+          kind: "gap",
           // Neto del hueco PADRE: el piso M del agrupador se evalúa ahí, no por
           // tramo (paridad con planilla, que ya lo manda). Sin esto, un hueco
           // cortito partido por reuniones listaba 0 filas aunque el bucket

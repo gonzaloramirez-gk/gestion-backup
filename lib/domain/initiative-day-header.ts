@@ -191,6 +191,11 @@ export type InitiativeDayMatches = ReadonlyMap<
 export function headersFromDeliveries(
   deliveries: ReadonlyArray<InitiativeDayDelivery>,
   matches?: InitiativeDayMatches,
+  /**
+   * Tolerancia intra de la iniciativa (085, modelo planilla 2026-11-13): el
+   * bache de cada tarea es su remanente `net − M`. Ausente/0 = histórico.
+   */
+  intraToleranceSeconds?: number | null,
 ): Map<string, InitiativeDayHeader> {
   const byDate = new Map<string, InitiativeDayDelivery[]>()
   for (const row of deliveries) {
@@ -212,7 +217,7 @@ export function headersFromDeliveries(
       if (list) list.push(row)
       else byUser.set(key, [row])
     }
-    const stats = [...byUser.values()].map((userRows) => aggregateMemberDeliveries(userRows))
+    const stats = [...byUser.values()].map((userRows) => aggregateMemberDeliveries(userRows, undefined, intraToleranceSeconds))
     const header = computeInitiativeDayHeader(
       stats.filter((stat) => stat.tareas >= 1),
     )
@@ -229,7 +234,7 @@ export function headersFromDeliveries(
           return interval !== null && initiativePeriodOfStartMs(interval.startMs) === period
         })
         if (subset.length === 0) continue
-        const stat = aggregateMemberDeliveries(subset)
+        const stat = aggregateMemberDeliveries(subset, undefined, intraToleranceSeconds)
         if (stat.tareas >= 1) periodUsers[period].push(stat)
       }
     }

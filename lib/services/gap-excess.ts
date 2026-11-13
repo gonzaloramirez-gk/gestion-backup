@@ -240,7 +240,7 @@ export async function loadSupabaseExcessBucketsForPersonDate(
   const coverWindows = await loadSupabaseCoverageForPersonDate(cleanPersonId, schemaId, date)
   const buckets =
     accumulateCortitoBucketsByMemberDate(
-      new Map([[cleanPersonId, new Map([[date, platformDayExcessGapRanges(intervals)]])]]),
+      new Map([[cleanPersonId, new Map([[date, platformDayExcessGapRanges(intervals, [], maxToleranceSeconds)]])]]),
       {
         maxToleranceSeconds,
         isCovered: (_personKey, _date, fromSec, toSec) =>

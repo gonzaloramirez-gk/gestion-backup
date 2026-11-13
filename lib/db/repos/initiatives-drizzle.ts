@@ -753,12 +753,17 @@ export async function recomputeInitiativeGapStatsForDatesDrizzle(
   const schemas = [...new Set(raw.map((row) => row.schema_id))];
   const computedAt = new Date().toISOString();
   let written = 0;
+  // Tolerancia intra por iniciativa (085): el bache guardado es el remanente
+  // `net − M` de cada tarea, no la tarea entera. Un schema sin fila usa el
+  // backstop de plataforma, igual que `getInitiativeToleranceSeconds`.
+  const toleranceBySchema = await listInitiativeToleranceSecondsDrizzle();
 
   await db.transaction(async (tx) => {
     for (const date of dates) {
       const stats = foldDeliveryGapStats(
         raw.filter((row) => row.art_date === date),
         coverage,
+        (schemaId) => toleranceBySchema.get(schemaId) ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
       );
       // El bache vive en la MISMA fila del diario (mismo grano): se actualiza
       // en lugar de borrar/insertar una tabla paralela.

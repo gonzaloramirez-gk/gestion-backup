@@ -165,6 +165,7 @@ export function summarizeInitiativeDay(input: {
   const { date, intervals, busy, maxToleranceSeconds } = input
   const net = buildNetGaps(intervals, {
     thresholdSeconds: BACHE_MIN_SECONDS,
+    intraToleranceSeconds: maxToleranceSeconds,
     ...(busy && busy.length > 0 ? { busy } : null),
   })
   const baches: CanonicalBacheWindow[] = net.counted.map((gap) => ({
@@ -188,7 +189,7 @@ export function summarizeInitiativeDay(input: {
       : null),
     ...(gap.transition ? { transition: gap.transition } : null),
   }))
-  const excessGaps = platformDayExcessGapRanges(intervals, busy ?? [])
+  const excessGaps = platformDayExcessGapRanges(intervals, busy ?? [], maxToleranceSeconds)
   return {
     baches,
     excessGaps,

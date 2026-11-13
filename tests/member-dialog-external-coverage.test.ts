@@ -169,23 +169,36 @@ describe("consistencia: drill-down vs overview vs timeline (con BD)", () => {
 
   async function drillDownTaskSeconds(memberId: string) {
     const { listDeliveriesByDateAndSchema } = await import("@/lib/db/repos/initiatives")
+    const { getInitiativeToleranceSeconds } = await import("@/lib/db/repos/initiatives")
     const rows = await listDeliveriesByDateAndSchema(DAY, "sch-a")
+    const tolerance = await getInitiativeToleranceSeconds("sch-a")
     const externalWork = await getMemberDayExternalWork("user-sup", DAY, "sch-a", memberId)
     const views = toTaskViews(rows, DAY, externalWork)
-    // Misma cuenta que el header del diálogo: pendiente = filas no cubiertas
-    // (net − auto) + gapAfter no cubierto (net − auto); los cubiertos no suman.
-    let pending = 0
+    // Misma cuenta que el header del diálogo (modelo intra 2026-11-13): el self
+    // aporta `net − M` (bache si ≥10 min). `toTaskViews` oculta las filas <10′,
+    // así que su cortito no entra acá (sí en el exceso del overview/timeline).
+    let bache = 0
     let switches = 0
     for (const view of views) {
       const selfCovered = view.coveredByInitiative.length > 0
       if (selfCovered) switches += 1
-      else pending += Math.max(0, view.durationSeconds - Math.min(view.durationSeconds, view.autoBreakSeconds ?? 0))
+      else {
+        const selfNet = Math.max(
+          0,
+          view.durationSeconds - Math.min(view.durationSeconds, view.autoBreakSeconds ?? 0) - tolerance,
+        )
+        if (selfNet >= 600) bache += selfNet
+      }
       if (view.gapAfterCoveredByInitiative.length > 0) switches += 1
       if (view.gapAfterSeconds >= 600) {
-        pending += Math.max(0, view.gapAfterSeconds - Math.min(view.gapAfterSeconds, view.gapAfterAutoBreakSeconds ?? 0))
+        const gapNet = Math.max(
+          0,
+          view.gapAfterSeconds - Math.min(view.gapAfterSeconds, view.gapAfterAutoBreakSeconds ?? 0),
+        )
+        if (gapNet >= 600) bache += gapNet
       }
     }
-    return { pending, switches, views }
+    return { pending: bache, bache, switches, views }
   }
 
   /**
@@ -198,7 +211,14 @@ describe("consistencia: drill-down vs overview vs timeline (con BD)", () => {
     const pm = await getPmBachesOverview(DAY, DAY)
     const person = pm.flatMap((g) => g.persons).find((p) => p.key === personId)
     const task = person?.tasks.find((t) => t.taskId === "supabase:sch-a")
-    return { net: task?.netSeconds ?? 0, netCount: task?.netCount ?? 0, switchSeconds: person?.switchSeconds ?? 0 }
+    const bache = Math.max(0, (task?.totalSeconds ?? 0) - (task?.excessSeconds ?? 0))
+    return {
+      net: task?.netSeconds ?? 0,
+      bache,
+      excess: task?.excessSeconds ?? 0,
+      netCount: task?.netCount ?? 0,
+      switchSeconds: person?.switchSeconds ?? 0,
+    }
   }
 
   it("hueco cubierto por otra iniciativa: drill-down == overview == timeline", async () => {
@@ -208,17 +228,20 @@ describe("consistencia: drill-down vs overview vs timeline (con BD)", () => {
     const overview = await overviewTaskSeconds(personId)
     const timeline = await getMemberDayTimeline("user-sup", DAY, "sch-a", memberId)
 
-    // La fila self de 36 min es el único bache; el hueco de 24 min es cambio de
-    // iniciativa (drill-down y overview coinciden, literal).
-    assert.equal(drill.pending, 36 * 60)
+    // La fila self de 36 min aporta su remanente 34 min (M=120); t2 (5 min,
+    // oculta del listado <10′) aporta 3 min de cortito al exceso. El hueco de
+    // 24 min es cambio de iniciativa.
+    assert.equal(drill.pending, 34 * 60)
     assert.equal(drill.switches, 1)
     assert.deepEqual(drill.views[0]!.gapAfterCoveredByInitiative, ["Iniciativa B"])
-    assert.equal(overview.net, 36 * 60)
+    assert.equal(overview.bache, 34 * 60)
+    assert.equal(overview.excess, 3 * 60)
+    assert.equal(overview.net, 37 * 60)
     assert.equal(overview.netCount, 1)
-    assert.equal(drill.pending, overview.net)
-    // Timeline: el remanente de 9′ viaja crudo (bajo el piso, el header no lo
-    // cuenta); el tramo cubierto sale de gapSeconds.
-    assert.equal(timeline.totals.gapSeconds, 45 * 60)
+    assert.equal(drill.pending, overview.bache)
+    // Timeline: self 34′ + remanente del hueco (9′) + cortito de t2 (3′) = 46′;
+    // el tramo cubierto (15′) sale de gapSeconds.
+    assert.equal(timeline.totals.gapSeconds, 46 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, 15 * 60)
     assert.equal(timeline.gaps[0]!.coveredByInitiative, undefined)
     const coveredGap = timeline.gaps.find((gap) => (gap.coveredByInitiative?.length ?? 0) > 0)!
@@ -233,13 +256,16 @@ describe("consistencia: drill-down vs overview vs timeline (con BD)", () => {
     const overview = await overviewTaskSeconds(personId)
     const timeline = await getMemberDayTimeline("user-sup", DAY, "sch-a", memberId)
 
-    // 36 (self) + 24 (hueco) = 60 min de bache en los tres.
-    assert.equal(drill.pending, 60 * 60)
+    // 34 (self) + 24 (hueco) = 58 min de bache; t2 (5 min) aporta 3 min de
+    // cortito al exceso. Drill y overview comparten la parte de bache.
+    assert.equal(drill.pending, 58 * 60)
     assert.equal(drill.switches, 0)
-    assert.equal(overview.net, 60 * 60)
+    assert.equal(overview.bache, 58 * 60)
+    assert.equal(overview.excess, 3 * 60)
+    assert.equal(overview.net, 61 * 60)
     assert.equal(overview.netCount, 2)
-    assert.equal(drill.pending, overview.net)
-    assert.equal(timeline.totals.gapSeconds, 60 * 60)
+    assert.equal(drill.pending, overview.bache)
+    assert.equal(timeline.totals.gapSeconds, 61 * 60)
     assert.equal(timeline.totals.coveredGapSeconds, undefined)
     assert.equal(timeline.gaps[1]!.coveredByInitiative, undefined)
   })

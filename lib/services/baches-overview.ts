@@ -1737,7 +1737,7 @@ async function loadBachesOverviewUncached(
     // con las entregas del chunk es equivalente a construir el rango entero y
     // filtrar después (menos memoria viva). Reuniones acotadas a los días del
     // chunk; los matches ya vienen resueltos del rango entero.
-    const supabaseBaches = await buildSupabaseBaches(deliveries, members, chunkDesde, chunkHasta, matches);
+    const supabaseBaches = await buildSupabaseBaches(deliveries, members, chunkDesde, chunkHasta, matches, supabaseTolerances);
     const rowsByTask = new Map<string, TaskSheetRowSpan[]>();
     if (chunk.length > 0 && active.length > 0) {
       // UNA query por chunk (`task_id IN (…) AND date IN (…)` acotada a los
@@ -2047,6 +2047,7 @@ async function buildSupabaseBaches(
   desde: string,
   hasta: string,
   resolvedMatches?: ReadonlyMap<string, RpcMatch>,
+  supabaseTolerances?: ReadonlyMap<string, number>,
 ): Promise<SupabaseBacheEntry[]> {
   if (deliveries.length === 0) return [];
 
@@ -2192,15 +2193,21 @@ async function buildSupabaseBaches(
         .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null; sessionSubmitsMs?: readonly number[] } => iv !== null)
         .sort((a, b) => a.startMs - b.startMs);
       const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? [];
+      // Tolerancia intra de la iniciativa (085): bache/cortito = remanente
+      // `net − M`; los primeros M segundos son trabajo. Ausente = constante
+      // legacy de plataforma (paridad con tolerancias iguales).
+      const toleranceSeconds =
+        supabaseTolerances?.get(schemaId) ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS;
       const net = buildNetGaps(intervals, {
         thresholdSeconds: BACHE_MIN_SECONDS,
+        intraToleranceSeconds: toleranceSeconds,
         ...(busy.length > 0 ? { busy } : null),
       });
       // Exceso del día en ESTA iniciativa (rework-baches F6.5, R9.1): MISMOS
       // intervalos y busy que el bache, extraídos con el canónico compartido
       // (`platformDayExcessGapRanges`). La agregación los convierte en buckets
       // con el gate por hueco (R4.3) y la cobertura cross-iniciativa.
-      const excessGaps = platformDayExcessGapRanges(intervals, busy);
+      const excessGaps = platformDayExcessGapRanges(intervals, busy, toleranceSeconds);
       const baches = net.counted.map((gap): BacheItem => ({
         date: artDay,
         // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.

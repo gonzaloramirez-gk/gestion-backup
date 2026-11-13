@@ -378,7 +378,10 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
   const db = getDrizzleDb();
 
   const aggregates = foldDeliveryDaily(raw);
-  const gapStats = foldDeliveryGapStats(raw);
+  // Bache guardado = remanente `net − M` por tarea (modelo intra de planilla,
+  // 2026-11-13): la tolerancia propia de la iniciativa viaja al fold.
+  const toleranceSeconds = await getInitiativeToleranceSecondsDrizzle(schemaId);
+  const gapStats = foldDeliveryGapStats(raw, undefined, () => toleranceSeconds);
   const excessBuckets = await buildSupabaseExcessBuckets(schemaId, raw);
   const projectionChunks = buildProjectionChunks(schemaId, raw);
   const computedAt = new Date().toISOString();

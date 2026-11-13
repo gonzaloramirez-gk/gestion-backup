@@ -248,8 +248,10 @@ describe("justified Supabase bache — person-anchored match discounts the net",
     })
 
     const before = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
-    // Gap 15 + self 10 (tarea-y-espera: t2 de 10 min net es bache).
-    assert.equal(before.groups[0].persons[0].netSeconds, 25 * 60)
+    // Modelo intra (2026-11-13): el gap de 15 min es bache completo; el self de
+    // t2 (10 min) aporta su remanente `600 − 120 = 480 s` como cortito. t1 cae
+    // fuera de período (antes de 09:15) y no suma bucket.
+    assert.equal(before.groups[0].persons[0].netSeconds, 15 * 60 + 480)
 
     await createJustification({
       taskId: "supabase:s1",
@@ -265,10 +267,10 @@ describe("justified Supabase bache — person-anchored match discounts the net",
 
     const after = await getSupervisorBachesOverview("u-alfa", MONDAY, SUNDAY)
     const [person] = after.groups[0].persons
-    assert.equal(person.totalSeconds, 25 * 60)
-    // Solo el gap justificado descuenta; el self 10 min sigue pendiente.
-    assert.equal(person.netSeconds, 10 * 60)
-    assert.equal(person.netCount, 1)
+    assert.equal(person.totalSeconds, 15 * 60 + 480)
+    // Solo el gap justificado descuenta; el remanente intra de t2 sigue pendiente.
+    assert.equal(person.netSeconds, 480)
+    assert.equal(person.netCount, 0)
     assert.deepEqual(person.tasks[0].baches, [
       {
         date: TUESDAY,
@@ -279,15 +281,6 @@ describe("justified Supabase bache — person-anchored match discounts the net",
         justificationMotive: "Platform rework",
         kind: "gap",
         justifiedSeconds: 15 * 60,
-      },
-      {
-        date: TUESDAY,
-        from: "09:20",
-        to: "09:30",
-        seconds: 10 * 60,
-        justified: false,
-        justificationMotive: null,
-        kind: "self",
       },
     ])
   })

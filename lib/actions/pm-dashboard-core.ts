@@ -398,6 +398,9 @@ async function getSupabaseBacheWindows(
   }
   const cleanPersonId = personId.trim()
   const deliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
+  // Tolerancia intra de la iniciativa (085): modelo planilla — el remanente
+  // `net − M` de cada tarea es el bache/cortito; los primeros M son trabajo.
+  const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
   // Sin entregas NO hay early-return: aunque no haya ventanas, el rango puede
   // tener justificaciones activas cuya ventana dejó de ser bache (el flujo se
   // movió a otra fuente/día) — se leen y se exponen como huérfanas anulables,
@@ -518,6 +521,7 @@ async function getSupabaseBacheWindows(
         }))
     const net = buildNetGaps(intervals, {
       thresholdSeconds: BACHE_MIN_SECONDS,
+      intraToleranceSeconds: toleranceSeconds,
       ...(busy.length > 0 ? { busy } : null),
       ...(coverage.length > 0 ? { coverage } : null),
     })
@@ -532,7 +536,7 @@ async function getSupabaseBacheWindows(
         ...(hit.groupToMs !== undefined ? { groupToMs: hit.groupToMs } : null),
       })
     }
-    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy))
+    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy, toleranceSeconds))
     for (const gap of net.counted) {
       built.push({
         window: {
@@ -642,7 +646,6 @@ async function getSupabaseBacheWindows(
   // cross-schema (`coverByDay` = trabajo de la persona en OTROS schemas ese día:
   // un hueco cubierto es un cambio, no tiempo muerto). MISMO acumulador que
   // planilla, con la tolerancia PROPIA de la iniciativa (085, no la constante).
-  const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
   // Veredicto de cobertura del exceso (cubierto = cambio, no tiempo muerto):
   // MISMO predicado para los buckets y para el audit "Ver cortitos".
   const isExcessCovered = (_personKey: string, date: string, fromSec: number, toSec: number): boolean => {
@@ -736,7 +739,10 @@ async function getSupabaseBacheWindows(
     for (const range of ranges) {
       // Gates del hueco PADRE (los mismos que `cortitoRangesOfGap`).
       if (!Number.isFinite(range.netSeconds) || range.netSeconds >= BACHE_MIN_SECONDS) continue
-      if (floorSeconds !== null && range.netSeconds <= floorSeconds) continue
+      // Remanente intra ya neto (net − M): el piso M no se re-aplica (un
+      // remanente de 138 s con M=180 es cortito, no un micro ignorado).
+      const netted = range.alreadyNetted === true
+      if (!netted && floorSeconds !== null && range.netSeconds <= floorSeconds) continue
       if (isExcessCovered(cleanPersonId, artDay, range.fromSec, range.toSec)) continue
       const parentFrom = toArgTime(new Date(midnight + range.fromSec * 1000))
       const parentTo = toArgTime(new Date(midnight + range.toSec * 1000))
@@ -753,7 +759,8 @@ async function getSupabaseBacheWindows(
           fromIso: pieceFrom.toISOString(),
           toIso: pieceTo.toISOString(),
           seconds,
-          kind: "gap",
+          kind: netted ? "self" : "gap",
+          ...(netted ? { alreadyNetted: true } : null),
           // Neto del hueco PADRE: el piso M del agrupador se evalúa ahí, no por
           // tramo (paridad con planilla, que ya lo manda). Sin esto, un hueco
           // cortito partido por reuniones listaba 0 filas aunque el bucket

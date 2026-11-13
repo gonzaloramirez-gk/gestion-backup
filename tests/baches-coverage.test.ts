@@ -517,11 +517,12 @@ describe("e2e hopping — overview sin phantoms (capas 1)", () => {
     assert.equal(groups.length, 1)
     const [first] = groups[0].persons
     assert.equal(first?.displayName, "Juan Muñoz")
-    // B cubre 11:15–11:35 de A (20′): A conserva 20′ de bache. Con B (20′)
-    // el total real es 40′ (antes se descartaba el remanente de A).
+    // B cubre 11:15–11:35 de A (20′): A conserva 20′ de bache. El self de B es
+    // su remanente neto (20′ netos − M=2′ = 18′). A t2 (11:55–12:00) aporta
+    // 180 s de cortito; A t1 cae dentro del break fijo (neto 0).
     const person = personOf(groups, "juan.munoz")
-    assert.equal(person.totalSeconds, 40 * 60)
-    assert.equal(person.netSeconds, 40 * 60)
+    assert.equal(person.totalSeconds, 1200 + 1080 + 180)
+    assert.equal(person.netSeconds, 1200 + 1080 + 180)
     assert.equal(person.netCount, 2)
     const taskB = taskOf(person, "supabase:s-b")
     assert.equal(taskB.baches.length, 1)
@@ -637,7 +638,10 @@ describe("día denso de plataforma (sin baches propios) — la cobertura no se c
 
     const groups = await getPmBachesOverview(DATE, DATE)
     const person = personOf(groups, "ana.perez")
-    assert.equal(person.totalSeconds, 0, "sin baches: el hueco de planilla es un cambio, no inactividad")
+    // Modelo intra (2026-11-13): el día denso ya no es 0 — las tareas de 5 min
+    // aportan su remanente `300 − 120 = 180 s` (las que no pisan la planilla).
+    // La cobertura sigue viva: el hueco de planilla es un switch, no inactividad.
+    assert.equal(person.totalSeconds, 720)
     assert.equal(person.bacheCount, 0)
     assert.equal(person.switchCount, 1)
     const planilla = taskOf(person, task.id)
@@ -645,8 +649,9 @@ describe("día denso de plataforma (sin baches propios) — la cobertura no se c
     assert.deepEqual(planilla.switches, [
       { date: DATE, from: "09:05", to: "09:30", seconds: 25 * 60, coveredBy: ["Legacy"] },
     ])
-    // La iniciativa que solo aporta cobertura no se lista como tarea vacía.
-    assert.equal(person.tasks.some((entry) => entry.taskId === "supabase:s-densa"), false)
+    // La iniciativa ahora se lista por su remanente intra (antes era cobertura pura).
+    const densa = taskOf(person, "supabase:s-densa")
+    assert.equal(densa.excessSeconds, 720)
   })
 })
 
@@ -670,13 +675,13 @@ describe("capa 2 — diálogo Supabase coverage-aware + switches visibles", () =
     const dialogB = await getBacheWindowsCore("supabase:s-b", "", DATE, DATE, null, "juan.munoz")
     assert.equal(dialogB.ok, true)
     if (!dialogB.ok) return
-    // El self neto fijo (break 11:00-11:15) → 20 min.
+    // El self de B es su remanente (20′ netos por el break 11:00-11:15 − M=2′).
     assert.equal(dialogB.data.windows.length, 1)
     assert.deepEqual(
       { from: dialogB.data.windows[0].from, to: dialogB.data.windows[0].to, minutes: dialogB.data.windows[0].minutes },
-      { from: "11:05", to: "11:35", minutes: 20 },
+      { from: "11:05", to: "11:35", minutes: 18 },
     )
-    assert.equal(dialogB.data.totalMinutes, 20)
+    assert.equal(dialogB.data.totalMinutes, 18)
     // Nada cubierto en B: sin switches.
     assert.deepEqual(dialogB.data.switches, [])
   })

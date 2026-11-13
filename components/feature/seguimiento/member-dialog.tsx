@@ -225,6 +225,12 @@ export function buildSingleModalGaps(
    * comportamiento histórico (sin reuniones) para los callers sin esa data.
    */
   busy: ReadonlyArray<MeetingWindowMs> = [],
+  /**
+   * Tolerancia intra de la iniciativa (085, modelo planilla 2026-11-13): el
+   * bache de una tarea es su remanente `net − M`; los primeros M son trabajo.
+   * Ausente/0 = histórico (toda tarea ≥10 min es bache completa).
+   */
+  toleranceSeconds = 0,
 ): { gaps: SingleModalGap[]; switches: SingleModalSwitch[]; totals: SingleModalTotals } {
   const emptyTotals = (switchCount: number): SingleModalTotals => ({
     count: 0,
@@ -307,6 +313,7 @@ export function buildSingleModalGaps(
         })
   const net = buildNetGaps(intervals, {
     thresholdSeconds: BACHE_MIN_SECONDS,
+    ...(toleranceSeconds > 0 ? { intraToleranceSeconds: toleranceSeconds } : null),
     // Reuniones de Calendar: MISMA exclusión que el header/timeline
     // (`buildDayTimeline` → `buildNetGaps({ busy })`), si no el modal inventa
     // bache con los minutos de reunión.
@@ -766,6 +773,7 @@ export function MemberDayDialog({
     justifyWindows ?? [],
     switchWindows ?? undefined,
     dayMeetings,
+    toleranceSeconds,
   )
 
   // Cortitos por bucket para auditar DENTRO del timeline del usuario (0

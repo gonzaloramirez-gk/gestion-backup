@@ -14,7 +14,7 @@ import { createRequire } from "node:module"
 import { beforeEach, describe, it } from "node:test"
 import type { Client } from "@libsql/client"
 
-import { BACHE_MIN_SECONDS, bacheOriginOfKind, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, bacheOriginOfKind, countCountedPauses, excessPeriodOfSecondsOfDay, pauseCutHeaderLabel, pauseCutPieceLabel, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
 import { buildJustifiedGapKeys } from "@/lib/domain/gap-justification-keys"
 import {
   buildDayTimeline,
@@ -28,6 +28,7 @@ import {
   getPauseCutReasons,
   isIdleSpan,
   isSelfBache,
+  msToArtDaySeconds,
   netTaskSeconds,
   shouldEmitIntraGap,
   splitGapByWindows,
@@ -814,24 +815,36 @@ describe("paridad supervisor/PM/diálogo vía BD temporal (día Agustín)", () =
 
     const timeline = buildDayTimeline(
       rows.map((r) => ({ ...r, schema_id: "s-agus" as string })),
+      { intraToleranceSeconds: SUPABASE_MAX_GAP_TOLERANCE_SECONDS },
     )
-    const timelineNet = timeline.gaps
-      .filter((g) => g.seconds >= BACHE_MIN_SECONDS)
-      .reduce((s, g) => s + g.seconds, 0)
+    // Modelo intra: el net del día = bache + exceso (los self viajan como
+    // remanente `net − M`). Mismo clasificador que el header/overview.
+    const counted = countCountedPauses(
+      timeline.gaps.map((gap) => ({
+        seconds: gap.seconds,
+        covered: gap.coveredBySwitch === true || (gap.coveredByInitiative?.length ?? 0) > 0,
+        period: excessPeriodOfSecondsOfDay(msToArtDaySeconds(new Date(gap.fromIso).getTime())),
+        ...(gap.parentNetSeconds !== undefined ? { parentNetSeconds: gap.parentNetSeconds } : null),
+        ...(gap.alreadyNetted === true ? { alreadyNetted: true } : null),
+      })),
+      SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
+    )
 
     const groups = await getPmBachesOverview(DAY, DAY)
     assert.equal(groups.length, 1)
     const [person] = groups[0].persons
     assert.equal(person.displayName, "Agustín Temporiti")
-    // Supervisor/PM usan counted canónico (≥10 min): igual que timeline net.
-    assert.equal(person.totalSeconds, timelineNet)
+    // Supervisor/PM usan counted canónico (≥10 min): la porción de BACHE del
+    // total (el exceso viaja aparte en `excessSeconds`) coincide con la timeline.
+    assert.equal(person.totalSeconds - person.excessSeconds, counted.bacheSeconds)
 
     const pmWindows = await getBacheWindowsCore(`supabase:s-agus`, "", DAY, DAY, null, "agustin.temporiti")
     assert.equal(pmWindows.ok, true)
     if (!pmWindows.ok) return
     const pmTotal = pmWindows.data.windows.reduce((s, w) => s + w.minutes * 60, 0)
     // PM en minutos redondeados: tolerancia de redondeo por ventana (<60 s c/u).
-    assert.ok(Math.abs(pmTotal - timelineNet) < pmWindows.data.windows.length * 60 + 1)
+    // Las ventanas son SOLO baches (el exceso no se justifica como ventana).
+    assert.ok(Math.abs(pmTotal - counted.bacheSeconds) < pmWindows.data.windows.length * 60 + 1)
     // PM read-only: sin sesión el diálogo no permite justificar.
     for (const w of pmWindows.data.windows) assert.equal(w.canJustify, false)
   })

@@ -78,12 +78,14 @@ import { getRpcPersonLink, getRpcPersonLinksMap } from "@/lib/db/repos/rpc-links
 import { listMembers, listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
   compareDeliveriesBySubmittedAt,
+  getInitiativeToleranceSeconds,
   listActiveInitiatives,
   listActiveInitiativeSchemas,
   listDeliveriesByDate,
   listDeliveriesByDateAndSchema,
   listDeliveriesByRange,
   listDeliveriesByRangeAndSchema,
+  listInitiativeToleranceSeconds,
   type DeliveryInput,
 } from "@/lib/db/repos/initiatives-switch"
 import type { InitiativeDeliveryRow, InitiativeRow } from "@/lib/db/schema"
@@ -848,12 +850,19 @@ export async function buildDailyReport(
     // iniciativas ese día — el hueco de ESTA iniciativa deja de ser rojo.
     const externalWork = member.personId ? externalByPerson.get(member.personId) : undefined
     const busy = member.personId ? (busyByPerson.get(member.personId) ?? []) : []
-    const rawStats = aggregateMemberDeliveries(rows, busy.length > 0 ? busy : undefined)
+    const rawStats = aggregateMemberDeliveries(
+      rows,
+      busy.length > 0 ? busy : undefined,
+      supabaseToleranceSeconds,
+    )
     const timeline =
       rows.length === 0
         ? null
         : buildDayTimeline(rows, {
             date: artDate,
+            ...(supabaseToleranceSeconds !== undefined
+              ? { intraToleranceSeconds: supabaseToleranceSeconds }
+              : null),
             ...(justified
               ? {
                   justifiedKeys: justified.keys,
@@ -1043,12 +1052,36 @@ export async function getSupervisorDailyReport(
   artDate: string,
   schemaId: string | null = null,
 ): Promise<SupervisorDailyReport> {
-  const [roster, deliveries, holidays] = await Promise.all([
+  const [roster, deliveries, holidays, toleranceSeconds] = await Promise.all([
     listMembers(supervisorUserId),
     schemaId ? listDeliveriesByDateAndSchema(artDate, schemaId) : listDeliveriesByDate(artDate),
     getHolidaysByRange(artDate, artDate),
+    resolveReportTolerance(undefined, schemaId),
   ])
-  return buildDailyReport(roster, deliveries, holidays, artDate, schemaId)
+  return buildDailyReport(
+    roster,
+    deliveries,
+    holidays,
+    artDate,
+    schemaId,
+    undefined,
+    undefined,
+    undefined,
+    toleranceSeconds,
+  )
+}
+
+/**
+ * Tolerancia intra del reporte (085): la del preload (0 queries) o la de la
+ * iniciativa (1 query). Sin schema o sin fila = `undefined` (modelo histórico).
+ */
+async function resolveReportTolerance(
+  preloaded: Pick<CelulaReportPreload, "supabaseToleranceSeconds"> | undefined,
+  schemaId: string | null,
+): Promise<number | undefined> {
+  if (preloaded?.supabaseToleranceSeconds !== undefined) return preloaded.supabaseToleranceSeconds
+  if (!schemaId) return undefined
+  return getInitiativeToleranceSeconds(schemaId).catch(() => undefined)
 }
 
 /**
@@ -1093,14 +1126,31 @@ export async function getCelulaDailyReport(
   schemaId: string | null = null,
   preloaded?: CelulaReportPreload,
 ): Promise<SupervisorDailyReport> {
-  const [rosterGlobal, deliveries, holidays] = await Promise.all([
+  const [rosterGlobal, deliveries, holidays, toleranceSeconds] = await Promise.all([
     preloaded?.roster ?? listMembersGlobalWithPerson(),
     preloaded?.deliveries ??
       (schemaId ? listDeliveriesByDateAndSchema(artDate, schemaId) : listDeliveriesByDate(artDate)),
     getHolidaysByRange(artDate, artDate),
+    // Tolerancia intra (085): el día canónico de plataforma la necesita para
+    // el remanente `net − M`. El parent puede traerla ya resuelta (0 queries/día).
+    preloaded?.supabaseToleranceSeconds !== undefined
+      ? Promise.resolve(preloaded.supabaseToleranceSeconds)
+      : schemaId
+        ? getInitiativeToleranceSeconds(schemaId).catch(() => undefined)
+        : Promise.resolve(undefined),
   ])
   const roster = rosterGlobal.filter((m) => m.celula === celula)
-  return buildDailyReport(roster, deliveries, holidays, artDate, schemaId, preloaded?.matches)
+  return buildDailyReport(
+    roster,
+    deliveries,
+    holidays,
+    artDate,
+    schemaId,
+    preloaded?.matches,
+    undefined,
+    undefined,
+    toleranceSeconds,
+  )
 }
 
 /**
@@ -1283,7 +1333,7 @@ async function buildRangeReport(
       const match = matches.get(username)
       if (!match || match.status === "unlinked") {
         const list = unlinkedDayStats.get(username) ?? []
-        list.push(aggregateMemberDeliveries(dayRows))
+        list.push(aggregateMemberDeliveries(dayRows, undefined, supabaseToleranceSeconds))
         unlinkedDayStats.set(username, list)
         if (!unlinkedMeta.has(username)) {
           unlinkedMeta.set(username, { rpcUsername: dayRows[0].rpc_username, rpcFullName: dayRows[0].rpc_full_name })
@@ -1443,13 +1493,25 @@ export async function getSupervisorRangeReport(
   schemaId: string | null = null,
   preloaded?: CelulaReportPreload,
 ): Promise<SupervisorRangeReport> {
-  const [roster, deliveries, holidays] = await Promise.all([
+  const [roster, deliveries, holidays, toleranceSeconds] = await Promise.all([
     listMembers(supervisorUserId),
     preloaded?.deliveries ??
       (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
     getHolidaysByRange(desde, hasta),
+    resolveReportTolerance(preloaded, schemaId),
   ])
-  return buildRangeReport(roster, deliveries, holidays, desde, hasta, schemaId, preloaded?.matches, preloaded?.rangeDeliveries, preloaded?.supabaseToleranceSeconds, preloaded?.roster)
+  return buildRangeReport(
+    roster,
+    deliveries,
+    holidays,
+    desde,
+    hasta,
+    schemaId,
+    preloaded?.matches,
+    preloaded?.rangeDeliveries,
+    toleranceSeconds,
+    preloaded?.roster,
+  )
 }
 
 /**
@@ -1465,11 +1527,12 @@ export async function getCelulaRangeReport(
   schemaId: string | null = null,
   preloaded?: CelulaReportPreload,
 ): Promise<SupervisorRangeReport> {
-  const [rosterGlobal, deliveries, holidays] = await Promise.all([
+  const [rosterGlobal, deliveries, holidays, toleranceSeconds] = await Promise.all([
     preloaded?.roster ?? listMembersGlobalWithPerson(),
     preloaded?.deliveries ??
       (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
     getHolidaysByRange(desde, hasta),
+    resolveReportTolerance(preloaded, schemaId),
   ])
   const roster = rosterGlobal.filter((m) => m.celula === celula)
   return buildRangeReport(
@@ -1481,7 +1544,7 @@ export async function getCelulaRangeReport(
     schemaId,
     preloaded?.matches,
     preloaded?.rangeDeliveries,
-    preloaded?.supabaseToleranceSeconds,
+    toleranceSeconds,
     // Roster GLOBAL (todas las células) para el gráfico por franja: el scope
     // visto sigue acotado a `roster`, pero las series de iniciativa/célula
     // cubren la iniciativa entera (0 queries nuevas).
@@ -1738,6 +1801,11 @@ export async function getLiveCellStatusUnified(
     else byTask.set(row.taskId, [window])
   }
 
+  // Tolerancia intra por iniciativa de plataforma (085): la unificada mezcla
+  // varios schemas el mismo día y cada tarea resta su propio M. Best-effort:
+  // sin mapa, el builder conserva el modelo histórico.
+  const supabaseTolerances = await listInitiativeToleranceSeconds().catch(() => undefined)
+
   const members: LiveCellMember[] = roster.map((member) => {
     const displayName = member.displayName ?? member.name
     const supabaseRows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
@@ -1758,7 +1826,10 @@ export async function getLiveCellStatusUnified(
     return projectLiveMember(
       member.id,
       displayName,
-      buildUnifiedDayTimeline({ supabaseRows, sheetTasks }),
+      buildUnifiedDayTimeline(
+        { supabaseRows, sheetTasks },
+        supabaseTolerances ? { supabaseTolerances } : undefined,
+      ),
       nowMs,
       member.picture ?? null,
     )
@@ -2115,14 +2186,21 @@ export async function getMemberDayTimeline(
   },
 ): Promise<DayTimeline> {
   const deliveries = preloaded?.deliveries ?? (await getMemberDayDeliveries(supervisorUserId, artDate, schemaId, memberId))
-  if (deliveries.length === 0 || !schemaId) return buildDayTimeline(deliveries)
+  // Tolerancia intra de la iniciativa (085): solo cuando hay entregas y schema;
+  // best-effort (un fallo cae al modelo histórico, no rompe el drill-down).
+  const toleranceSeconds =
+    schemaId && deliveries.length > 0
+      ? await getInitiativeToleranceSeconds(schemaId).catch(() => undefined)
+      : undefined
+  const withTolerance = toleranceSeconds !== undefined ? { intraToleranceSeconds: toleranceSeconds } : null
+  if (deliveries.length === 0 || !schemaId) return buildDayTimeline(deliveries, withTolerance ?? undefined)
   try {
     // persona del miembro: precargada o del roster (una sola lectura).
     const personId =
       preloaded?.personId !== undefined
         ? (preloaded.personId ?? "").trim() || null
         : await memberPersonIdOf(memberId)
-    if (!personId) return buildDayTimeline(deliveries)
+    if (!personId) return buildDayTimeline(deliveries, withTolerance ?? undefined)
     // Cobertura externa (UNA query extra, best-effort por fuente): entregas de
     // la misma persona/fecha en otros schemas. Sin ella el hueco se pintaba
     // rojo; si esta query falla, la timeline igual se arma con busy/justificado
@@ -2159,7 +2237,7 @@ export async function getMemberDayTimeline(
       actives = []
     }
     if (actives.length === 0)
-      return buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) })
+      return buildDayTimeline(deliveries, { ...(withTolerance ?? {}), ...(withExternal ?? {}), ...(withBusy ?? {}) })
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
     const minutes = new Map<string, number>()
@@ -2174,11 +2252,12 @@ export async function getMemberDayTimeline(
         justifiedKeys: keys,
         justifiedMeta: meta,
         justifiedMinutes: minutes,
+        ...(withTolerance ?? {}),
         ...(withExternal ?? {}),
         ...(withBusy ?? {}),
       })
   } catch {
-    return buildDayTimeline(deliveries)
+    return buildDayTimeline(deliveries, withTolerance ?? undefined)
   }
 }
 

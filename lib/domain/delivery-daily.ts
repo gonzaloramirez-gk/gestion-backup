@@ -267,6 +267,12 @@ export function buildGapCoverageByUserDay(
 export function foldDeliveryGapStats(
   rows: DeliveryDailyRawRow[],
   coverage?: DeliveryGapCoverage,
+  /**
+   * Tolerancia intra por schema (085). El fold agrupa por schema, así que la
+   * resuelve por grupo: `remanente = net − M` para el bache de cada tarea.
+   * Ausente = modelo histórico (sin resta).
+   */
+  intraToleranceOf?: (schemaId: string) => number,
 ): DeliveryGapStatsKey[] {
   type Group = { art_date: string; schema_id: string; rpc_username: string; rows: DeliveryDailyRawRow[] }
   const groups = new Map<string, Group>()
@@ -302,6 +308,7 @@ export function foldDeliveryGapStats(
     }
     const gaps = buildNetGaps(intervals, {
       thresholdSeconds: BACHE_MIN_SECONDS,
+      ...(intraToleranceOf ? { intraToleranceSeconds: intraToleranceOf(group.schema_id) } : null),
       ...(external.length > 0 ? { coverage: external } : null),
     })
     out.push({
@@ -414,12 +421,19 @@ export function platformExcessGapRanges(
 export function platformDayExcessGapRanges(
   intervals: ReadonlyArray<TaskInterval>,
   busy: readonly MeetingWindowMs[] = [],
+  intraToleranceSeconds = 0,
 ): ExcessGapRange[] {
   const net = buildNetGaps(intervals, {
     thresholdSeconds: BACHE_MIN_SECONDS,
+    ...(intraToleranceSeconds > 0 ? { intraToleranceSeconds } : null),
     ...(busy.length > 0 ? { busy } : {}),
   })
-  return platformExcessGapRanges(platformGapPieces(net.raw), busy)
+  // Los inter van por el acumulador crudo (piso M); el remanente intra ya
+  // viene neto (`alreadyNetted`) y no se le vuelve a aplicar la tolerancia.
+  return [
+    ...platformExcessGapRanges(platformGapPieces(net.raw), busy),
+    ...net.intraExcess,
+  ]
 }
 
 /** Una fila de exceso de plataforma lista para persistir en 082. */
@@ -474,7 +488,7 @@ export function foldDeliveryExcessBuckets(
     // transición, `M < G < 600` cortito = `G` completo). Mismo acumulador que
     // planilla/overview (fuente única).
     const buckets: ExcessBucket[] = accumulateCortitoBucketsForGaps(
-      platformDayExcessGapRanges(intervals),
+      platformDayExcessGapRanges(intervals, [], maxToleranceSeconds),
       maxToleranceSeconds,
     )
     for (const bucket of buckets) {

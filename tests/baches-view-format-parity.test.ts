@@ -85,11 +85,17 @@ async function addDelivery(schemaId: string, taskId: string, hour: number, minut
 
 /**
  * Self bache de 1490 s: UNA sola entrega (single entry) 09:15:00→09:39:50, sin
- * almuerzo ni break en el rango → bache propio 1490 s, exceso 0, net 1490 s.
- * 1490 s es el caso del verify: floor → "24 min", round → "25 min".
+ * almuerzo ni break en el rango → bache propio 1489 s (M=1 s), exceso 0.
+ * 1489 s es el caso del verify: floor → "24 min", round → "25 min".
  */
 async function seedNonRoundDay(): Promise<void> {
   await seedBase()
+  // Tolerancia mínima (1 s) para aislar el objeto del test (formato canónico):
+  // el remanente intra sigue siendo el span completo a efectos del redondeo.
+  await db.execute({
+    sql: "UPDATE initiatives SET max_gap_tolerance_seconds = 1 WHERE schema_id = ?",
+    args: [SCHEMA_A],
+  })
   await addDelivery(SCHEMA_A, "a1", 9, 15, 1490)
 }
 
@@ -159,9 +165,9 @@ describe("cierre WARNING-1 — /members/baches usa el formato canónico del bach
     const overviewNet = await overviewTaskNet(`supabase:${SCHEMA_A}`)
     const seguimientoNet = await seguimientoDayTotal()
 
-    // El MISMO dato de las dos rutas: 1490 s (self bache, sin exceso).
-    assert.equal(overviewNet, 1490)
-    assert.equal(seguimientoNet, 1490)
+    // El MISMO dato de las dos rutas: 1489 s (self bache con M=1 s, sin exceso).
+    assert.equal(overviewNet, 1489)
+    assert.equal(seguimientoNet, 1489)
 
     // El texto canónico coincide en ambas y ya no es el floor viejo.
     assert.equal(formatBacheMinutes(overviewNet), "25 min")

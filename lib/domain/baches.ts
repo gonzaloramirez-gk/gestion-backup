@@ -1020,6 +1020,11 @@ export type ExcessGapRange = {
   netSeconds: number
   /** Tramos netos post-pausas/post-reuniones (`netRangesOfGapSec`). */
   ranges: readonly ExcessPiece[]
+  /**
+   * Ya viene neto de tolerancia (remanente intra `net − M`): no se le vuelve
+   * a aplicar el piso M al acumular. Solo lo setea el modelo intra.
+   */
+  alreadyNetted?: boolean
 }
 
 /**
@@ -1047,6 +1052,8 @@ export type CortitoAccumulateOptions = {
 export type CortitoGapInput = {
   netSeconds: number
   ranges: readonly ExcessPiece[]
+  /** Remanente intra ya neto: no re-aplicar el piso M. */
+  alreadyNetted?: boolean
 }
 
 /** M válido (> 0 y finito) o null (sin piso) — evita repetir el guard. */
@@ -1064,7 +1071,7 @@ function cortitoFloorSeconds(maxToleranceSeconds: number | null | undefined): nu
  */
 function cortitoRangesOfGap(gap: CortitoGapInput, floorSeconds: number | null): ExcessPiece[] {
   if (!Number.isFinite(gap.netSeconds) || gap.netSeconds >= BACHE_MIN_SECONDS) return []
-  if (floorSeconds !== null && gap.netSeconds <= floorSeconds) return []
+  if (gap.alreadyNetted !== true && floorSeconds !== null && gap.netSeconds <= floorSeconds) return []
   const ranges: ExcessPiece[] = []
   for (const range of gap.ranges) {
     if (range.toSec > range.fromSec) ranges.push(range)

@@ -299,7 +299,8 @@ describe("member-day dialog wiring (toTaskViews self+gap -> justify -> void)", (
     const netBefore = personBefore.tasks.find((t) => t.taskId === dialogTask)?.netSeconds ?? 0;
     assert.ok(netBefore > 0);
 
-    // Justificar el self desde el dialog: descuenta y pinta badge.
+    // Justificar el self desde el dialog: descuenta y pinta badge. Modelo intra
+    // (2026-11-13): la ventana self de 20′ netos es su remanente 18′ (M=120).
     const createdSelf = await createGapJustificationCore("user-sup", {
       taskId: dialogTask,
       memberId: "",
@@ -312,6 +313,7 @@ describe("member-day dialog wiring (toTaskViews self+gap -> justify -> void)", (
     });
     assert.equal(createdSelf.ok, true);
     if (!createdSelf.ok) return;
+    assert.equal(createdSelf.data.minutes, 18);
     const afterSelf = await getBacheWindowsCore(dialogTask, "", DAY, DAY, { userId: "user-sup", role: "supervisor" }, PERSON);
     assert.equal(afterSelf.ok, true);
     if (!afterSelf.ok) return;
@@ -335,7 +337,8 @@ describe("member-day dialog wiring (toTaskViews self+gap -> justify -> void)", (
     const personAfter = overviewAfter.groups.flatMap((g) => g.persons).find((p) => p.key === PERSON);
     assert.ok(personAfter);
     const dialogNet = personAfter.tasks.find((t) => t.taskId === dialogTask)?.netSeconds ?? -1;
-    assert.equal(dialogNet, netBefore - 40 * 60);
+    // Self 18′ (remanente) + gap 20′ = 38′ descontados del neto.
+    assert.equal(dialogNet, netBefore - 38 * 60);
 
     // Void restaura el neto en ambos.
     assert.equal((await voidGapJustificationCore("user-sup", createdSelf.data.id)).ok, true);

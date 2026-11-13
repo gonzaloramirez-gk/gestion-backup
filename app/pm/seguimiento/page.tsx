@@ -399,7 +399,9 @@ export default async function PmSeguimientoPage({ searchParams }: Props) {
   // promedio DEL DÍA EN VISTA con TODOS los usuarios del día (sin filtro de
   // célula), derivado de las entregas scoped YA cargadas (0 agregación
   // histórica, 0 queries nuevas).
-  const dayHeaders = Object.fromEntries(headersFromDeliveries(scopedDeliveries, scopedMatches))
+  const dayHeaders = Object.fromEntries(
+    headersFromDeliveries(scopedDeliveries, scopedMatches, supabaseToleranceSeconds),
+  )
 
   // Stats por iniciativa para las filas Supabase (en memoria, sin queries).
   function scopedStatsOf(schemaId: string): { tareas: number; ultimaIso: string | null } {

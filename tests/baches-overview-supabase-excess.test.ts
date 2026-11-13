@@ -186,9 +186,14 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.ok(entry)
 
     assert.equal(entry.bacheCount, 1)
-    assert.equal(entry.totalSeconds, 10 * 60)
-    assert.equal(entry.excessSeconds, 0)
-    assert.deepEqual(entry.excessByPeriod, [])
+    // Modelo intra (2026-11-13, M=120): el hueco entre tareas de 10 min sigue
+    // siendo bache completo (600 s); cada tarea de 5 min aporta su remanente
+    // `300 − 120 = 180 s` como cortito. Total = bache + exceso.
+    assert.equal(entry.totalSeconds, 10 * 60 + 2 * 180)
+    assert.equal(entry.excessSeconds, 2 * 180)
+    assert.deepEqual(entry.excessByPeriod, [
+      { date: DATE, period: "morning", seconds: 2 * 180 },
+    ])
   })
 
   it("una persona con SOLO exceso de plataforma se lista (R9.2)", async () => {
@@ -219,9 +224,10 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
     const person = personOf(groups, "Pedro Sosa")
     assert.equal(person.bacheCount, 0)
-    // Modelo cortito (2026-09-30): el hueco de 9 min (> M = 2 min y < 10 min)
-    // aporta G COMPLETO = 9 min por hueco, uno por período.
-    assert.equal(person.excessSeconds, 9 * 60 + 9 * 60)
+    // Modelo intra (2026-11-13, M=120): cada tarea de 5 min aporta 180 s de
+    // remanente y cada hueco de 9 min aporta G completo (540 s). Por período:
+    // 2 tareas (360) + 1 hueco (540) = 900 s; dos períodos = 1800 s.
+    assert.equal(person.excessSeconds, 2 * (2 * 180 + 9 * 60))
     assert.equal(person.totalSeconds, person.excessSeconds)
   })
 
@@ -339,9 +345,10 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const person = personOf(groups, "Ana Gómez")
     const s1 = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(s1)
-    // Modelo cortito (2026-09-30): SOLO el hueco B aporta, con su 4 min
-    // COMPLETOS (> M = 2 min, < 10 min; el A está cubierto).
-    assert.equal(s1.excessSeconds, 4 * 60)
+    // Modelo intra (2026-11-13, M=120): las tareas de 5 min aportan 180 s cada
+    // una; la que pisa el trabajo de s2 pierde su remanente por la cobertura, y
+    // el hueco B (4 min, sin cobertura) aporta 240 s. Total = 180 + 240 + 180.
+    assert.equal(s1.excessSeconds, 600)
   })
 
   it("regresión multi-día con bucket PARCIAL: plataforma == planilla == persistido (R2/R6.1/R9.1)", async () => {

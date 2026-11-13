@@ -118,7 +118,10 @@ export type DeliveryDailyTotals = {
  */
 export function foldDeliveryDailyTotals(rows: DeliveryDailyRawRow[]): DeliveryDailyTotals {
   const ordered = [...rows].sort((a, b) => deliveryMsOf(a.submitted_at) - deliveryMsOf(b.submitted_at))
-  const winners = dedupeDeliveries(ordered)
+  // Totales: una fila por tarea real. El colapso de mismo arranque es del motor
+  // de baches; aplicarlo acá convertía 149 tareas batch en 12 "sesiones" y
+  // hundía `done_count` (Focos, /analytics, IRM).
+  const winners = dedupeDeliveries(ordered, { collapseSameStart: false })
 
   let sumDuration = 0
   let sumValidDuration = 0

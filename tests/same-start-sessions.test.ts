@@ -13,6 +13,7 @@ import { describe, it } from "node:test"
 
 import {
   SAME_START_SESSION_EPSILON_MS,
+  aggregateMemberDeliveries,
   buildNetGaps,
   collapseSameStartSessions,
   dedupeDeliveries,
@@ -156,5 +157,19 @@ describe("collapseSameStartSessions (doble bache 2026-10-15)", () => {
     assert.equal(selves.length, 1)
     // El tramo silencioso real (4′ → 16′), no la envolvente completa.
     assert.equal(selves[0].seconds, 12 * 60)
+  })
+
+  it("los totales cuentan una tarea batch por tarea, no una por sesión", () => {
+    const startMs = Date.parse("2026-11-13T12:24:35.000Z")
+    const rows = [1, 2, 3].map((minutes, index) =>
+      delivery({
+        task_id: `total-${index}`,
+        submitted_at: new Date(startMs + minutes * 60_000).toISOString(),
+        duration_seconds: minutes * 60,
+      }),
+    )
+    const stats = aggregateMemberDeliveries(rows)
+    assert.equal(stats.tareas, 3)
+    assert.equal(stats.reintentos, 0)
   })
 })

@@ -681,6 +681,20 @@ describe("103 first_start_at — primera tarea del día por (día, schema, usuar
   })
 })
 
+describe("totales: las tareas batch con el mismo arranque cuentan una por una", () => {
+  it("fold: 3 tareas con el mismo start → done_count 3, no 1", () => {
+    const totals = foldDeliveryDailyTotals([
+      { art_date: "2026-11-13", schema_id: "s", rpc_username: "lola", task_id: "t1", rpc_full_name: "Lola Carratú", submitted_at: "2026-11-13T12:41:41.000Z", duration_seconds: 1025, attempt_number: 1 },
+      { art_date: "2026-11-13", schema_id: "s", rpc_username: "lola", task_id: "t2", rpc_full_name: "Lola Carratú", submitted_at: "2026-11-13T12:42:33.000Z", duration_seconds: 1077, attempt_number: 1 },
+      { art_date: "2026-11-13", schema_id: "s", rpc_username: "lola", task_id: "t3", rpc_full_name: "Lola Carratú", submitted_at: "2026-11-13T12:44:21.000Z", duration_seconds: 1185, attempt_number: 1 },
+    ])
+    // Los tres arrancan en 12:24:36 (dentro del épsilon de 2 s). La dedupe de
+    // totales NO colapsa: cada tarea es una tarea.
+    assert.equal(totals.done_count, 3)
+    assert.equal(totals.retry_count, 0)
+  })
+})
+
 describe("104 sum_valid_duration — bruto sin tareas abiertas de un día para otro", () => {
   it("fold: excluye del bruto válido la entrega que cruza la medianoche ART", () => {
     const totals = foldDeliveryDailyTotals([

@@ -65,6 +65,7 @@ import { isSupabaseDriver } from "@/lib/db/driver"
 import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import {
   DELIVERED_TASK_STATUS,
+  applySequentialBatchDurations,
   normalizeDeliveredTaskRow,
   normalizeDeliveredTaskRows,
   stableTaskEventId,
@@ -850,8 +851,17 @@ export async function syncInitiativeDeliveries(
     const rowsForTouchedDays = validRows.filter((row) =>
       touchedDays.has(toArgDate(row.submitted_at)),
     )
+    // Un evento puede venir repetido de varias ventanas: una fila por event_id
+    // antes de secuenciar el lote. Después, cada lote (schema + usuario +
+    // captured_at) se ordena por entrega y la duración pasa a ser el tramo
+    // real desde la entrega anterior, no la espera desde la captura.
+    const byEvent = new Map<number, InitiativeTaskTimeRow>()
+    for (const row of rowsForTouchedDays) {
+      if (!byEvent.has(row.event_id)) byEvent.set(row.event_id, row)
+    }
+    const deliveryRows = applySequentialBatchDurations([...byEvent.values()])
     await upsertDeliveriesBatch(
-      rowsForTouchedDays.map((row) => ({
+      deliveryRows.map((row) => ({
         eventId: row.event_id,
         schemaId: normalized,
         taskId: row.task_id,

@@ -189,7 +189,10 @@ export function dedupeKey(row: DeliveryLike): string {
  * MILISEGUNDOS, no como string: la RPC mezcla `…T…Z` y `… …+00` y el orden
  * lexicográfico no equivale al cronológico entre formatos distintos).
  */
-export function dedupeDeliveries<T extends DeliveryLike>(rows: T[]): T[] {
+export function dedupeDeliveries<T extends DeliveryLike>(
+  rows: T[],
+  opts: { collapseSameStart?: boolean } = {},
+): T[] {
   const best = new Map<string, T>()
   for (const row of rows) {
     const current = best.get(dedupeKey(row))
@@ -202,11 +205,17 @@ export function dedupeDeliveries<T extends DeliveryLike>(rows: T[]): T[] {
       best.set(dedupeKey(row), row)
     }
   }
+  const winners = [...best.values()]
+  // Los TOTALES (cantidad de tareas, promedios, sumas) necesitan una fila por
+  // tarea real: una tarea batch capturada una vez y entregada N veces son N
+  // tareas, no una sesión. El colapso de mismo arranque es solo para el motor
+  // de baches, donde evita contar dos veces un self "En tarea".
+  if (opts.collapseSameStart === false) return winners
   // Colapso del artefacto "mismo arranque" (2026-10-15): tras quedarnos con un
   // intento por (schema_id, task_id), la plataforma todavía puede traer DOS
   // task_id para la misma sesión (duraciones medidas desde el mismo arranque);
   // sin esto el self "En tarea" de esa franja se contaría dos veces.
-  return collapseSameStartSessions([...best.values()])
+  return collapseSameStartSessions(winners)
 }
 
 export type TaskInterval = {
@@ -351,11 +360,14 @@ export function aggregateMemberDeliveries<T extends DeliveryLike>(
   if (rows.length === 0) {
     return { tareas: 0, promedio: null, baches: 0, reintentos: 0, ultima: null }
   }
-  const unique = dedupeDeliveries(rows)
+  // Totales: una fila por tarea real (sin colapsar sesiones batch). El colapso
+  // de mismo arranque se reserva para el motor de baches: acá cada entrega es
+  // una tarea y el contador tiene que reflejarlo.
+  const unique = dedupeDeliveries(rows, { collapseSameStart: false })
   const durations = unique.map((row) => row.duration_seconds)
   const promedio = durations.reduce((acc, d) => acc + d, 0) / durations.length
   const intervals: TaskInterval[] = []
-  for (const row of unique) {
+  for (const row of dedupeDeliveries(rows)) {
     const interval = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
     if (interval) intervals.push(interval)
   }

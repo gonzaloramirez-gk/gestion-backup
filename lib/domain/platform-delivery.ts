@@ -49,6 +49,8 @@ export type InitiativeTaskTimeRow = {
   user_id?: string | null
   user_full_name?: string | null
   username: string
+  /** Captura de la plataforma (inicio de la sesión/lote). */
+  captured_at?: string | null
   submitted_at: string
   /** Se ignora siempre: art_date deriva de submitted_at con toArgDate. */
   submitted_date?: string
@@ -149,6 +151,7 @@ export function normalizeDeliveredTaskRow(
     user_id: row.assignee_id ?? null,
     user_full_name: row.assignee_full_name ?? null,
     username,
+    captured_at: capturedAt.length > 0 ? capturedAt : null,
     submitted_at: completedAt,
     duration_seconds: durationSeconds,
     attempt_number: 1,
@@ -170,4 +173,58 @@ export function normalizeDeliveredTaskRows(
     if (normalized) out.push(normalized)
   }
   return out
+}
+
+/**
+ * Ajusta la duración de las tareas de un mismo LOTE (mismo `captured_at` por
+ * schema + usuario) al orden real de procesamiento: la primera arranca en la
+ * captura y cada siguiente en la entrega anterior.
+ *
+ * Sin esto, todas las tareas de un lote heredan la espera desde la captura
+ * (`completed_at − captured_at`), así que la última puede arrastrar horas y el
+ * promedio/bache del día se infla. El `event_id` NO cambia: sigue siendo el
+ * hash de `captured_at`/`completed_at`.
+ */
+export function applySequentialBatchDurations<
+  T extends {
+    schema_id: string
+    user_id?: string | null
+    username: string
+    captured_at?: string | null
+    submitted_at: string
+    duration_seconds: number | string
+  },
+>(rows: T[]): T[] {
+  const groups = new Map<string, T[]>()
+  for (const row of rows) {
+    const captured = String(row.captured_at ?? "").trim()
+    if (captured.length === 0) continue
+    const user = String(row.user_id ?? row.username).trim()
+    const key = `${row.schema_id}\u0000${user}\u0000${captured}`
+    const list = groups.get(key)
+    if (list) list.push(row)
+    else groups.set(key, [row])
+  }
+
+  for (const list of groups.values()) {
+    if (list.length < 2) continue
+    const sorted = [...list].sort(
+      (a, b) => new Date(a.submitted_at).getTime() - new Date(b.submitted_at).getTime(),
+    )
+    let previousMs: number | null = null
+    for (const row of sorted) {
+      const endMs = new Date(row.submitted_at).getTime()
+      if (!Number.isFinite(endMs)) continue
+      const capturedMs = new Date(String(row.captured_at)).getTime()
+      const startMs =
+        previousMs ??
+        (Number.isFinite(capturedMs)
+          ? capturedMs
+          : endMs - Number(row.duration_seconds) * 1000)
+      row.duration_seconds = Math.max(0, (endMs - startMs) / 1000)
+      previousMs = endMs
+    }
+  }
+
+  return rows
 }

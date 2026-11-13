@@ -673,10 +673,18 @@ export async function listDeliveryDailyByRangeDrizzle(
  */
 export async function updateInitiativeConfigDrizzle(
   schemaId: string,
-  patch: { maxGapToleranceSeconds?: number; archivedAt?: string | null },
+  patch: { name?: string; maxGapToleranceSeconds?: number; archivedAt?: string | null },
 ): Promise<InitiativeRow | undefined> {
   const db = getDrizzleDb();
-  const set: { maxGapToleranceSeconds?: number; archivedAt?: string | null; updatedAt?: string } = {};
+  const set: {
+    name?: string;
+    maxGapToleranceSeconds?: number;
+    archivedAt?: string | null;
+    updatedAt?: string;
+  } = {};
+  if (patch.name !== undefined) {
+    set.name = patch.name;
+  }
   if (patch.maxGapToleranceSeconds !== undefined) {
     set.maxGapToleranceSeconds = patch.maxGapToleranceSeconds;
   }

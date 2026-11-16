@@ -31,6 +31,7 @@ import {
   listApprovedTimeOffForPerson,
   listManualForWindow,
   listPeopleForceLeavesForWindow,
+  listPublishedExternalIds,
   listVacationBlocksForWindow,
   publishAusencia,
   type AusenciaSource,
@@ -41,7 +42,7 @@ import {
   tipoFromTimeOff,
   type AusenciaTipo,
 } from "@/lib/domain/ausencias"
-import { addDays, toArgDate } from "@/lib/domain/date"
+import { addDays, todayISO, toArgDate } from "@/lib/domain/date"
 
 export type ProjectMode = "shadow" | "live"
 
@@ -271,6 +272,41 @@ export async function projectManualPerson(
   }
 
   return report
+}
+
+export type BadgeEntry = {
+  id: string
+  source?: string
+  startDate: string
+  endDate: string
+  status?: string
+}
+
+/**
+ * Ids de las ausencias visibles que YA deberían estar publicadas y no están.
+ *
+ * Es UNA sola regla para todas las pantallas (calendario del supervisor,
+ * del PM y el unificado). Si cada calendario la reimplementara, se
+ * desincronizarían y el mismo dato aparecería distinto según quién mira.
+ *
+ * No marca lo que todavía no le toca: las ausencias terminadas no cuentan, y
+ * las de PeopleForce solo se exigen cuando arrancan dentro de la ventana.
+ */
+export async function listUnpublishedIds(entries: readonly BadgeEntry[]): Promise<string[]> {
+  if (!isAusenciasSupported()) return []
+  const today = todayISO()
+  const windowEnd = addDays(today, 7)
+  const published = new Set(await listPublishedExternalIds(today, windowEnd))
+  const out: string[] = []
+  for (const entry of entries) {
+    if (entry.status === "pending") continue
+    if (entry.endDate < today) continue
+    const isPf = entry.source === "peopleforce"
+    if (isPf && entry.startDate > windowEnd) continue
+    const externalId = isPf ? entry.id.replace(/^pf-/, "") : entry.id
+    if (!published.has(externalId)) out.push(entry.id)
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------

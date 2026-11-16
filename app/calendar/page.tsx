@@ -18,6 +18,7 @@ import {
 import { requireAuth } from "@/lib/auth-guard"
 import { getMembers } from "@/lib/services/members"
 import { listAllTimeOff } from "@/lib/services/timeoff"
+import { listUnpublishedIds } from "@/lib/services/ausencias"
 import { listMeetingsByMembers } from "@/lib/services/google-meetings"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { addDays, todayISO } from "@/lib/domain/date"
@@ -49,6 +50,8 @@ export default async function CalendarPage() {
   const meetingsByMember = await listMeetingsByMembers(globalMembers, rangeStart, rangeEnd)
 
   const memberById = new Map(members.map((member) => [member.id, member]))
+  // Mismo badge que el calendario del PM: se calcula con la fuente real.
+  const unpublished = await listUnpublishedIds(entries)
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -68,7 +71,7 @@ export default async function CalendarPage() {
               </p>
             </div>
           </AppleCardHeader>
-          <LeaveTimeline entries={entries} members={members} meetingsByMember={meetingsByMember} />
+          <LeaveTimeline entries={entries} members={members} unpublished={unpublished} meetingsByMember={meetingsByMember} />
         </AppleCard>
       </section>
 

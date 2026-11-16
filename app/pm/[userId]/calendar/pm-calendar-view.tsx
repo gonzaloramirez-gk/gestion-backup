@@ -18,10 +18,12 @@ import type { Meeting } from "@/lib/db/repos/meetings-switch"
 export function PmCalendarView({
   entries,
   members,
+  unpublished,
   meetingsByMember,
 }: {
   entries: TimeOffEntry[]
   members: Member[]
+  unpublished: string[]
   meetingsByMember: Map<string, Meeting[]>
 }) {
   const [showMeetings, setShowMeetings] = useState(true)
@@ -56,6 +58,7 @@ export function PmCalendarView({
       <LeaveTimeline
         entries={entries}
         members={members}
+        unpublished={unpublished}
         meetingsByMember={showMeetings ? meetingsByMember : undefined}
       />
     </>

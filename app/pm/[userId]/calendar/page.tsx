@@ -17,6 +17,7 @@ import { requirePm } from "@/lib/auth-guard"
 import { getUserById } from "@/lib/db/repos/users-switch"
 import { getMembers } from "@/lib/services/members"
 import { listAllTimeOff } from "@/lib/services/timeoff"
+import { listUnpublishedIds } from "@/lib/services/ausencias"
 import { listMeetingsByMembers } from "@/lib/services/google-meetings"
 import { addDays, todayISO } from "@/lib/domain/date"
 import { notFound } from "next/navigation"
@@ -54,6 +55,7 @@ export default async function PmCalendarPage({ params }: { params: Promise<{ use
 
   const upcoming = entries.filter((e) => e.startDate >= today)
   const memberById = new Map(members.map((member) => [member.id, member]))
+  const unpublished = await listUnpublishedIds(entries)
 
   return (
     <div className="mx-auto w-full max-w-6xl space-y-6">
@@ -65,7 +67,12 @@ export default async function PmCalendarPage({ params }: { params: Promise<{ use
 
       <section aria-labelledby="pm-calendar-timeline-heading">
         <AppleCard>
-          <PmCalendarView entries={entries} members={members} meetingsByMember={meetingsByMember} />
+          <PmCalendarView
+            entries={entries}
+            members={members}
+            unpublished={unpublished}
+            meetingsByMember={meetingsByMember}
+          />
         </AppleCard>
       </section>
 

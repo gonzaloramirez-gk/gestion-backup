@@ -109,9 +109,9 @@ function jobEnabled(name: string): boolean {
 /**
  * Dos fases del bot de captcha en el MISMO timer de 60 s, en el mismo orden y
  * con el MISMO instante que antes (primero pendientes, después ranking). Cada
- * fase se resuelve por nombre en `SYNC_TIMER_JOBS`: la concurrencia y las
- * cadencias no cambian (pendientes con su guarda de 2 min, ranking en cada
- * tick de 60 s).
+ * fase se resuelve por nombre en el registro de jobs: el ranking mantiene su
+ * cadencia de 60 s; el aviso de pendientes tiene guarda propia de 5 min y
+ * además corre en el tick.
  */
 async function runCaptchaBotTick(now: Date = new Date()): Promise<void> {
   if (jobEnabled("captcha-pending")) await runSyncJobByName("captcha-pending", now)
@@ -223,7 +223,8 @@ async function main(): Promise<void> {
     setInterval(() => void runSyncJobByName("daily-guardia"), 60_000)
   }
   // Bot de captchas: timer de 60s para caer dentro del minuto exacto de cada
-  // corte de ranking y para la cadencia de 2 min del aviso de pendientes.
+  // corte de ranking. El aviso de pendientes comparte timer pero su guarda es
+  // de 5 min (y además corre en el tick del cron).
   if (jobEnabled("captcha-pending") || jobEnabled("captcha-ranking")) {
     setInterval(() => void runCaptchaBotTick(), 60_000)
   }

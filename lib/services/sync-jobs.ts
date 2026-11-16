@@ -108,6 +108,9 @@ let captchaBackoffUntilMs = 0
 let lastHolidayRefreshDay = ""
 let lastPeopleForceRefreshDay = ""
 let lastAusenciasDay = ""
+/** Cadencia del aviso de acumulados: vive en el tick, cada 5 minutos. */
+const CAPTCHA_PENDING_INTERVAL_MS = 5 * 60_000
+let lastCaptchaBotPendingMs = 0
 let lastWeekendSyncSlot = ""
 
 /** Single-flight del drain de cargas manuales (el timer corre cada 30 s). */
@@ -522,22 +525,40 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       }
     },
   },
+  {
+    name: "captcha-pending",
+    // Aviso de acumulados: vive en el TICK (no en el timer del worker) con
+    // cadencia de 5 minutos. Antes corría con el timer de 60 s del VPS y una
+    // guarda de 2 min; al pasarlo al tick queda atado al scheduler del cron y
+    // no depende de que el worker esté vivo.
+    isDue(ctx) {
+      if (ctx.now.getTime() - lastCaptchaBotPendingMs < CAPTCHA_PENDING_INTERVAL_MS) return false
+      lastCaptchaBotPendingMs = ctx.now.getTime()
+      return true
+    },
+    async run(ctx) {
+      try {
+        await runCaptchaPendingCheck(ctx.now)
+      } catch (error) {
+        log("captcha-bot pendientes ERROR:", error instanceof Error ? error.message : error)
+      }
+    },
+  },
 ]
 
 /**
  * Timers independientes (U2b).
  *
  * Estos carriles NO corren dentro del tick: cada uno tiene su `setInterval`
- * propio en el daemon (ingesta cada `INGEST_POLL_MS` = 15 s; parte diario y bot
- * de captcha cada 60 s) y corre EN PARALELO al tick. El daemon los dispara por
- * nombre con `runSyncJobByName` y la concurrencia no cambia: mismos timers,
- * mismas cadencias, mismos cuerpos.
+ * propio en el daemon (ingesta cada `INGEST_POLL_MS` = 15 s; parte diario y
+ * ranking de captcha cada 60 s) y corre EN PARALELO al tick. El daemon los
+ * dispara por nombre con `runSyncJobByName` y la concurrencia no cambia:
+ * mismos timers, mismas cadencias, mismos cuerpos.
  *
  * El estado de módulo del marcado se mudó junto con los cuerpos (mismo
  * proceso). El orden "marcar ANTES de correr el trabajo" se conserva tal
  * cual: cambiarlo es U3/U4, no esta unidad.
  */
-let lastCaptchaBotPendingMs = 0
 let lastDailyGuardiaDate = ""
 
 /** Carriles de ingesta en vuelo en ESTE proceso (ver el job `ingest`). */
@@ -724,26 +745,6 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
       } catch (error) {
         lastDailyGuardiaDate = artDate
         log("daily-guardia ERROR:", error instanceof Error ? error.message : error)
-      }
-    },
-  },
-  {
-    // Fase 1 del bot de captcha: aviso de pendientes, cadencia propia de 2 min
-    // (timer de 60s + esta guarda). Se expone como job separado del ranking
-    // porque "cuando le toca" es distinto: el ranking matchea el minuto del
-    // corte y el pendiente es una cadencia fija. Así cada fase se puede
-    // disparar sola (U5/U6) sin arrastrar la cadencia de la otra.
-    name: "captcha-pending",
-    isDue(ctx) {
-      if (ctx.now.getTime() - lastCaptchaBotPendingMs < 120_000) return false
-      lastCaptchaBotPendingMs = ctx.now.getTime()
-      return true
-    },
-    async run(ctx) {
-      try {
-        await runCaptchaPendingCheck(ctx.now)
-      } catch (error) {
-        log("captcha-bot pendientes ERROR:", error instanceof Error ? error.message : error)
       }
     },
   },

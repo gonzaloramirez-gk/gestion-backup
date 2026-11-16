@@ -37,6 +37,7 @@ import {
 import { listMembersGlobalWithPerson } from "../db/repos/members-switch"
 import { refreshHolidaysIfStale } from "./holidays"
 import { refreshPeopleForceIfStale } from "./peopleforce"
+import { projectWindow } from "./ausencias"
 import { isWeekendScanWindow, postWeekendPollToSlack, scanWeekendPolls } from "./slack-weekend-poll"
 import {
   claimNextWeekendSyncRequest,
@@ -106,6 +107,7 @@ let captchaRateLimitStreak = 0
 let captchaBackoffUntilMs = 0
 let lastHolidayRefreshDay = ""
 let lastPeopleForceRefreshDay = ""
+let lastAusenciasDay = ""
 let lastWeekendSyncSlot = ""
 
 /** Single-flight del drain de cargas manuales (el timer corre cada 30 s). */
@@ -409,6 +411,38 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       const { fetched, matched, unmatched } = await refreshPeopleForceIfStale()
       if (fetched) {
         log(`peopleforce: ${matched} licencias matcheadas, ${unmatched} sin match (${Date.now() - started}ms)`)
+      }
+    },
+  },
+  {
+    name: "ausencias",
+    // Proyección a `auth_custom.ausencias`: 1x/día ART. El orden del array
+    // importa — corre después de `peopleforce`, así proyecta el espejo fresco.
+    // `AUSENCIAS_MODE=shadow` (default) solo reporta; `live` publica.
+    isDue(ctx) {
+      if (!isWorkTime(ctx.now)) return false
+      const todayArt = toArgDate(ctx.now.toISOString())
+      if (lastAusenciasDay === todayArt) return false
+      lastAusenciasDay = todayArt
+      return true
+    },
+    async run() {
+      const started = Date.now()
+      try {
+        const report = await projectWindow()
+        const { vacation, peopleforce, manual } = report
+        log(
+          `ausencias [${report.mode}] ${report.from}..${report.to} · ` +
+            `vac ${vacation.published}pub/${vacation.failed}fail/${vacation.cancelled}canc · ` +
+            `pf ${peopleforce.published}pub/${peopleforce.failed}fail/${peopleforce.cancelled}canc · ` +
+            `man ${manual.published}pub/${manual.failed}fail/${manual.cancelled}canc ` +
+            `(${Date.now() - started}ms)`,
+        )
+      } catch (error) {
+        // Sin marcar el día: reintenta en el próximo tick. Un fallo de la
+        // proyección no debe romper el resto del tick.
+        lastAusenciasDay = ""
+        log("ausencias ERROR:", error instanceof Error ? error.message : error)
       }
     },
   },

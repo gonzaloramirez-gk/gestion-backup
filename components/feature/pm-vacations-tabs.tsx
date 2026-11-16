@@ -27,6 +27,8 @@ export type PmVacationsTabsProps = PmVacationsViewProps & {
   calendarMembers: UnifiedCalendarMember[]
   /** Ausencias manuales + licencias PeopleForce de todas las células. */
   calendarEntries: TimeOff[]
+  /** Ids que ya deberían estar publicados y no están (badge). */
+  calendarUnpublished: string[]
   /** Reuniones de Google Calendar por member id (fetch server-side único). */
   meetingsByMember: Map<string, Meeting[]>
 }
@@ -34,6 +36,7 @@ export type PmVacationsTabsProps = PmVacationsViewProps & {
 export function PmVacationsTabs({
   calendarMembers,
   calendarEntries,
+  calendarUnpublished,
   meetingsByMember,
   ...viewProps
 }: PmVacationsTabsProps) {
@@ -86,6 +89,7 @@ export function PmVacationsTabs({
             <LeaveTimeline
               entries={calendarEntries}
               members={calendarMembers}
+              unpublished={calendarUnpublished}
               meetingsByMember={showMeetings ? meetingsByMember : undefined}
               memberGroup={(member) => member.celula}
               hideEmptyMembers

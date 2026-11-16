@@ -125,6 +125,7 @@ export default async function PmVacationsPage() {
           supervisorConfigs={supervisorConfigs}
           calendarMembers={unified.members}
           calendarEntries={unified.entries}
+          calendarUnpublished={unified.unpublished}
           meetingsByMember={meetingsByMember}
         />
       )}

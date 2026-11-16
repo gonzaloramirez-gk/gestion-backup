@@ -4,6 +4,11 @@ import { toArgDate } from "@/lib/domain/date"
 import { getDrizzleDb } from "@/lib/db/drizzle"
 import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import { listSyncJobNames, runSyncJobByName } from "@/lib/services/sync-jobs"
+import {
+  HANDLED_ELSEWHERE_JOBS,
+  TICK_EXCLUDED_JOBS,
+  VPS_ONLY_JOBS,
+} from "@/lib/domain/cron-jobs"
 import { acquireJobLease, releaseJobLease } from "@/lib/services/job-lease"
 
 export const dynamic = "force-dynamic"
@@ -33,9 +38,9 @@ export const maxDuration = 300
  * ningún día. Sus carriles de intake son no-ops sin jobs pendientes.
  */
 const MAX_JOBS_PER_CALL = 5
-const VPS_ONLY = new Set(["manual-loads"])
-const HANDLED_ELSEWHERE = new Set(["supabase"])
-const TICK_EXCLUDED = new Set(["sync"])
+const VPS_ONLY = VPS_ONLY_JOBS
+const HANDLED_ELSEWHERE = HANDLED_ELSEWHERE_JOBS
+const TICK_EXCLUDED = TICK_EXCLUDED_JOBS
 
 const MIN_INTERVAL_MS: Record<string, number> = {
   ingest: 60_000,
@@ -50,7 +55,7 @@ const MIN_INTERVAL_MS: Record<string, number> = {
   "weekend-queue": 5 * 60_000,
   "weekend-poll": 5 * 60_000,
 }
-const DAILY_JOBS = new Set(["rollover", "holidays", "peopleforce"])
+const DAILY_JOBS = new Set(["rollover", "holidays", "peopleforce", "ausencias"])
 const DEFAULT_INTERVAL_MS = 5 * 60_000
 
 type Marker = Record<string, unknown>

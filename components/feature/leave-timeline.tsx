@@ -156,6 +156,7 @@ function meetingDateTime(iso: string): string {
 export function LeaveTimeline<TMember extends Member = Member>({
   entries,
   members,
+  unpublished,
   meetingsByMember,
   barMeta,
   hideLegend = false,
@@ -166,6 +167,8 @@ export function LeaveTimeline<TMember extends Member = Member>({
 }: {
   entries: TimeOffEntry[]
   members: TMember[]
+  /** Ids de ausencias que ya deberían estar publicadas y no lo están. */
+  unpublished?: string[]
   meetingsByMember?: Map<string, Meeting[]>
   barMeta?: (entry: TimeOffEntry) => { label: string; bar: string; dot: string }
   hideLegend?: boolean
@@ -183,6 +186,9 @@ export function LeaveTimeline<TMember extends Member = Member>({
 
   const weekEnd = weekEndISO(weekStart)
   const today = todayISO()
+
+  /** Ausencias que ya deberían estar en la tabla de la plataforma y no están. */
+  const unpublishedSet = useMemo(() => new Set(unpublished ?? []), [unpublished])
 
   /** Miembros con datos (tab unificado): el resto ni siquiera renderiza fila. */
   const visibleMembers = useMemo(() => {
@@ -376,9 +382,14 @@ export function LeaveTimeline<TMember extends Member = Member>({
                     const pending = entry.status === "pending"
                     const pf = entry.source === "peopleforce"
                     const off = pf && entry.deactivated === true
+                    const notPublished = unpublishedSet.has(entry.id)
                     const label = pf ? `PF · ${entry.note ?? "Licencia"}` : meta.label
-                    const shownLabel = off ? `${label} (desactivada)` : label
-                    const title = `${member.name} — ${meta.label}${pending ? " (pendiente)" : ""}${off ? " (desactivada, no bloquea)" : ""}${entry.note ? ` · ${entry.note}` : ""} · ${formatRange(entry.startDate, entry.endDate)}`
+                    const shownLabel = notPublished
+                      ? "NO SE CARGÓ EN PLATAFORMA"
+                      : off
+                        ? `${label} (desactivada)`
+                        : label
+                    const title = `${member.name} — ${meta.label}${pending ? " (pendiente)" : ""}${off ? " (desactivada, no bloquea)" : ""}${notPublished ? " · NO SE CARGÓ EN PLATAFORMA" : ""}${entry.note ? ` · ${entry.note}` : ""} · ${formatRange(entry.startDate, entry.endDate)}`
                     const style = {
                       left: `${((startDay - 1) / DAYS_IN_VIEW) * 100}%`,
                       width: `${((endDay - startDay + 1) / DAYS_IN_VIEW) * 100}%`,
@@ -408,6 +419,7 @@ export function LeaveTimeline<TMember extends Member = Member>({
                             "absolute flex cursor-pointer items-center overflow-hidden rounded-md border px-1.5 text-left text-[10px] font-medium whitespace-nowrap transition-colors hover:brightness-95",
                             off ? PF_META_OFF.bar : meta.bar,
                             pending && "border-dashed opacity-70",
+                            notPublished && "ring-2 ring-amber-500",
                           )}
                           style={style}
                         >
@@ -423,10 +435,11 @@ export function LeaveTimeline<TMember extends Member = Member>({
                           "absolute flex items-center overflow-hidden rounded-md border px-1.5 text-[10px] font-medium whitespace-nowrap",
                           meta.bar,
                           pending && "border-dashed opacity-70",
+                          notPublished && "ring-2 ring-amber-500",
                         )}
                         style={style}
                       >
-                        <span className="truncate">{label}</span>
+                        <span className="truncate">{shownLabel}</span>
                       </div>
                     )
                   })}

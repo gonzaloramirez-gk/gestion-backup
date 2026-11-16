@@ -15,8 +15,10 @@ import { listMembers } from "@/lib/db/repos/members-switch"
 import { listMembersByPersonIds } from "@/lib/db/repos/members-switch"
 import type { StoredMember } from "@/lib/db/repos/members-switch"
 import { listSupervisorsForPm } from "@/lib/db/repos/users-switch"
+import { isAusenciasSupported, listPublishedExternalIds } from "@/lib/db/repos/ausencias-drizzle"
 import { getMembers } from "@/lib/services/members"
 import { buildPeopleForceEntries } from "@/lib/services/peopleforce"
+import { addDays, todayISO } from "@/lib/domain/date"
 
 const memoByMember = cache((userId: string, memberId: string) => listTimeOffByMember(userId, memberId))
 
@@ -140,6 +142,12 @@ export type UnifiedCalendarMember = StoredMember & { celula: string }
 export type UnifiedCalendar = {
   members: UnifiedCalendarMember[]
   entries: TimeOff[]
+  /**
+   * Ids de ausencias que YA deberían estar en `auth_custom.ausencias` y no
+   * están. Alimenta el badge "No se cargó en plataforma". Se calcula contra la
+   * tabla real, así que se corrige solo.
+   */
+  unpublished: string[]
 }
 
 /**
@@ -167,5 +175,23 @@ export async function listUnifiedCalendar(): Promise<UnifiedCalendar> {
   members.sort(
     (a, b) => a.celula.localeCompare(b.celula, "es") || a.name.localeCompare(b.name, "es"),
   )
-  return { members, entries }
+
+  // Badge: solo para ausencias que ya tocaba publicar. Las vacaciones lejanas
+  // no se marcan (entran por el cron cuando se acerca la fecha).
+  const unpublished: string[] = []
+  if (isAusenciasSupported()) {
+    const today = todayISO()
+    const windowEnd = addDays(today, 7)
+    const published = new Set(await listPublishedExternalIds(today, windowEnd))
+    for (const entry of entries) {
+      if (entry.status === "pending") continue
+      if (entry.endDate < today) continue
+      const isPf = entry.source === "peopleforce"
+      if (isPf && entry.startDate > windowEnd) continue
+      const externalId = isPf ? entry.id.replace(/^pf-/, "") : entry.id
+      if (!published.has(externalId)) unpublished.push(entry.id)
+    }
+  }
+
+  return { members, entries, unpublished }
 }

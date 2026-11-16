@@ -54,6 +54,7 @@ import {
   timestamp,
   unique,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 
 /**
@@ -2037,6 +2038,72 @@ export const manualTaskLoads = tracker.table(
 // Runner bookkeeping (mirrors the libsql migration runner)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Ausencias proyectadas a la plataforma (121)
+// ---------------------------------------------------------------------------
+
+// person_platform_links: puente people.id <-> auth_custom.profiles.id.
+// El UUID de plataforma solo existe hoy en initiative_deliveries.rpc_user_id
+// (para quien entregó tareas) y en rpc_person_links (mapeo manual por
+// username). Se resuelve una vez y se congela acá: sin esta fila no se puede
+// escribir una ausencia en la tabla que consume la plataforma externa.
+export const personPlatformLinks = tracker.table(
+  "person_platform_links",
+  {
+    platformUserId: uuid("platform_user_id").primaryKey(),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    source: text("source").notNull(), // 'rpc_link' | 'email' | 'manual'
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [index("idx_ppl_person").on(t.personId)],
+);
+
+// ausencias_meta: registro del tracker de cada fila escrita en
+// auth_custom.ausencias. `ausencia_id` NULL es "no se publicó" — el badge se
+// deriva con LEFT JOIN contra la tabla real, nunca se guarda como bandera.
+// `fecha_desde`/`fecha_hasta`/`razon` solo se llenan mientras no está
+// publicada: sin eso la ausencia no tendría dónde existir.
+//
+// La tabla `auth_custom.ausencias` NO se declara acá a propósito: no es del
+// tracker y un `drizzle-kit push/migrate` podría intentar crearla o alterarla.
+// Se escribe siempre con SQL crudo (lib/db/repos/ausencias.ts).
+export const ausenciasMeta = tracker.table(
+  "ausencias_meta",
+  {
+    id: text("id").primaryKey(),
+    ausenciaId: uuid("ausencia_id").unique(),
+    source: text("source").notNull(), // 'manual' | 'peopleforce' | 'vacation'
+    externalId: text("external_id").notNull(),
+    platformUserId: uuid("platform_user_id"),
+    personId: text("person_id")
+      .notNull()
+      .references(() => people.id, { onDelete: "cascade" }),
+    tipo: text("tipo").notNull(),
+    status: text("status").notNull().default("active"), // active | cancelled
+    lastError: text("last_error"),
+    fechaDesde: date("fecha_desde", { mode: "string" }),
+    fechaHasta: date("fecha_hasta", { mode: "string" }),
+    razon: text("razon"),
+    createdBy: text("created_by"),
+    batchId: uuid("batch_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    unique("ausencias_meta_source_external").on(t.source, t.externalId),
+    index("idx_ausencias_meta_person").on(t.personId, t.status),
+    index("idx_ausencias_meta_batch").on(t.batchId),
+    // CHECK: o está publicada (tiene ausencia_id) o guarda las fechas locales.
+    check(
+      "ausencias_meta_publish_check",
+      sql`ausencia_id IS NOT NULL OR (fecha_desde IS NOT NULL AND fecha_hasta IS NOT NULL)`,
+    ),
+  ],
+);
+
 // schema_migrations: applied .sql files (lib/db/migrate.ts).
 export const schemaMigrations = tracker.table("schema_migrations", {
   version: text("version").primaryKey(),
@@ -2154,4 +2221,6 @@ export const TABLE_NAMES = [
   "schema_migrations",
   "seed_runs",
   "sync_state",
+  "person_platform_links",
+  "ausencias_meta",
 ] as const;

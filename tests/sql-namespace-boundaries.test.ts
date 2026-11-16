@@ -196,6 +196,12 @@ const LIBSQL_ONLY_TABLES = new Map<string, readonly string[]>([
  */
 const PLATFORM_OBJECTS = new Map<string, string>([
   ["get_task_times_from_schema", "public"],
+  // `auth_custom.ausencias` es la tabla que consume la plataforma externa y
+  // el tracker es su ÚNICO escritor (migración 121, lib/db/repos/ausencias.ts).
+  // No es una tabla del tracker: no se declara en drizzle-schema a propósito,
+  // para que un `drizzle-kit push/migrate` nunca intente crearla o alterarla.
+  ["ausencias", "auth_custom"],
+  ["profiles", "auth_custom"],
 ])
 
 function scanFile(abs: string): Reference[] {

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import postgres from "postgres";
 
 import { TABLE_NAMES } from "../lib/db/drizzle-schema";
+import { TRACKER_SCHEMA } from "../lib/db/env";
 
 function loadLocalEnv(): void {
   let raw: string;
@@ -41,7 +42,7 @@ async function main(): Promise<void> {
   try {
     const rows = await client<{ table_name: string }[]>`
       SELECT table_name FROM information_schema.tables
-      WHERE table_schema = 'tracker' AND table_type = 'BASE TABLE'
+      WHERE table_schema::text = ${TRACKER_SCHEMA} AND table_type = 'BASE TABLE'
       ORDER BY table_name`;
     const present = new Set(rows.map((r) => r.table_name));
     const missing = TABLE_NAMES.filter((t) => !present.has(t));

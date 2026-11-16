@@ -22,16 +22,23 @@ export const maxDuration = 300
  * Excluidos del tick:
  * - `manual-loads`: vive en el VPS junto a Soketi (drain a Google Sheets).
  * - `supabase`: tiene su propio endpoint (`/api/sync/platform`).
- * - `ingest`: el push de Apps Script va directo a `/api/ingest/sheets`.
  * - `sync`: las planillas entran por el push de Apps Script a Vercel; el
  *   pull por cron no se usa. El job queda solo para un backfill manual.
+ *
+ * `ingest` NO se excluye aunque su intake sea innecesario (el push de Apps
+ * Script va directo a `/api/ingest/sheets`): el **drenaje de la cola de
+ * recompute** vive en ese mismo job (`drainRecomputeQueue`). Excluirlo dejaba
+ * `task_recompute_queue` creciendo para siempre y `task_daily_stats` vacía —
+ * el push inserta y ENCOLA, no recalcula, así que /seguimiento no mostraba
+ * ningún día. Sus carriles de intake son no-ops sin jobs pendientes.
  */
 const MAX_JOBS_PER_CALL = 5
 const VPS_ONLY = new Set(["manual-loads"])
 const HANDLED_ELSEWHERE = new Set(["supabase"])
-const TICK_EXCLUDED = new Set(["ingest", "sync"])
+const TICK_EXCLUDED = new Set(["sync"])
 
 const MIN_INTERVAL_MS: Record<string, number> = {
+  ingest: 60_000,
   meetings: 20 * 60_000,
   "supa-gaps": 15 * 60_000,
   "bache-acc": 15 * 60_000,

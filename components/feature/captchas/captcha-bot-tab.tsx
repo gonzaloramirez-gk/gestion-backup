@@ -36,6 +36,7 @@ export async function CaptchaBotTab() {
         config={{
           channelId: config.channelId ?? "",
           enabled: config.enabled,
+          rankingEnabled: config.rankingEnabled,
           pendingThreshold: config.pendingThreshold,
           weekdayTemporal: config.weekdayTemporal,
           weekdayCierre: config.weekdayCierre,

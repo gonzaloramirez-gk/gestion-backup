@@ -1,0 +1,1 @@
+ALTER TABLE "Gestion_supervisores"."captcha_bot_config" ADD COLUMN "ranking_enabled" integer DEFAULT 1 NOT NULL;

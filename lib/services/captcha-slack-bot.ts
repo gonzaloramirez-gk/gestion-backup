@@ -289,7 +289,9 @@ async function claimRankingSlotOrRecoverStale(
 export async function runCaptchaRankingPostIfDue(now: Date): Promise<void> {
   try {
     const config = await getCaptchaBotConfig()
-    if (!config.enabled || !config.channelId) return
+    // `enabled` es el maestro; `rankingEnabled` apaga solo los cortes de
+    // ranking y deja vivo el aviso de pendientes.
+    if (!config.enabled || !config.rankingEnabled || !config.channelId) return
     const artDate = toArgDate(now.toISOString())
     if (await isHoliday(artDate)) return
     const cut = rankingCutFor(now, {

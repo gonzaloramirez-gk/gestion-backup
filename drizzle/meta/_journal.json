@@ -99,6 +99,13 @@
       "when": 1794840275134,
       "tag": "0013_wealthy_toro",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1794853179248,
+      "tag": "0014_long_agent_zero",
+      "breakpoints": true
     }
   ]
 }

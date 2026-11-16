@@ -25,6 +25,8 @@ export type CaptchaBotConfig = {
   id: string
   channelId: string | null
   enabled: boolean
+  /** Interruptor independiente de los cortes de ranking (122). */
+  rankingEnabled: boolean
   pendingThreshold: number
   pendingAbove: boolean
   weekdayTemporal: string
@@ -59,6 +61,7 @@ type CaptchaBotConfigRow = {
   id: string
   channel_id: string | null
   enabled: number
+  ranking_enabled: number
   pending_threshold: number
   pending_above: number
   weekday_temporal: string
@@ -95,6 +98,7 @@ export const CAPTCHA_BOT_CONFIG_DEFAULTS: CaptchaBotConfig = {
   id: CONFIG_SINGLETON,
   channelId: null,
   enabled: true,
+  rankingEnabled: true,
   pendingThreshold: 10,
   pendingAbove: false,
   weekdayTemporal: "11:15",
@@ -109,6 +113,8 @@ function toConfig(row: CaptchaBotConfigRow): CaptchaBotConfig {
     id: row.id,
     channelId: row.channel_id,
     enabled: row.enabled !== 0,
+    // undefined en una fila leída antes de la migración 122 → queda activo.
+    rankingEnabled: row.ranking_enabled !== 0,
     pendingThreshold: Number(row.pending_threshold),
     pendingAbove: row.pending_above !== 0,
     weekdayTemporal: row.weekday_temporal,
@@ -167,11 +173,12 @@ export async function upsertCaptchaBotConfig(
   const channelId = merged.channelId && merged.channelId.trim() ? merged.channelId.trim() : null
   await mutate(
     `INSERT INTO captcha_bot_config
-       (id, channel_id, enabled, pending_threshold, pending_above, weekday_temporal, weekday_cierre, saturday_cut, updated_by, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (id, channel_id, enabled, ranking_enabled, pending_threshold, pending_above, weekday_temporal, weekday_cierre, saturday_cut, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET
        channel_id = excluded.channel_id,
        enabled = excluded.enabled,
+       ranking_enabled = excluded.ranking_enabled,
        pending_threshold = excluded.pending_threshold,
        pending_above = excluded.pending_above,
        weekday_temporal = excluded.weekday_temporal,
@@ -183,6 +190,7 @@ export async function upsertCaptchaBotConfig(
       CONFIG_SINGLETON,
       channelId,
       merged.enabled ? 1 : 0,
+      merged.rankingEnabled ? 1 : 0,
       Math.max(0, Math.trunc(merged.pendingThreshold)),
       merged.pendingAbove ? 1 : 0,
       merged.weekdayTemporal,

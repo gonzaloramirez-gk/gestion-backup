@@ -26,6 +26,7 @@ async function requireSupervisorOrPm(): Promise<string> {
 export type CaptchaBotConfigInput = {
   channelId: string;
   enabled: boolean;
+  rankingEnabled: boolean;
   pendingThreshold: number;
   weekdayTemporal: string;
   weekdayCierre: string;
@@ -58,6 +59,7 @@ export async function saveCaptchaBotConfigAction(input: CaptchaBotConfigInput): 
       {
         channelId: input.channelId.trim() || null,
         enabled: input.enabled,
+        rankingEnabled: input.rankingEnabled,
         pendingThreshold: Math.trunc(input.pendingThreshold),
         weekdayTemporal: input.weekdayTemporal,
         weekdayCierre: input.weekdayCierre,

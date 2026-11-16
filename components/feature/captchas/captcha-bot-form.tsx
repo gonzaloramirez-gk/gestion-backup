@@ -15,6 +15,7 @@ type TemplateItem = { id: string; body: string };
 export type CaptchaBotFormConfig = {
   channelId: string;
   enabled: boolean;
+  rankingEnabled: boolean;
   pendingThreshold: number;
   weekdayTemporal: string;
   weekdayCierre: string;
@@ -83,6 +84,7 @@ export function CaptchaBotForm({
 
   const [channelId, setChannelId] = useState(config.channelId);
   const [enabled, setEnabled] = useState(config.enabled);
+  const [rankingEnabled, setRankingEnabled] = useState(config.rankingEnabled);
   const [threshold, setThreshold] = useState(String(config.pendingThreshold));
   const [weekdayTemporal, setWeekdayTemporal] = useState(config.weekdayTemporal);
   const [weekdayCierre, setWeekdayCierre] = useState(config.weekdayCierre);
@@ -95,6 +97,7 @@ export function CaptchaBotForm({
       const result = await saveCaptchaBotConfigAction({
         channelId,
         enabled,
+        rankingEnabled,
         pendingThreshold: Number.isFinite(parsedThreshold) ? parsedThreshold : 10,
         weekdayTemporal,
         weekdayCierre,
@@ -175,15 +178,26 @@ export function CaptchaBotForm({
               className="h-9"
             />
           </label>
-          <label className="flex items-center gap-2 self-end text-sm">
-            <input
-              type="checkbox"
-              checked={enabled}
-              onChange={(event) => setEnabled(event.target.checked)}
-              className="size-4"
-            />
-            Bot activo
-          </label>
+          <div className="flex flex-col gap-2 self-end text-sm">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(event) => setEnabled(event.target.checked)}
+                className="size-4"
+              />
+              Bot activo (todo)
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={rankingEnabled}
+                onChange={(event) => setRankingEnabled(event.target.checked)}
+                className="size-4"
+              />
+              Ranking activo
+            </label>
+          </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" disabled={pending} onClick={saveConfig}>

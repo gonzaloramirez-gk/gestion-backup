@@ -1819,6 +1819,9 @@ export const captchaBotConfig = tracker.table("captcha_bot_config", {
   id: text("id").primaryKey(),
   channelId: text("channel_id"),
   enabled: integer("enabled").notNull().default(1),
+  // Interruptor independiente del ranking (122): apagarlo deja el aviso de
+  // pendientes funcionando. `enabled` sigue siendo el maestro.
+  rankingEnabled: integer("ranking_enabled").notNull().default(1),
   pendingThreshold: integer("pending_threshold").notNull().default(10),
   pendingAbove: integer("pending_above").notNull().default(0),
   weekdayTemporal: text("weekday_temporal").notNull().default("11:15"),

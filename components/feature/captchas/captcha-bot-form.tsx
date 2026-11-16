@@ -84,7 +84,9 @@ export function CaptchaBotForm({
 
   const [channelId, setChannelId] = useState(config.channelId);
   const [enabled, setEnabled] = useState(config.enabled);
-  const [rankingEnabled, setRankingEnabled] = useState(config.rankingEnabled);
+  // Se muestra al revés que la columna: el control dice "solo acumulado",
+  // el campo guarda "ranking habilitado".
+  const [soloAcumulado, setSoloAcumulado] = useState(!config.rankingEnabled);
   const [threshold, setThreshold] = useState(String(config.pendingThreshold));
   const [weekdayTemporal, setWeekdayTemporal] = useState(config.weekdayTemporal);
   const [weekdayCierre, setWeekdayCierre] = useState(config.weekdayCierre);
@@ -97,7 +99,7 @@ export function CaptchaBotForm({
       const result = await saveCaptchaBotConfigAction({
         channelId,
         enabled,
-        rankingEnabled,
+        soloAcumulado,
         pendingThreshold: Number.isFinite(parsedThreshold) ? parsedThreshold : 10,
         weekdayTemporal,
         weekdayCierre,
@@ -191,11 +193,11 @@ export function CaptchaBotForm({
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={rankingEnabled}
-                onChange={(event) => setRankingEnabled(event.target.checked)}
+                checked={soloAcumulado}
+                onChange={(event) => setSoloAcumulado(event.target.checked)}
                 className="size-4"
               />
-              Ranking activo
+              Solo aviso de acumulado (sin ranking)
             </label>
           </div>
         </div>

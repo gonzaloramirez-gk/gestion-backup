@@ -26,7 +26,8 @@ async function requireSupervisorOrPm(): Promise<string> {
 export type CaptchaBotConfigInput = {
   channelId: string;
   enabled: boolean;
-  rankingEnabled: boolean;
+  /** Si es true, no se envían los cortes de ranking: solo el aviso de acumulado. */
+  soloAcumulado: boolean;
   pendingThreshold: number;
   weekdayTemporal: string;
   weekdayCierre: string;
@@ -59,7 +60,7 @@ export async function saveCaptchaBotConfigAction(input: CaptchaBotConfigInput): 
       {
         channelId: input.channelId.trim() || null,
         enabled: input.enabled,
-        rankingEnabled: input.rankingEnabled,
+        rankingEnabled: !input.soloAcumulado,
         pendingThreshold: Math.trunc(input.pendingThreshold),
         weekdayTemporal: input.weekdayTemporal,
         weekdayCierre: input.weekdayCierre,

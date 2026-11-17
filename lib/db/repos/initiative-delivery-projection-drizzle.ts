@@ -345,12 +345,13 @@ async function buildSupabaseExcessBuckets(
  * for the given art dates — the single write-path maintenance primitive.
  *
  * RE-APPLIES the winner fold over each partition's RAW rows, never an
- * incremental arithmetic delta. One atomic transaction per call: delete the
- * affected partitions, then insert the freshly folded rows, so a concurrent
- * reader never sees a half-built partition. Partitions with no remaining raw
- * rows end up deleted (the DELETE runs, the INSERT inserts nothing).
+ * incremental arithmetic delta. One atomic transaction per call: upsert the
+ * folded chunks (writing only the ones whose content changed) and delete the
+ * orphans, so a concurrent reader never sees a half-built partition.
+ * Partitions with no remaining raw rows end up deleted (no upsert, and the
+ * orphan DELETE covers the whole scope).
  *
- * Idempotent: re-running with the same raw rows produces the same rows.
+ * Idempotent: re-running with the same raw rows writes nothing.
  */
 export async function recomputeDeliveryDailyDrizzle(
   schemaId: string,
@@ -393,19 +394,72 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
   );
 
   await db.transaction(async (tx) => {
-    await tx
-      .delete(initiativeDeliveryProjection)
-      .where(
-        and(
-          eq(initiativeDeliveryProjection.schemaId, schemaId),
-          inArray(initiativeDeliveryProjection.artDate, dates),
-        ),
-      );
+    // Chunks: UPSERT condicional en vez de DELETE + INSERT. El fold re-emite
+    // TODOS los chunks de la partición, pero en régimen —y sobre todo en el
+    // primer tick tras un cold start— la mayoría son byte a byte iguales a lo
+    // ya guardado. Borrarlos y reinsertarlos generaba ~43k inserts para 7k
+    // filas vivas (~330 MB/día de JSON). Con `... WHERE events_json IS
+    // DISTINCT FROM excluded.events_json` un chunk sin cambios no crea tupla
+    // nueva ni escribe el JSON en WAL.
+    const maxChunkByGroup = new Map<
+      string,
+      { artDate: string; rpcUsername: string; maxChunk: number }
+    >();
+    for (const chunk of projectionChunks) {
+      const key = `${chunk.artDate}\u0000${chunk.rpcUsername}`;
+      const previous = maxChunkByGroup.get(key);
+      if (previous === undefined) {
+        maxChunkByGroup.set(key, {
+          artDate: chunk.artDate,
+          rpcUsername: chunk.rpcUsername,
+          maxChunk: chunk.chunkIndex,
+        });
+      } else if (chunk.chunkIndex > previous.maxChunk) {
+        previous.maxChunk = chunk.chunkIndex;
+      }
+    }
     for (let i = 0; i < projectionChunks.length; i += 500) {
       await tx
         .insert(initiativeDeliveryProjection)
-        .values(projectionChunks.slice(i, i + 500));
+        .values(projectionChunks.slice(i, i + 500))
+        .onConflictDoUpdate({
+          target: [
+            initiativeDeliveryProjection.artDate,
+            initiativeDeliveryProjection.schemaId,
+            initiativeDeliveryProjection.rpcUsername,
+            initiativeDeliveryProjection.chunkIndex,
+          ],
+          set: {
+            eventCount: sql`excluded.event_count`,
+            eventsJson: sql`excluded.events_json`,
+          },
+          setWhere: sql`${initiativeDeliveryProjection.eventsJson} IS DISTINCT FROM excluded.events_json`,
+        });
     }
+    // Lo único que el upsert no puede limpiar: chunks huérfanos (un evento se
+    // corrigió de día y el grupo achicó, o el grupo se quedó sin eventos). Se
+    // comparan contra el máximo esperado por (día, usuario) en UNA pasada.
+    const expectedChunks = JSON.stringify(
+      [...maxChunkByGroup.values()].map(({ artDate, rpcUsername, maxChunk }) => ({
+        art_date: artDate,
+        rpc_username: rpcUsername,
+        max_chunk: maxChunk,
+      })),
+    );
+    await tx.delete(initiativeDeliveryProjection).where(
+      and(
+        eq(initiativeDeliveryProjection.schemaId, schemaId),
+        inArray(initiativeDeliveryProjection.artDate, dates),
+        sql`not exists (
+          select 1
+          from jsonb_to_recordset(${expectedChunks}::jsonb)
+            as expected(art_date date, rpc_username text, max_chunk integer)
+          where expected.art_date = ${initiativeDeliveryProjection.artDate}
+            and expected.rpc_username = ${initiativeDeliveryProjection.rpcUsername}
+            and ${initiativeDeliveryProjection.chunkIndex} <= expected.max_chunk
+        )`,
+      ),
+    );
 
     await tx
       .delete(initiativeDeliveryDaily)

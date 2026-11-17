@@ -223,6 +223,10 @@ function scanFile(abs: string): Reference[] {
       // an UPDATE statement: the word after it is OF/SKIP/NOWAIT, never a table.
       const before = body.slice(0, ref.index ?? 0)
       if (keyword === "UPDATE" && (table === "set" || /\bFOR\s*$/i.test(before))) continue
+      // `FROM jsonb_to_recordset(...)` / `FROM unnest(...)` son funciones de
+      // tabla, no relaciones: no viven en el schema y no deben validarse.
+      const after = body.slice((ref.index ?? 0) + ref[0].length)
+      if (/^\s*\(/.test(after)) continue
       refs.push(qualifier ? { file, line, table, qualifier } : { file, line, table })
     }
   }

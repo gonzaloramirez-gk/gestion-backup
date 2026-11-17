@@ -8,22 +8,23 @@
  * cuentas de prueba descartadas.
  */
 import { listCaptchaEmailLinks } from "@/lib/db/repos/captcha-links-switch";
-import { listCaptchaTasksByRangeForEmails } from "@/lib/db/repos/captcha-tasks-switch";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
 import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch";
 import {
-  aggregateCaptchaUserDay,
   captchaCelulaEmails,
   captchaSupervisorSets,
   isExcludedCaptchaRanker,
   joinCaptchaWithRoster,
   rankCaptchaCompletedPlusBanned,
   splitCaptchaSupervisors,
-  toCaptchaUserTasks,
   type CaptchaRankedRow,
+  type CaptchaRangeSummary,
   type CaptchaRosterEntry,
-  type CaptchaUserTask,
 } from "@/lib/domain/captcha";
+import {
+  emptyCaptchaRangeSummary,
+  readCaptchaRangeSummaries,
+} from "@/lib/services/captcha-rollup";
 
 export type CaptchaCelulaTotals = {
   taken: number;
@@ -87,22 +88,9 @@ export async function getCaptchaCelulaRankings(params: {
   ]);
   if (scope.celulas.length === 0) return [];
 
-  const rows =
-    scope.emails.length > 0 ? await listCaptchaTasksByRangeForEmails(params.desde, params.hasta, scope.emails) : [];
+  const rows = scope.emails.length > 0 ? await readCaptchaRangeSummaries(params.desde, params.hasta, { emails: scope.emails }) : [];
 
-  const stats = aggregateCaptchaUserDay(
-    rows.map((row) => ({
-      id: row.id,
-      phone_id: row.phone_id,
-      host: row.host,
-      provider: row.provider,
-      completion_reason: row.completion_reason,
-      completed_by: row.completed_by,
-      created_at: row.created_at ?? 0,
-      claimed_at: row.claimed_at,
-      completed_at: row.completed_at,
-    })),
-  );
+  const stats = rows;
   const { ranked, unmapped } = joinCaptchaWithRoster(stats, scope.roster, scope.manualLinks);
   const { personIds, emails: supervisorEmails } = captchaSupervisorSets(preloadedSupervisors);
   const split = splitCaptchaSupervisors(ranked, unmapped, personIds, supervisorEmails);
@@ -136,7 +124,7 @@ export async function getCaptchaCelulaUserTasks(params: {
   email: string;
   desde: string;
   hasta: string;
-}): Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }> {
+}): Promise<{ ok: true; summary: CaptchaRangeSummary } | { ok: false; error: string }> {
   if (!DATE_RE.test(params.desde ?? "") || !DATE_RE.test(params.hasta ?? "")) {
     return { ok: false, error: "Fecha inválida" };
   }
@@ -149,6 +137,6 @@ export async function getCaptchaCelulaUserTasks(params: {
   const scope = await resolveCaptchaCelulaScope(params.personId);
   if (!scope.emails.includes(key)) return { ok: false, error: "No autorizado" };
 
-  const rows = await listCaptchaTasksByRangeForEmails(from, to, [key]);
-  return { ok: true, tasks: toCaptchaUserTasks(rows) };
+  const [summary] = await readCaptchaRangeSummaries(from, to, { emails: [key] });
+  return { ok: true, summary: summary ?? emptyCaptchaRangeSummary(key) };
 }

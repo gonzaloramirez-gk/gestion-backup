@@ -213,6 +213,225 @@ export function aggregateCaptchaUserDay(tasks: CaptchaTaskRaw[]): CaptchaUserDay
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Roll-up diario (tabla `captcha_user_day_stats`)
+//
+// El crudo (`captcha_tasks`) se conserva 14 días. A partir de ahí la UI lee
+// este agregado por (día, usuario), que tiene que reproducir EXACTAMENTE lo que
+// hoy se calcula desde las tareas: conteos, motivos, primera/última hora y los
+// dos histogramas de 30 minutos. Los promedios se derivan en caliente cuando la
+// ventana todavía tiene crudo; el roll-up no los persiste.
+// ---------------------------------------------------------------------------
+
+/** Bloques densos de 30 min en ART (00:00 … 23:30). */
+export const CAPTCHA_HALF_HOUR_BUCKETS = 48;
+
+export function emptyHalfHourBuckets(): number[] {
+  return new Array<number>(CAPTCHA_HALF_HOUR_BUCKETS).fill(0);
+}
+
+/** Índice de bloque de 30 min ART para un ISO, o null si no tiene hora válida. */
+function halfHourIndexOf(iso: string | null): number | null {
+  const minutes = captchaIsoToArtMinutes(iso);
+  if (minutes === null) return null;
+  const index = Math.floor(minutes / 30);
+  return index >= 0 && index < CAPTCHA_HALF_HOUR_BUCKETS ? index : null;
+}
+
+function addHalfHour(iso: string | null, buckets: number[]): void {
+  const index = halfHourIndexOf(iso);
+  if (index === null) return;
+  buckets[index] = (buckets[index] ?? 0) + 1;
+}
+
+/** Fila persistida del roll-up: una por (día ART, email). */
+export type CaptchaUserDayRollup = {
+  artDate: string;
+  email: string;
+  taken: number;
+  completed: number;
+  timedOut: number;
+  banned: number;
+  other: number;
+  reasonCounts: Record<string, number>;
+  firstClaimedAt: string | null;
+  firstCompletedAt: string | null;
+  lastCompletedAt: string | null;
+  /** 48 bloques, solo `classifyCaptchaReason === "completed"` (chart de la página). */
+  halfHourCompleted: number[];
+  /** 48 bloques, cualquier `completed_at` (chart del diálogo). */
+  halfHourAny: number[];
+};
+
+/** Lo mínimo que el fold necesita de una fila cruda de captcha. */
+export type CaptchaRollupSourceRow = {
+  completed_by: string | null;
+  completion_reason: string | null;
+  claimed_at: number | null;
+  completed_at: number | null;
+};
+
+/**
+ * Filas crudas de UN día ART → una fila de roll-up por email.
+ *
+ * Reusa `classifyCaptchaReason`, el mismo clasificador del dashboard, para que
+ * completed/timed_out/banned/other no puedan divergir del cálculo en vivo.
+ */
+export function foldCaptchaUserDayRollup(
+  rows: readonly CaptchaRollupSourceRow[],
+  artDate: string,
+): CaptchaUserDayRollup[] {
+  const byEmail = new Map<string, CaptchaUserDayRollup>();
+  for (const row of rows) {
+    const email = (row.completed_by ?? "").trim().toLowerCase();
+    if (!email) continue;
+    let entry = byEmail.get(email);
+    if (!entry) {
+      entry = {
+        artDate,
+        email,
+        taken: 0,
+        completed: 0,
+        timedOut: 0,
+        banned: 0,
+        other: 0,
+        reasonCounts: {},
+        firstClaimedAt: null,
+        firstCompletedAt: null,
+        lastCompletedAt: null,
+        halfHourCompleted: emptyHalfHourBuckets(),
+        halfHourAny: emptyHalfHourBuckets(),
+      };
+      byEmail.set(email, entry);
+    }
+    entry.taken += 1;
+    const reason = (row.completion_reason ?? "unknown").trim().toLowerCase() || "unknown";
+    entry.reasonCounts[reason] = (entry.reasonCounts[reason] ?? 0) + 1;
+    const bucket = classifyCaptchaReason(reason);
+    if (bucket === "completed") entry.completed += 1;
+    else if (bucket === "timed_out") entry.timedOut += 1;
+    else if (bucket === "banned") entry.banned += 1;
+    else entry.other += 1;
+
+    const claimedIso = captchaUnixToIso(row.claimed_at);
+    if (claimedIso && (entry.firstClaimedAt === null || claimedIso < entry.firstClaimedAt)) {
+      entry.firstClaimedAt = claimedIso;
+    }
+    const completedIso = captchaUnixToIso(row.completed_at);
+    if (completedIso) {
+      if (entry.firstCompletedAt === null || completedIso < entry.firstCompletedAt) {
+        entry.firstCompletedAt = completedIso;
+      }
+      if (entry.lastCompletedAt === null || completedIso > entry.lastCompletedAt) {
+        entry.lastCompletedAt = completedIso;
+      }
+      addHalfHour(completedIso, entry.halfHourAny);
+      if (bucket === "completed") addHalfHour(completedIso, entry.halfHourCompleted);
+    }
+  }
+  return [...byEmail.values()];
+}
+
+/** Roll-up de un rango: los mismos campos, sin el día. */
+export type CaptchaRangeRollup = Omit<CaptchaUserDayRollup, "artDate">;
+
+/** Suma los roll-ups diarios de un email en un solo resumen de rango. */
+export function mergeCaptchaDayRollups(days: readonly CaptchaUserDayRollup[]): CaptchaRangeRollup[] {
+  const byEmail = new Map<string, CaptchaRangeRollup>();
+  for (const day of days) {
+    let entry = byEmail.get(day.email);
+    if (!entry) {
+      entry = {
+        email: day.email,
+        taken: 0,
+        completed: 0,
+        timedOut: 0,
+        banned: 0,
+        other: 0,
+        reasonCounts: {},
+        firstClaimedAt: null,
+        firstCompletedAt: null,
+        lastCompletedAt: null,
+        halfHourCompleted: emptyHalfHourBuckets(),
+        halfHourAny: emptyHalfHourBuckets(),
+      };
+      byEmail.set(day.email, entry);
+    }
+    entry.taken += day.taken;
+    entry.completed += day.completed;
+    entry.timedOut += day.timedOut;
+    entry.banned += day.banned;
+    entry.other += day.other;
+    for (const [reason, count] of Object.entries(day.reasonCounts)) {
+      entry.reasonCounts[reason] = (entry.reasonCounts[reason] ?? 0) + count;
+    }
+    if (day.firstClaimedAt && (entry.firstClaimedAt === null || day.firstClaimedAt < entry.firstClaimedAt)) {
+      entry.firstClaimedAt = day.firstClaimedAt;
+    }
+    if (
+      day.firstCompletedAt &&
+      (entry.firstCompletedAt === null || day.firstCompletedAt < entry.firstCompletedAt)
+    ) {
+      entry.firstCompletedAt = day.firstCompletedAt;
+    }
+    if (day.lastCompletedAt && (entry.lastCompletedAt === null || day.lastCompletedAt > entry.lastCompletedAt)) {
+      entry.lastCompletedAt = day.lastCompletedAt;
+    }
+    for (let i = 0; i < CAPTCHA_HALF_HOUR_BUCKETS; i += 1) {
+      entry.halfHourCompleted[i] = (entry.halfHourCompleted[i] ?? 0) + (day.halfHourCompleted[i] ?? 0);
+      entry.halfHourAny[i] = (entry.halfHourAny[i] ?? 0) + (day.halfHourAny[i] ?? 0);
+    }
+  }
+  return [...byEmail.values()];
+}
+
+/** Resumen de UN email en un rango: shape único para página, diálogo y célula. */
+export type CaptchaRangeSummary = CaptchaUserDayStats & {
+  reasonCounts: Record<string, number>;
+  firstClaimedIso: string | null;
+  firstCompletedIso: string | null;
+  lastCompletedIso: string | null;
+  halfHourCompleted: number[];
+  halfHourAny: number[];
+  /** false cuando parte del rango salió del roll-up: no hay promedios exactos. */
+  hasAverages: boolean;
+};
+
+/**
+ * Bloques densos → chart recortado a la ventana activa. Mismo criterio que
+ * `halfHourCaptchaCompleted`: del primer al último bloque con movimiento.
+ */
+export function halfHourBucketsToChart(
+  buckets: readonly number[],
+): Array<{ label: string; completed: number }> {
+  let first = -1;
+  let last = -1;
+  for (let i = 0; i < buckets.length; i += 1) {
+    if ((buckets[i] ?? 0) <= 0) continue;
+    if (first === -1) first = i;
+    last = i;
+  }
+  if (first === -1) return [];
+  const out: Array<{ label: string; completed: number }> = [];
+  for (let i = first; i <= last; i += 1) {
+    const minutes = i * 30;
+    const label = `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${minutes % 60 === 0 ? "00" : "30"}`;
+    out.push({ label, completed: buckets[i] ?? 0 });
+  }
+  return out;
+}
+
+/** Bloques densos de 30 min → 24 horas (chart de la página). */
+export function halfHourBucketsToHourly(
+  buckets: readonly number[],
+): Array<{ hour: number; label: string; completed: number }> {
+  return Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, "0")}:00`,
+    completed: (buckets[hour * 2] ?? 0) + (buckets[hour * 2 + 1] ?? 0),
+  }));
+}
+
 export type CaptchaRosterEntry = {
   email: string | null;
   personId: string | null;

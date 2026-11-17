@@ -6,7 +6,8 @@ import { requireAuth } from "@/lib/auth-guard";
 import { getUserById } from "@/lib/db/repos/users-switch";
 import { getPersonById } from "@/lib/db/repos/people-switch";
 import { deleteCaptchaEmailLink, normalizeCaptchaEmail, upsertCaptchaEmailLink } from "@/lib/db/repos/captcha-links-switch";
-import type { CaptchaUserTask } from "@/lib/domain/captcha";
+import type { CaptchaRangeSummary } from "@/lib/domain/captcha";
+import { emptyCaptchaRangeSummary, readCaptchaRangeSummaries } from "@/lib/services/captcha-rollup";
 
 export type CaptchaLinkResult = { ok: true } | { ok: false; error: string };
 
@@ -63,7 +64,7 @@ export async function getCaptchaUserRangeAction(
   email: string,
   desde: string,
   hasta: string,
-): Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; summary: CaptchaRangeSummary } | { ok: false; error: string }> {
   const userId = await requireAuth();
   const user = await getUserById(userId);
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) return { ok: false, error: "No autorizado" };
@@ -74,20 +75,15 @@ export async function getCaptchaUserRangeAction(
   if (from > to) [from, to] = [to, from];
   const key = normalizeCaptchaEmail(email ?? "");
   if (!key) return { ok: false, error: "Email inválido" };
-  const { listCaptchaTasksByRange } = await import("@/lib/db/repos/captcha-tasks-switch");
-  const { toCaptchaUserTasks } = await import("@/lib/domain/captcha");
-  const rows = await listCaptchaTasksByRange(from, to);
-  const tasks = toCaptchaUserTasks(
-    rows.filter((row) => row.completed_by.trim().toLowerCase() === key),
-  );
-  return { ok: true, tasks };
+  const [summary] = await readCaptchaRangeSummaries(from, to, { emails: [key] });
+  return { ok: true, summary: summary ?? emptyCaptchaRangeSummary(key) };
 }
 
 /** Actividad de UN usuario en UN día ART (para el modal por usuario). */
 export async function getCaptchaUserDayAction(
   email: string,
   artDate: string,
-): Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; summary: CaptchaRangeSummary } | { ok: false; error: string }> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(artDate ?? "")) return { ok: false, error: "Fecha inválida" };
   return getCaptchaUserRangeAction(email, artDate, artDate);
 }

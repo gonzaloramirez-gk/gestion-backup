@@ -1812,6 +1812,34 @@ export const captchaEmailLinks = tracker.table("captcha_email_links", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
 });
 
+// captcha_user_day_stats: roll-up diario por email (123). Cuando el crudo de
+// `captcha_tasks` se purga a los 14 días, la UI lee este agregado: conteos,
+// motivos, primera/última hora y los dos histogramas de 30 min (el de la
+// página filtra classify=completed; el del diálogo cuenta cualquier
+// completed_at). Los promedios NO se persisten: se derivan en caliente
+// mientras la ventana todavía tiene crudo.
+export const captchaUserDayStats = tracker.table(
+  "captcha_user_day_stats",
+  {
+    artDate: date("art_date", { mode: "string" }).notNull(),
+    email: text("email").notNull(),
+    taken: integer("taken").notNull().default(0),
+    completed: integer("completed").notNull().default(0),
+    timedOut: integer("timed_out").notNull().default(0),
+    banned: integer("banned").notNull().default(0),
+    other: integer("other").notNull().default(0),
+    reasonCounts: text("reason_counts").notNull().default("{}"),
+    firstClaimedAt: timestamp("first_claimed_at", { withTimezone: true, mode: "string" }),
+    firstCompletedAt: timestamp("first_completed_at", { withTimezone: true, mode: "string" }),
+    lastCompletedAt: timestamp("last_completed_at", { withTimezone: true, mode: "string" }),
+    halfHourCompleted: text("half_hour_completed").notNull().default("[]"),
+    halfHourAny: text("half_hour_any").notNull().default("[]"),
+    computedAt: timestamp("computed_at", { withTimezone: true, mode: "string" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.artDate, t.email] })],
+);
+
+
 // captcha_bot_config: single row (id = 'singleton') with the dedicated Slack
 // channel, threshold and ranking cut times (100). INTEGER 0/1 flags stay
 // INTEGER to preserve the SQLite number semantics.
@@ -2208,6 +2236,7 @@ export const TABLE_NAMES = [
   "captcha_tasks",
   "captcha_sync_state",
   "captcha_email_links",
+  "captcha_user_day_stats",
   "captcha_bot_config",
   "captcha_bot_templates",
   "captcha_bot_messages",

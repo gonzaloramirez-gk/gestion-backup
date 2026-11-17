@@ -1,7 +1,7 @@
 "use server";
 
 import { getPersonSession } from "@/lib/auth";
-import type { CaptchaUserTask } from "@/lib/domain/captcha";
+import type { CaptchaRangeSummary } from "@/lib/domain/captcha";
 import { getCaptchaCelulaUserTasks } from "@/lib/services/captcha-celula";
 
 /**
@@ -15,7 +15,7 @@ export async function getMisTareasCaptchaUserRangeAction(
   email: string,
   desde: string,
   hasta: string,
-): Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; summary: CaptchaRangeSummary } | { ok: false; error: string }> {
   const session = await getPersonSession();
   if (!session?.personId) return { ok: false, error: "No autorizado" };
   try {

@@ -6,17 +6,16 @@ import { PersonAvatar } from "@/components/feature/person-avatar";
 import { PageHeader } from "@/components/layout/page-header";
 import { requireAuth } from "@/lib/auth-guard";
 import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links-switch";
-import { listCaptchaTasksByDate, listCaptchaTasksByRange } from "@/lib/db/repos/captcha-tasks-switch";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch";
 import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch";
 import { ensurePeopleForceCached } from "@/lib/services/peopleforce";
+import { readCaptchaRangeSummaries } from "@/lib/services/captcha-rollup";
 import { isShortLeaveType } from "@/lib/domain/timeoff";
 import {
-  aggregateCaptchaUserDay,
   captchaNotJoined,
   captchaSupervisorSets,
-  hourlyCaptchaCompleted,
+  halfHourBucketsToHourly,
   joinCaptchaWithRoster,
   rankCaptchaCompletedPlusBanned,
   rankCaptchaFlagged,
@@ -115,25 +114,15 @@ export default async function CaptchasPage({
   // Compat: diálogos por día y chequeo de licencias usan el fin del rango.
   const fecha = hasta;
 
-  const [rows, members, preloadedSupervisors] = await Promise.all([
-    isRange ? listCaptchaTasksByRange(desde, hasta) : listCaptchaTasksByDate(desde),
+  const [summaries, members, preloadedSupervisors] = await Promise.all([
+    readCaptchaRangeSummaries(desde, hasta),
     listMembersGlobalWithPerson(),
     listGuardiasPreloadedUsers(),
   ]);
 
-  const stats = aggregateCaptchaUserDay(
-    rows.map((row) => ({
-      id: row.id,
-      phone_id: row.phone_id,
-      host: row.host,
-      provider: row.provider,
-      completion_reason: row.completion_reason,
-      completed_by: row.completed_by,
-      created_at: row.created_at ?? 0,
-      claimed_at: row.claimed_at,
-      completed_at: row.completed_at,
-    })),
-  );
+  // Mismo shape que antes (CaptchaUserDayStats + histogramas): la página no
+  // distingue si el día salió de crudo o del roll-up.
+  const stats = summaries;
   const manualLinks = await getCaptchaEmailLinksMap(stats.map((entry) => entry.email));
   const roster = members.map((member) => ({
     email: member.email,
@@ -184,22 +173,17 @@ export default async function CaptchasPage({
     banned: stats.reduce((acc, entry) => acc + entry.banned, 0),
     timedOut: stats.reduce((acc, entry) => acc + entry.timedOut, 0),
   };
-  const scopedRows = celula
-    ? rows.filter((row) => ranked.some((entry) => entry.email === row.completed_by && entry.celula === celula))
-    : rows;
-  const hourly = hourlyCaptchaCompleted(
-    scopedRows.map((row) => ({
-      id: row.id,
-      phone_id: row.phone_id,
-      host: row.host,
-      provider: row.provider,
-      completion_reason: row.completion_reason,
-      completed_by: row.completed_by,
-      created_at: row.created_at ?? 0,
-      claimed_at: row.claimed_at,
-      completed_at: row.completed_at,
-    })),
-  );
+  // El chart de la página cuenta SOLO `classify === "completed"`, por hora ART.
+  // Suma los 48 bloques por email en scope y los colapsa a 24 horas.
+  const scopedEmails = celula
+    ? new Set(ranked.filter((entry) => entry.celula === celula).map((entry) => entry.email))
+    : null;
+  const halfHour = new Array<number>(48).fill(0);
+  for (const entry of summaries) {
+    if (scopedEmails && !scopedEmails.has(entry.email)) continue;
+    for (let i = 0; i < 48; i += 1) halfHour[i] = (halfHour[i] ?? 0) + (entry.halfHourCompleted[i] ?? 0);
+  }
+  const hourly = halfHourBucketsToHourly(halfHour);
   const hourlyHasMovement = hourly.some((bucket) => bucket.completed > 0);
 
   const href = (nextCelula: string | null) => {
@@ -236,7 +220,7 @@ export default async function CaptchasPage({
             Actualizar
           </button>
           <p className="ml-auto text-xs text-muted-foreground tabular-nums">
-            {rows.length} tareas · {stats.length} usuarios · Sin célula: {unmappedRest.length}
+            {totals.taken} tareas · {stats.length} usuarios · Sin célula: {unmappedRest.length}
           </p>
         </form>
         <div className="mt-3 flex flex-wrap gap-1.5">

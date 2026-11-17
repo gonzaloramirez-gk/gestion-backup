@@ -53,9 +53,10 @@ import {
   reclaimStaleIngestJobs,
 } from "../db/repos/ingest-jobs-switch"
 import { runCaptchaPendingCheck, runCaptchaRankingPostIfDue } from "./captcha-slack-bot"
+import { pruneCaptchaRaw, rollupCaptchaDays } from "./captcha-rollup"
 import { countRecomputeDates } from "../db/repos/task-recompute-queue-switch"
 import { drainIngestLaneFromJob, drainRecomputeQueue } from "./ingest-intake"
-import { isWorkDay, isWorkTime, toArgDate, toArgHour, todayISO } from "../domain/date"
+import { isWorkDay, isWorkTime, toArgDate, toArgHour, toArgWeekday, todayISO } from "../domain/date"
 
 /** Tick de captcha (default 2 min): solo corre si hay token del día cargado. */
 const CAPTCHA_SYNC_INTERVAL_MS = captchaSyncIntervalMs(process.env.CAPTCHA_SYNC_MINUTES)
@@ -64,6 +65,9 @@ const CAPTCHA_BACKOFF_MAX_MS = captchaBackoffMaxMs(process.env.CAPTCHA_BACKOFF_M
 
 /** El rollover corría a las 11:00 UTC en Vercel (08:00 ART). */
 const ROLLOVER_UTC_HOUR = 11
+
+/** Roll-up de captcha: viernes a partir de esta hora ART (jornada cerrada). */
+const CAPTCHA_ROLLUP_HOUR_ART = 19
 
 /** Mismo formato que el daemon: `[sync-worker <iso>] ...`. */
 export function log(...args: unknown[]): void {
@@ -364,6 +368,29 @@ export const SYNC_JOBS: readonly SyncJob[] = [
       captchaRateLimitStreak = 0
       captchaBackoffUntilMs = 0
       log(`captcha: +${result.inserted}/${result.fetched} (${result.artDate})`)
+    },
+  },
+  {
+    name: "captcha-rollup",
+    // Roll-up semanal: viernes después de la jornada. Rehace 21 días
+    // (idempotente) para auto-reparar un viernes perdido y recién después
+    // purga el crudo. El purge solo borra días que ya tienen roll-up.
+    isDue(ctx) {
+      if (process.env.CAPTCHA_ROLLUP_DISABLED === "1") return false
+      if (toArgWeekday(ctx.now) !== 4) return false
+      return toArgHour(ctx.now) >= CAPTCHA_ROLLUP_HOUR_ART
+    },
+    async run(ctx) {
+      const started = Date.now()
+      const hasta = toArgDate(ctx.now.toISOString())
+      const rolled = await rollupCaptchaDays(hasta)
+      log(
+        `captcha-rollup: ${rolled.days} días, ${rolled.rows} filas (${rolled.from}..${rolled.to}) (${Date.now() - started}ms)`,
+      )
+      const pruned = await pruneCaptchaRaw(ctx.now)
+      if (pruned.deleted > 0) {
+        log(`captcha-rollup: purge < ${pruned.cutoff} → ${pruned.deleted} filas de crudo`)
+      }
     },
   },
   {

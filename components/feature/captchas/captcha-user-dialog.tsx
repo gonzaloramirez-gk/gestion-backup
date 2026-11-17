@@ -6,15 +6,15 @@ import { toast } from "sonner";
 import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { PM_SEMANTIC } from "@/components/feature/pm-dashboard/mono-charts";
-import { halfHourCaptchaCompleted } from "@/lib/domain/captcha";
-import type { CaptchaUserTask } from "@/lib/domain/captcha";
+import { halfHourBucketsToChart } from "@/lib/domain/captcha";
+import type { CaptchaRangeSummary } from "@/lib/domain/captcha";
 
 /** Loader del detalle: supervisor (/captchas) o persona (mis-tareas). */
-export type CaptchaUserTasksLoader = (
+export type CaptchaUserSummaryLoader = (
   email: string,
   desde: string,
   hasta: string,
-) => Promise<{ ok: true; tasks: CaptchaUserTask[] } | { ok: false; error: string }>;
+) => Promise<{ ok: true; summary: CaptchaRangeSummary } | { ok: false; error: string }>;
 
 function artHM(iso: string | null): string {
   if (!iso) return "—";
@@ -45,7 +45,7 @@ export function CaptchaUserDialog({
   desde?: string;
   hasta?: string;
   /** Default: acción supervisor de /captchas. mis-tareas pasa la de persona. */
-  loadTasks?: CaptchaUserTasksLoader;
+  loadTasks?: CaptchaUserSummaryLoader;
   children: React.ReactNode;
 }) {
   const from = desde ?? fecha;
@@ -53,12 +53,12 @@ export function CaptchaUserDialog({
   const isRange = from !== to;
   const rangeLabel = isRange ? `${from} → ${to}` : from;
   const [open, setOpen] = useState(false);
-  const [tasks, setTasks] = useState<CaptchaUserTask[] | null>(null);
+  const [summary, setSummary] = useState<CaptchaRangeSummary | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function handleOpenChange(next: boolean) {
     setOpen(next);
-    if (!next || tasks !== null || loading) return;
+    if (!next || summary !== null || loading) return;
     setLoading(true);
     try {
       const result = loadTasks
@@ -66,7 +66,7 @@ export function CaptchaUserDialog({
         : await import("@/app/captchas/actions").then(({ getCaptchaUserRangeAction }) =>
             getCaptchaUserRangeAction(email, from, to),
           );
-      if (result.ok) setTasks(result.tasks);
+      if (result.ok) setSummary(result.summary);
       else toast.error(result.error);
     } catch {
       toast.error("No se pudo cargar la actividad");
@@ -75,29 +75,19 @@ export function CaptchaUserDialog({
     }
   }
 
-  const hourly = halfHourCaptchaCompleted((tasks ?? []).map((task) => task.completedIso));
-  const summary = (() => {
-    const list = tasks ?? [];
-    if (list.length === 0) return null;
-    const completedTimes = list.map((t) => t.completedIso).filter((v): v is string => !!v).sort();
-    const first = completedTimes[0] ?? null;
-    const last = completedTimes[completedTimes.length - 1] ?? null;
+  const hourly = summary ? halfHourBucketsToChart(summary.halfHourAny) : [];
+  const jornada = (() => {
+    if (!summary || summary.taken === 0) return null;
+    const first = summary.firstCompletedIso;
+    const last = summary.lastCompletedIso;
     const spanMinutes =
       first && last ? Math.max(0, Math.round((new Date(last).getTime() - new Date(first).getTime()) / 60000)) : null;
-    const byReason = new Map<string, number>();
-    for (const t of list) {
-      byReason.set(t.reason, (byReason.get(t.reason) ?? 0) + 1);
-    }
+    const byReason = new Map(Object.entries(summary.reasonCounts));
     const best = hourly.length > 0 ? hourly.reduce((a, b) => (b.completed > a.completed ? b : a)) : null;
-    const total = list.length;
-    return { first, last, spanMinutes, byReason, best, total };
+    return { first, last, spanMinutes, byReason, best, total: summary.taken };
   })();
-  const avg = (values: Array<number | null>): number | null => {
-    const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-    return valid.length === 0 ? null : valid.reduce((a, b) => a + b, 0) / valid.length;
-  };
-  const avgWait = avg((tasks ?? []).map((t) => t.waitSeconds));
-  const avgResolve = avg((tasks ?? []).map((t) => t.resolveSeconds));
+  const avgWait = summary?.avgWaitSeconds ?? null;
+  const avgResolve = summary?.avgResolveSeconds ?? null;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -117,9 +107,9 @@ export function CaptchaUserDialog({
             {displayName} · {rangeLabel}
           </DialogTitle>
         </DialogHeader>
-        {loading || tasks === null ? (
+        {loading || summary === null ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Cargando actividad…</p>
-        ) : tasks.length === 0 ? (
+        ) : summary.taken === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">
             {isRange ? "Sin tareas en el rango." : "Sin tareas este día."}
           </p>
@@ -127,10 +117,10 @@ export function CaptchaUserDialog({
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               {[
-                { label: "Tomadas", value: `${tasks.length}` },
+                { label: "Tomadas", value: `${summary.taken}` },
                 { label: "Espera media", value: avgWait === null ? "—" : `${Math.round(avgWait)}s` },
                 { label: "Resuelve media", value: avgResolve === null ? "—" : `${Math.round(avgResolve)}s` },
-                { label: "Hora de inicio", value: artHM(tasks[0]?.claimedIso ?? null) },
+                { label: "Hora de inicio", value: artHM(summary.firstClaimedIso) },
               ].map((kpi) => (
                 <div key={kpi.label} className="rounded-xl bg-foreground/5 p-2.5">
                   <p className="text-[11px] text-muted-foreground">{kpi.label}</p>
@@ -154,28 +144,28 @@ export function CaptchaUserDialog({
                 />
               )}
             </div>
-            {summary ? (
+            {jornada ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="rounded-xl bg-foreground/5 p-3">
                   <p className="text-[11px] text-muted-foreground">Jornada</p>
                   <p className="text-sm font-semibold tabular-nums">
-                    {artHM(summary.first)} → {artHM(summary.last)}
+                    {artHM(jornada.first)} → {artHM(jornada.last)}
                   </p>
                   <p className="text-xs text-muted-foreground tabular-nums">
-                    {summary.spanMinutes === null ? "—" : `${summary.spanMinutes} min activo`} · mejor bloque{" "}
-                    {summary.best ? `${summary.best.label} (${summary.best.completed})` : "—"}
+                    {jornada.spanMinutes === null ? "—" : `${jornada.spanMinutes} min activo`} · mejor bloque{" "}
+                    {jornada.best ? `${jornada.best.label} (${jornada.best.completed})` : "—"}
                   </p>
                 </div>
                 <div className="rounded-xl bg-foreground/5 p-3">
                   <p className="text-[11px] text-muted-foreground">Motivos</p>
                   <div className="mt-1 space-y-1">
-                    {[...summary.byReason.entries()]
+                    {[...jornada.byReason.entries()]
                       .sort((a, b) => b[1] - a[1])
                       .map(([reason, count]) => (
                         <div key={reason} className="flex items-center justify-between text-xs tabular-nums">
                           <span className="truncate">{reason}</span>
                           <span className="font-medium">
-                            {count} · {Math.round((count / summary.total) * 100)}%
+                            {count} · {Math.round((count / jornada.total) * 100)}%
                           </span>
                         </div>
                       ))}

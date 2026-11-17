@@ -400,13 +400,10 @@ describe("getCaptchaCelulaUserTasks", () => {
 
     assert.equal(result.ok, true);
     if (!result.ok) return;
-    assert.deepEqual(
-      result.tasks.map((task) => [task.id, task.reason]),
-      [
-        ["b1", "solved"],
-        ["b2", "phone_banned"],
-      ],
-    );
+    assert.equal(result.summary.taken, 2);
+    assert.equal(result.summary.completed, 1);
+    assert.equal(result.summary.banned, 1);
+    assert.deepEqual(result.summary.reasonCounts, { solved: 1, phone_banned: 1 });
   });
 
   it("refuses the activity of a person in another celula", async () => {
@@ -452,7 +449,7 @@ describe("getCaptchaCelulaUserTasks", () => {
       hasta: "2026-10-20",
     });
     assert.equal(inverted.ok, true);
-    if (inverted.ok) assert.equal(inverted.tasks.length, 1);
+    if (inverted.ok) assert.equal(inverted.summary.taken, 1);
 
     const invalid = await getCaptchaCelulaUserTasks({
       personId: "p-ana",

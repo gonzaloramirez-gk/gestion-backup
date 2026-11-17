@@ -154,3 +154,14 @@ export async function pruneCaptchaTasks(cutoff: string): Promise<number> {
   );
 }
 
+/** Días del rango que ya tienen roll-up (aunque no tengan filas del email pedido). */
+export async function listCaptchaRollupDays(desde: string, hasta: string): Promise<string[]> {
+  const rows = await query<{ art_date: string }>(
+    `SELECT DISTINCT art_date FROM captcha_user_day_stats
+     WHERE art_date >= ? AND art_date <= ?
+     ORDER BY art_date ASC`,
+    [desde, hasta],
+  );
+  return rows.map((row) => row.art_date);
+}
+

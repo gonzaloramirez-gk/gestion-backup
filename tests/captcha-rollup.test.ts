@@ -171,12 +171,14 @@ describe("foldCaptchaUserDayRollup — paridad con el cálculo en vivo", () => {
   });
 });
 
-describe("rollupCaptchaDays + lectura mixta", () => {
-  it("el rango 100% crudo devuelve los mismos totales que antes", async () => {
+describe("rollupCaptchaDays + corte semanal", () => {
+  const TODAY = "2026-11-17"; // martes; semana en curso = 2026-11-16..22
+
+  it("la semana en curso se lee del crudo y da los mismos totales que antes", async () => {
     await seedTask({ id: "a1", email: "ana@k.com", artDate: "2026-11-16", reason: "solved", claimedIso: "2026-11-16T11:50:00.000Z", completedIso: "2026-11-16T12:00:00.000Z", createdIso: "2026-11-16T11:40:00.000Z" });
     await seedTask({ id: "a2", email: "ana@k.com", artDate: "2026-11-17", reason: "phone_banned", claimedIso: "2026-11-17T10:00:00.000Z", completedIso: "2026-11-17T10:10:00.000Z", createdIso: "2026-11-17T09:55:00.000Z" });
 
-    const summaries = await readCaptchaRangeSummaries("2026-11-16", "2026-11-17");
+    const summaries = await readCaptchaRangeSummaries("2026-11-16", "2026-11-17", { today: TODAY });
     assert.equal(summaries.length, 1);
     assert.equal(summaries[0]!.taken, 2);
     assert.equal(summaries[0]!.completed, 1);
@@ -185,16 +187,25 @@ describe("rollupCaptchaDays + lectura mixta", () => {
     assert.ok(summaries[0]!.avgWaitSeconds !== null);
   });
 
-  it("un día purgado se sirve del roll-up y conserva totales e histograma", async () => {
-    await seedTask({ id: "a1", email: "ana@k.com", artDate: "2026-11-16", reason: "solved", claimedIso: "2026-11-16T11:50:00.000Z", completedIso: "2026-11-16T12:00:00.000Z", createdIso: "2026-11-16T11:40:00.000Z" });
-    await seedTask({ id: "a2", email: "ana@k.com", artDate: "2026-11-16", reason: "phone_banned", claimedIso: "2026-11-16T12:40:00.000Z", completedIso: "2026-11-16T13:00:00.000Z" });
-    await seedTask({ id: "b1", email: "bruno@k.com", artDate: "2026-11-17", reason: "timed_out", claimedIso: "2026-11-17T13:05:00.000Z", completedIso: null });
+  it("la semana en curso ignora un roll-up viejo: sigue leyendo el crudo", async () => {
+    await seedTask({ id: "a1", email: "ana@k.com", artDate: "2026-11-16", reason: "solved", claimedIso: "2026-11-16T11:50:00.000Z", completedIso: "2026-11-16T12:00:00.000Z" });
+    await rollupCaptchaDays("2026-11-16", { from: "2026-11-16" });
+    // Llega una tarea nueva después del roll-up: la UI tiene que verla.
+    await seedTask({ id: "a2", email: "ana@k.com", artDate: "2026-11-16", reason: "solved", claimedIso: "2026-11-16T15:00:00.000Z", completedIso: "2026-11-16T15:10:00.000Z" });
 
-    const before = await readCaptchaRangeSummaries("2026-11-16", "2026-11-17");
-    await rollupCaptchaDays("2026-11-17", { from: "2026-11-16" });
-    // Simula el purge del día 16 (ya tiene roll-up).
-    await db.execute({ sql: "DELETE FROM captcha_tasks WHERE art_date = ?", args: ["2026-11-16"] });
-    const after = await readCaptchaRangeSummaries("2026-11-16", "2026-11-17");
+    const [summary] = await readCaptchaRangeSummaries("2026-11-16", "2026-11-16", { today: TODAY });
+    assert.equal(summary!.taken, 2);
+    assert.equal(summary!.hasAverages, true);
+  });
+
+  it("una semana anterior se sirve del roll-up y conserva totales e histograma", async () => {
+    await seedTask({ id: "a1", email: "ana@k.com", artDate: "2026-11-09", reason: "solved", claimedIso: "2026-11-09T11:50:00.000Z", completedIso: "2026-11-09T12:00:00.000Z", createdIso: "2026-11-09T11:40:00.000Z" });
+    await seedTask({ id: "a2", email: "ana@k.com", artDate: "2026-11-09", reason: "phone_banned", claimedIso: "2026-11-09T12:40:00.000Z", completedIso: "2026-11-09T13:00:00.000Z" });
+    await seedTask({ id: "b1", email: "bruno@k.com", artDate: "2026-11-10", reason: "timed_out", claimedIso: "2026-11-10T13:05:00.000Z", completedIso: null });
+
+    const before = await readCaptchaRangeSummaries("2026-11-09", "2026-11-10", { today: TODAY });
+    await rollupCaptchaDays("2026-11-10", { from: "2026-11-09" });
+    const after = await readCaptchaRangeSummaries("2026-11-09", "2026-11-10", { today: TODAY });
 
     assert.equal(after.length, before.length);
     for (const entry of before) {
@@ -207,10 +218,41 @@ describe("rollupCaptchaDays + lectura mixta", () => {
       assert.deepEqual(same.halfHourAny, entry.halfHourAny);
       assert.deepEqual(same.halfHourCompleted, entry.halfHourCompleted);
       assert.equal(same.firstSeenIso, entry.firstSeenIso);
+      assert.equal(same.hasAverages, false);
+      assert.equal(same.avgWaitSeconds, null);
     }
-    // El rango ahora mezcla crudo + roll-up: los promedios ya no son exactos.
-    assert.equal(after.find((row) => row.email === "ana@k.com")!.hasAverages, false);
-    assert.equal(after.find((row) => row.email === "ana@k.com")!.avgWaitSeconds, null);
+  });
+
+  it("la semana anterior ignora cambios posteriores en el crudo (manda el roll-up)", async () => {
+    await seedTask({ id: "a1", email: "ana@k.com", artDate: "2026-11-09", reason: "solved", claimedIso: "2026-11-09T11:50:00.000Z", completedIso: "2026-11-09T12:00:00.000Z" });
+    await rollupCaptchaDays("2026-11-09", { from: "2026-11-09" });
+    await seedTask({ id: "a2", email: "ana@k.com", artDate: "2026-11-09", reason: "solved", claimedIso: "2026-11-09T15:00:00.000Z", completedIso: "2026-11-09T15:10:00.000Z" });
+
+    const [summary] = await readCaptchaRangeSummaries("2026-11-09", "2026-11-09", { today: TODAY });
+    assert.equal(summary!.taken, 1);
+  });
+
+  it("un día anterior sin roll-up cae al crudo (finde que el job todavía no procesó)", async () => {
+    await seedTask({ id: "w1", email: "ana@k.com", artDate: "2026-11-14", reason: "solved", claimedIso: "2026-11-14T12:00:00.000Z", completedIso: "2026-11-14T12:10:00.000Z" });
+    await seedTask({ id: "w2", email: "ana@k.com", artDate: "2026-11-15", reason: "solved", claimedIso: "2026-11-15T12:00:00.000Z", completedIso: "2026-11-15T12:10:00.000Z" });
+    // El viernes 13 se rollupeó la semana, pero el finde 14-15 quedó afuera.
+    await rollupCaptchaDays("2026-11-13", { from: "2026-11-13" });
+
+    const [summary] = await readCaptchaRangeSummaries("2026-11-14", "2026-11-15", { today: TODAY });
+    assert.equal(summary!.taken, 2);
+    assert.equal(summary!.hasAverages, true);
+  });
+
+  it("un rango mixto suma la semana anterior (roll-up) y la actual (crudo)", async () => {
+    await seedTask({ id: "prev", email: "ana@k.com", artDate: "2026-11-10", reason: "solved", claimedIso: "2026-11-10T12:00:00.000Z", completedIso: "2026-11-10T12:10:00.000Z" });
+    await rollupCaptchaDays("2026-11-10", { from: "2026-11-10" });
+    await seedTask({ id: "cur", email: "ana@k.com", artDate: "2026-11-17", reason: "phone_banned", claimedIso: "2026-11-17T12:00:00.000Z", completedIso: "2026-11-17T12:10:00.000Z" });
+
+    const [summary] = await readCaptchaRangeSummaries("2026-11-10", "2026-11-17", { today: TODAY });
+    assert.equal(summary!.taken, 2);
+    assert.equal(summary!.completed, 1);
+    assert.equal(summary!.banned, 1);
+    assert.equal(summary!.hasAverages, false);
   });
 
   it("el roll-up es idempotente", async () => {
@@ -228,10 +270,10 @@ describe("rollupCaptchaDays + lectura mixta", () => {
     assert.deepEqual(second.rows, first.rows);
   });
 
-  it("no rollupea nada anterior al corte de la iteración", async () => {
-    await seedTask({ id: "old", email: "ana@k.com", artDate: "2026-11-10", reason: "solved" });
-    const result = await rollupCaptchaDays("2026-11-17", { from: "2026-11-01" });
-    assert.equal(result.from, "2026-11-16");
+  it("no rollupea nada anterior al primer día con crudo", async () => {
+    await seedTask({ id: "old", email: "ana@k.com", artDate: "2026-10-01", reason: "solved" });
+    const result = await rollupCaptchaDays("2026-11-17", { from: "2026-09-01" });
+    assert.equal(result.from, "2026-10-07");
   });
 });
 

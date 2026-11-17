@@ -252,6 +252,16 @@ export function addDays(dateISO: string, days: number): string {
   return isoDate(date)
 }
 
+/**
+ * Lunes de la semana ART que contiene `dateISO` (0 = lunes … 6 = domingo).
+ * Puro: opera sobre el string de fecha, sin depender del timezone del server.
+ */
+export function startOfWeekISO(dateISO: string): string {
+  const date = new Date(`${dateISO}T00:00:00Z`)
+  const weekday = (date.getUTCDay() + 6) % 7
+  return addDays(dateISO, -weekday)
+}
+
 /** ISO date N days from today (negative = past). */
 export function daysFromNow(days: number): string {
   return addDays(todayISO(), days)

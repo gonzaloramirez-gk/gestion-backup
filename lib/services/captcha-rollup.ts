@@ -10,13 +10,12 @@
  * muestra "—".
  *
  * REGLAS
- * - Corte: `CAPTCHA_ROLLUP_START`. Nada anterior se rollupea (esa historia ya
- *   estaba fuera del alcance de la iteración).
+ * - Corte: `CAPTCHA_ROLLUP_START` (primer día con crudo). La semana ART en
+ *   curso se lee del crudo; las semanas anteriores, del roll-up.
  * - El purge SOLO borra días que ya tienen roll-up: nunca se pierde un día que
  *   la UI no pueda reconstruir.
- * - La lectura prefiere el crudo día por día. Si el rango entero tiene crudo,
- *   los stats salen del MISMO `aggregateCaptchaUserDay` que usa la página hoy:
- *   paridad byte a byte, no "equivalente".
+ * - Si un rango cae entero en la semana en curso, los stats salen del MISMO
+ *   `aggregateCaptchaUserDay` que usaba la página: paridad byte a byte.
  */
 import {
   aggregateCaptchaUserDay,
@@ -27,9 +26,10 @@ import {
   type CaptchaTaskRaw,
   type CaptchaUserDayRollup,
 } from "@/lib/domain/captcha";
-import { addDays, eachDateInRange, toArgDate } from "@/lib/domain/date";
+import { addDays, eachDateInRange, startOfWeekISO, toArgDate, todayISO } from "@/lib/domain/date";
 import {
   listCaptchaDayStatsByRange,
+  listCaptchaRollupDays,
   pruneCaptchaTasks,
   replaceCaptchaDayStats,
 } from "@/lib/db/repos/captcha-day-stats-switch";
@@ -40,8 +40,8 @@ import {
   type CaptchaTaskRow,
 } from "@/lib/db/repos/captcha-tasks-switch";
 
-/** Primer día de la iteración: nada anterior se rollupea. */
-export const CAPTCHA_ROLLUP_START = "2026-11-16";
+/** Primer día con crudo: desde acá existe roll-up (el backfill cubre el resto). */
+export const CAPTCHA_ROLLUP_START = "2026-10-07";
 
 /** Días de crudo que se conservan antes de purgar. */
 export const CAPTCHA_RAW_RETENTION_DAYS = 14;
@@ -117,41 +117,95 @@ export async function pruneCaptchaRaw(
  * ninguno → vacío. Si TODO el rango tiene crudo, los conteos y promedios salen
  * del agregador de siempre (paridad exacta con la UI actual).
  */
+/** Corre el fetch crudo respetando el filtro opcional de emails. */
+async function listRawRange(
+  from: string,
+  to: string,
+  emails?: readonly string[],
+): Promise<CaptchaTaskRow[]> {
+  return emails && emails.length > 0
+    ? listCaptchaTasksByRangeForEmails(from, to, [...emails])
+    : listCaptchaTasksByRange(from, to);
+}
+
+/** Agrupa días ordenados en tramos contiguos (para no pedir de más). */
+function contiguousRuns(dates: readonly string[]): Array<{ from: string; to: string }> {
+  const runs: Array<{ from: string; to: string }> = [];
+  for (const date of dates) {
+    const last = runs[runs.length - 1];
+    if (last && addDays(last.to, 1) === date) last.to = date;
+    else runs.push({ from: date, to: date });
+  }
+  return runs;
+}
+
+/**
+ * Resumen por email de un rango ART cerrado.
+ *
+ * CORTE SEMANAL (regla de producto):
+ * - Días de la semana ART actual (lunes→domingo): se leen del CRUDO, que es lo
+ *   único que todavía cambia.
+ * - Días de semanas anteriores: se leen del ROLL-UP.
+ * - Excepción: un día anterior sin roll-up todavía (el finde que el job del
+ *   viernes aún no procesó, o un backfill incompleto) cae al crudo. Así la UI
+ *   nunca muestra un hueco.
+ *
+ * Los promedios solo existen para emails cuyos días del rango salieron todos de
+ * crudo: el roll-up no persiste espera/resuelve.
+ */
 export async function readCaptchaRangeSummaries(
   desde: string,
   hasta: string,
-  options: { emails?: readonly string[] } = {},
+  options: { emails?: readonly string[]; today?: string } = {},
 ): Promise<CaptchaRangeSummary[]> {
   const emails = options.emails;
-  const [rawRows, rollupRows] = await Promise.all([
-    emails && emails.length > 0
-      ? listCaptchaTasksByRangeForEmails(desde, hasta, [...emails])
-      : listCaptchaTasksByRange(desde, hasta),
-    listCaptchaDayStatsByRange(desde, hasta, emails),
+  const weekStart = startOfWeekISO(options.today ?? todayISO());
+  const previousTo = addDays(weekStart, -1);
+
+  const previous = desde <= previousTo
+    ? { from: desde, to: hasta < previousTo ? hasta : previousTo }
+    : null;
+  const current = hasta >= weekStart
+    ? { from: desde > weekStart ? desde : weekStart, to: hasta }
+    : null;
+
+  const [previousRollups, currentRaw, coveredDays] = await Promise.all([
+    previous ? listCaptchaDayStatsByRange(previous.from, previous.to, emails) : [],
+    current ? listRawRange(current.from, current.to, emails) : [],
+    previous ? listCaptchaRollupDays(previous.from, previous.to) : [],
   ]);
 
+  // Días anteriores que todavía no tienen roll-up: se sirven del crudo.
+  const covered = new Set(coveredDays);
+  const missingDays = previous
+    ? eachDateInRange(previous.from, previous.to).filter((date) => !covered.has(date))
+    : [];
+  const fallbackRows: CaptchaTaskRow[] = [];
+  for (const run of contiguousRuns(missingDays)) {
+    fallbackRows.push(...(await listRawRange(run.from, run.to, emails)));
+  }
+
+  const rawRows = [...currentRaw, ...fallbackRows];
   const rawByDay = new Map<string, CaptchaTaskRow[]>();
   for (const row of rawRows) {
     const group = rawByDay.get(row.art_date);
     if (group) group.push(row);
     else rawByDay.set(row.art_date, [row]);
   }
-  const rollupOnly = rollupRows.filter((row) => !rawByDay.has(row.artDate));
 
   const folded: CaptchaUserDayRollup[] = [];
   for (const [artDate, rows] of rawByDay) folded.push(...foldCaptchaUserDayRollup(rows, artDate));
-  folded.push(...rollupOnly);
+  folded.push(...previousRollups);
 
   const merged = mergeCaptchaDayRollups(folded);
-  // Los promedios se pueden calcular SOLO para un email cuyos días del rango
-  // salieron todos de crudo. Si el email aparece en un día que ya vive en el
-  // roll-up, su promedio exacto no existe y la UI muestra "—".
   const exact = aggregateCaptchaUserDay(rawRows.map(toRaw));
   const exactByEmail = new Map(exact.map((entry) => [entry.email, entry]));
-  const rollupOnlyEmails = new Set(rollupOnly.map((entry) => entry.email));
+  // Un email con datos en una semana servida por el roll-up no tiene promedio
+  // exacto para el rango.
+  const rollupEmails = new Set(previousRollups.map((entry) => entry.email));
 
   return merged.map((entry) => {
-    const fromRollup = rollupOnlyEmails.has(entry.email);
+    const fromRollup = rollupEmails.has(entry.email);
     const known = fromRollup ? undefined : exactByEmail.get(entry.email);
     return {
       email: entry.email,

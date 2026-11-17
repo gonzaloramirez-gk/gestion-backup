@@ -43,3 +43,13 @@ export async function pruneCaptchaTasks(
   }
   return live.pruneCaptchaTasks(...args);
 }
+
+export async function listCaptchaRollupDays(
+  ...args: Parameters<typeof live.listCaptchaRollupDays>
+): ReturnType<typeof live.listCaptchaRollupDays> {
+  if (useSupabase()) {
+    const mod = await import("./captcha-day-stats-drizzle");
+    return mod.listCaptchaRollupDaysDrizzle(...args);
+  }
+  return live.listCaptchaRollupDays(...args);
+}

@@ -26,10 +26,17 @@ function flag(name: string): string | null {
   return found ? found.slice(prefix.length) : null;
 }
 
+/** Fallback posicional: `npm run captcha:rollup 2026-10-07 2026-11-15`
+ * (npm en Windows se come los `--flag=...`, los posicionales sí pasan). */
+function positional(index: number): string | null {
+  const arg = process.argv[2 + index];
+  return arg && /^\d{4}-\d{2}-\d{2}$/.test(arg) ? arg : null;
+}
+
 async function main(): Promise<void> {
   const today = toArgDate(new Date().toISOString());
-  const from = flag("from");
-  const to = flag("to") ?? today;
+  const from = flag("from") ?? positional(0);
+  const to = flag("to") ?? positional(1) ?? today;
   const shouldPrune = process.argv.includes("--prune");
 
   console.log(`[captcha-rollup] driver=${getDbDriver()} rango=${from ?? "(21 días)"}..${to}`);

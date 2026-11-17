@@ -148,3 +148,16 @@ export async function pruneCaptchaTasksDrizzle(cutoff: string): Promise<number> 
   `);
   return total;
 }
+
+/** Días del rango que ya tienen roll-up (aunque no tengan filas del email pedido). */
+export async function listCaptchaRollupDaysDrizzle(
+  desde: string,
+  hasta: string,
+): Promise<string[]> {
+  const rows = await getDrizzleDb()
+    .selectDistinct({ artDate: captchaUserDayStats.artDate })
+    .from(captchaUserDayStats)
+    .where(and(gte(captchaUserDayStats.artDate, desde), lte(captchaUserDayStats.artDate, hasta)))
+    .orderBy(asc(captchaUserDayStats.artDate));
+  return rows.map((row) => row.artDate);
+}

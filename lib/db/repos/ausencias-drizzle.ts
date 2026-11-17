@@ -143,9 +143,21 @@ export async function getPlatformUserId(personId: string): Promise<string | null
 
 /**
  * Escribe una ausencia en `auth_custom.ausencias` y su registro en
- * `ausencias_meta`, en una sola transacción. Si no hay vínculo de identidad o
- * la escritura falla, la ausencia NO se pierde: queda en meta con sus fechas y
- * el motivo, y el badge la muestra como no publicada.
+ * `ausencias_meta`, en una sola transacción.
+ *
+ * CUATRO CAMINOS, EN ESTE ORDEN
+ * 1. Ya la publicamos con esta identidad → se ACTUALIZA esa misma fila. Sin
+ *    esto, cada corrida del cron insertaría una fila nueva para la misma
+ *    ausencia y el calendario se llenaría de duplicados.
+ * 2. Existe una fila idéntica que no es nuestra (carga histórica de la
+ *    plataforma) → se ADOPTA: el meta apunta a ella, no se inserta nada.
+ * 3. Solapa con una fila existente de fechas distintas → NO se escribe y se
+ *    marca para revisión. Pisar datos de otra plataforma a ciegas es peor que
+ *    dejar una fila sin publicar.
+ * 4. No hay nada → se inserta y se verifica contra la tabla real.
+ *
+ * Si no hay vínculo de identidad o algo falla, la ausencia NO se pierde: queda
+ * en meta con sus fechas y el motivo, y el badge la muestra como no publicada.
  */
 export async function publishAusencia(input: PublishAusenciaInput): Promise<PublishAusenciaResult> {
   assertSupported()
@@ -177,6 +189,35 @@ export async function publishAusencia(input: PublishAusenciaInput): Promise<Publ
     return { metaId, ausenciaId: null, error: motivo }
   }
 
+  // 1. Actualización de algo que ya publicamos.
+  const existing = await getMetaByIdentity(input.source, input.externalId)
+  if (existing?.ausenciaId && (await ausenciaExists(existing.ausenciaId))) {
+    try {
+      await updatePublished(input, existing, platformUserId, now)
+      return { metaId: existing.metaId, ausenciaId: existing.ausenciaId, error: null }
+    } catch (error) {
+      // No se toca el meta: la fila sigue publicada y la próxima corrida
+      // reintenta. Cambiar el puntero acá dejaría la fila huérfana.
+      return { metaId: existing.metaId, ausenciaId: existing.ausenciaId, error: errorMessage(error) }
+    }
+  }
+
+  // 2. Adopción de una fila histórica idéntica.
+  const exacta = await findAdoptableAusencia(platformUserId, input.fechaDesde, input.fechaHasta)
+  if (exacta) {
+    const metaId = await writeMeta(input, { ausenciaId: exacta, platformUserId, error: null })
+    return { metaId, ausenciaId: exacta, error: null }
+  }
+
+  // 3. Solape con fechas distintas: no se toca, se marca.
+  const solape = await findOverlappingAusencia(platformUserId, input.fechaDesde, input.fechaHasta)
+  if (solape) {
+    const motivo = `solapa con una ausencia existente (${solape.desde}..${solape.hasta})`
+    const metaId = await writeMeta(input, { ausenciaId: null, platformUserId, error: motivo })
+    return { metaId, ausenciaId: null, error: motivo }
+  }
+
+  // 4. Alta nueva.
   const ausenciaId = randomUUID()
   let metaId: string = randomUUID()
   try {
@@ -241,6 +282,116 @@ export async function publishAusencia(input: PublishAusenciaInput): Promise<Publ
   return { metaId, ausenciaId, error: null }
 }
 
+/** Meta activa de esta identidad (source + external_id), si existe. */
+async function getMetaByIdentity(
+  source: AusenciaSource,
+  externalId: string,
+): Promise<{ metaId: string; ausenciaId: string | null } | null> {
+  const rows = (await getDrizzleDb().execute(sql`
+    select id, ausencia_id
+      from ausencias_meta
+     where source = ${source} and external_id = ${externalId}
+     limit 1
+  `)) as unknown as Array<{ id: string; ausencia_id: string | null }>
+  const row = rows[0]
+  return row ? { metaId: row.id, ausenciaId: row.ausencia_id } : null
+}
+
+async function ausenciaExists(ausenciaId: string): Promise<boolean> {
+  const rows = (await getDrizzleDb().execute(sql`
+    select 1 from auth_custom.ausencias where id = ${ausenciaId} limit 1
+  `)) as unknown as Array<unknown>
+  return rows.length > 0
+}
+
+/**
+ * Actualiza la fila ya publicada. Sin esto, re-publicar la misma ausencia
+ * (el cron corre todos los días) dejaba la fila vieja huérfana y creaba otra.
+ */
+async function updatePublished(
+  input: PublishAusenciaInput,
+  existing: { metaId: string; ausenciaId: string | null },
+  platformUserId: string,
+  now: string,
+): Promise<void> {
+  const ausenciaId = existing.ausenciaId!
+  await getDrizzleDb().transaction(async (tx) => {
+    const updated = (await tx.execute(sql`
+      update auth_custom.ausencias
+         set razon = ${input.razon},
+             fecha_desde = ${input.fechaDesde}::date,
+             fecha_hasta = ${input.fechaHasta}::date,
+             updated_at = ${now}
+       where id = ${ausenciaId} and user_id = ${platformUserId}
+      returning user_id::text as user_id,
+                fecha_desde::text as desde,
+                fecha_hasta::text as hasta
+    `)) as unknown as Array<{ user_id: string; desde: string; hasta: string }>
+    const written = updated[0]
+    if (!written) throw new Error("no se pudo actualizar la fila publicada")
+    if (written.desde !== input.fechaDesde || written.hasta !== input.fechaHasta) {
+      throw new Error("la actualización no quedó con las fechas esperadas")
+    }
+
+    await tx.execute(sql`
+      update ausencias_meta
+         set platform_user_id = ${platformUserId},
+             person_id = ${input.personId},
+             tipo = ${input.tipo},
+             status = 'active',
+             cancelled_at = null,
+             last_error = null,
+             fecha_desde = null,
+             fecha_hasta = null,
+             razon = null,
+             batch_id = ${input.batchId ?? null},
+             updated_at = ${now}
+       where id = ${existing.metaId}
+    `)
+  })
+}
+
+/**
+ * Fila externa idéntica (mismo usuario, mismas fechas) que NO está vinculada a
+ * ningún meta: es una carga histórica de la plataforma y se puede adoptar.
+ */
+async function findAdoptableAusencia(
+  platformUserId: string,
+  desde: string,
+  hasta: string,
+): Promise<string | null> {
+  const rows = (await getDrizzleDb().execute(sql`
+    select a.id
+      from auth_custom.ausencias a
+     where a.user_id = ${platformUserId}
+       and a.fecha_desde = ${desde}::date
+       and a.fecha_hasta = ${hasta}::date
+       and not exists (select 1 from ausencias_meta m where m.ausencia_id = a.id)
+     order by a.created_at
+     limit 1
+  `)) as unknown as Array<{ id: string }>
+  return rows[0]?.id ?? null
+}
+
+/** Fila externa que solapa con otras fechas y no es nuestra. */
+async function findOverlappingAusencia(
+  platformUserId: string,
+  desde: string,
+  hasta: string,
+): Promise<{ id: string; desde: string; hasta: string } | null> {
+  const rows = (await getDrizzleDb().execute(sql`
+    select a.id, a.fecha_desde::text as desde, a.fecha_hasta::text as hasta
+      from auth_custom.ausencias a
+     where a.user_id = ${platformUserId}
+       and a.fecha_desde <= ${hasta}::date
+       and a.fecha_hasta >= ${desde}::date
+       and not exists (select 1 from ausencias_meta m where m.ausencia_id = a.id)
+     order by a.fecha_desde
+     limit 1
+  `)) as unknown as Array<{ id: string; desde: string; hasta: string }>
+  return rows[0] ?? null
+}
+
 async function writeMeta(
   input: PublishAusenciaInput,
   result: { ausenciaId: string | null; platformUserId: string | null; error: string | null },
@@ -253,7 +404,10 @@ async function writeMeta(
     values
       (${randomUUID()}, ${result.ausenciaId}, ${input.source}, ${input.externalId},
        ${result.platformUserId}, ${input.personId}, ${input.tipo}, 'active', ${result.error},
-       ${input.fechaDesde}, ${input.fechaHasta}, ${input.razon}, ${input.createdBy},
+       ${result.ausenciaId ? null : input.fechaDesde},
+       ${result.ausenciaId ? null : input.fechaHasta},
+       ${result.ausenciaId ? null : input.razon},
+       ${input.createdBy},
        ${input.batchId ?? null}, ${now}, ${now})
     on conflict (source, external_id) do update set
       ausencia_id = excluded.ausencia_id,

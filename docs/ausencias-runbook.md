@@ -118,7 +118,11 @@ Cargala en Vercel y dejá `shadow` hasta ver un par de corridas reales.
 
 - **Hecho:** proyección de las tres fuentes, reconciliación acotada, enganche en las acciones manuales, job de cron, script manual, **badge en el calendario**, guardas y tests.
 - **Badge:** aparece solo en ausencias que ya tocaba publicar (no finalizadas y, para PeopleForce, dentro de la ventana de 7 días). Se lee de la tabla real, así que si alguien borra la fila del otro lado, vuelve solo. Marcado con anillo ámbar y el texto `NO SE CARGÓ EN PLATAFORMA` en la barra.
-- **Pendiente:** adoptar las filas heredadas de la plataforma externa cuando las vacaciones empiecen a entrar en la ventana (23/11), y deprecar `time_off` después de una semana en verde.
+- **Pendiente:** nada bloqueante. Las filas heredadas se adoptan solas cuando el cron las encuentra idénticas; los solapes parciales quedan marcados para revisión manual.
+
+## Adopción antes del 23/11
+
+El cron corre en `shadow` porque `AUSENCIAS_MODE` no está definida en Vercel. Cuando se pase a `live`, `publishAusencia` resuelve en este orden: actualizar si ya es nuestro, adoptar si existe una fila idéntica, marcar si solapa con otras fechas, insertar si no hay nada.
 
 ---
 

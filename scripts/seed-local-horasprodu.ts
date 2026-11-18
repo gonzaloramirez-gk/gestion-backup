@@ -48,7 +48,7 @@ async function main(): Promise<void> {
   //    local, la credencial conocida es el punto.
   const seedUsers = [
     { id: "user-admin", username: "admin", password: "admin", role: "pm", celula: null },
-    { id: "user-gonza", username: "gonza", password: "qwerty1213", role: "supervisor", celula: "5" },
+    { id: "user-gonza", username: "gonza", password: "gonza", role: "supervisor", celula: "5" },
   ] as const
   for (const u of seedUsers) {
     await db
@@ -139,9 +139,9 @@ async function main(): Promise<void> {
   }
 
   console.log(`[seed-local] base: ${host}`)
-  console.log("[seed-local] admin / admin            -> role pm")
-  console.log("[seed-local] gonza / qwerty1213       -> supervisor, celula 5")
-  console.log("[seed-local] Gonzalo Ramirez          -> gonzalo.ramirez@grupokelsoft.com (celula 5)")
+  console.log("[seed-local] admin / admin            -> project manager (role pm, cross-celula)")
+  console.log("[seed-local] gonza / gonza            -> supervisor, celula 5")
+  console.log("[seed-local] Gonzalo Ramirez          -> usuario normal: person + member de celula 5, login con Google")
   console.log("[seed-local] credenciales verificadas: 2/2")
 }
 

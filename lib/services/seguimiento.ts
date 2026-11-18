@@ -96,6 +96,10 @@ import {
 } from "@/lib/services/notifications"
 import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/domain/baches"
 import {
+  loadProductivityWindowsByPersonDay,
+  mergeBusyWindows,
+} from "@/lib/services/productivity-hours-windows"
+import {
   preloadRpcMatches,
   rpcEmailOf,
   SEGUIMIENTO_EMAIL_DOMAIN,
@@ -836,6 +840,20 @@ export async function buildDailyReport(
     busyByPerson.clear()
   }
 
+  // Horas de productividad del día (migración 124): mismo tratamiento que una
+  // reunión de Calendar. Se suman a `busy` para que TODA la matemática de este
+  // reporte (timeline, agregados y bache canónico) use la misma exclusión.
+  const productivityByPerson = new Map<string, MeetingWindowMs[]>()
+  try {
+    const windows = await loadProductivityWindowsByPersonDay([...rosterPersonIds], artDate, artDate)
+    for (const [key, list] of windows) {
+      const personId = key.slice(0, key.indexOf("|"))
+      if (personId) productivityByPerson.set(personId, list)
+    }
+  } catch {
+    productivityByPerson.clear()
+  }
+
   for (const member of members) {
     const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
     const person = member.personId ? personById.get(member.personId) : undefined
@@ -847,7 +865,10 @@ export async function buildDailyReport(
     // Cobertura externa (2026-09-16): trabajo de la persona en OTRAS
     // iniciativas ese día — el hueco de ESTA iniciativa deja de ser rojo.
     const externalWork = member.personId ? externalByPerson.get(member.personId) : undefined
-    const busy = member.personId ? (busyByPerson.get(member.personId) ?? []) : []
+    const busy = mergeBusyWindows(
+      member.personId ? busyByPerson.get(member.personId) : undefined,
+      member.personId ? productivityByPerson.get(member.personId) : undefined,
+    )
     const rawStats = aggregateMemberDeliveries(rows, busy.length > 0 ? busy : undefined)
     const timeline =
       rows.length === 0
@@ -2148,6 +2169,13 @@ export async function getMemberDayTimeline(
       }
     } catch {
       busy = []
+    }
+    try {
+      const productivity =
+        (await loadProductivityWindowsByPersonDay([personId], artDate, artDate)).get(`${personId}|${artDate}`) ?? []
+      busy = mergeBusyWindows(busy, productivity)
+    } catch {
+      // Best-effort: sin horas declaradas, la timeline queda como antes.
     }
     const withBusy = busy.length > 0 ? { busy } : null
     // Justificados (best-effort): si esta query falla, la timeline igual viaja

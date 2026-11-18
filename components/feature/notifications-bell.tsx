@@ -90,6 +90,8 @@ function titleOf(notification: Notification): string {
       return "Bache largo detectado"
     case "bache-accumulated":
       return "Bache acumulado del día"
+    case "productivity-hours":
+      return "Horas de productividad"
     case "sync-error":
       return "Error de sincronización"
     case "meeting-new":
@@ -139,7 +141,13 @@ function descriptionOf(notification: Notification): string {
             .map((bucket) => `${String(bucket.initiative ?? "")} ${Math.round(Number(bucket.seconds ?? 0) / 60)} min`)
             .join(" · ")
         : ""
-      return `${String(meta.memberName ?? "")} — ${minutes} min acumulados hoy${breakdown ? ` (${breakdown})` : ""}`
+      return `${String(meta.memberName ?? "")} - ${minutes} min acumulados hoy${breakdown ? ` (${breakdown})` : ""}`
+    }
+    case "productivity-hours": {
+      const verb = meta.event === "started" ? "activó" : "desactivó"
+      const minutes = Number(meta.minutes ?? 0)
+      const suffix = meta.event === "started" ? "" : ` (${minutes} min)`
+      return `${String(meta.memberName ?? "")} ${verb} Horas de productividad a las ${String(meta.hourART ?? "")}${suffix}`
     }
     case "sync-error":
       return `${String(meta.taskTitle ?? "")}: ${String(meta.error ?? "")}`

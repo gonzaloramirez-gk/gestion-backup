@@ -279,6 +279,7 @@ export const NOTIFICATION_TYPES = [
   "vacation-requested",
   "vacation-approved",
   "vacation-rejected",
+  "productivity-hours",
 ] as const
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number]
 

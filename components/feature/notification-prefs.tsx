@@ -22,6 +22,7 @@ const TYPE_LABELS: Record<string, string> = {
   "vpn-proxy": "VPN o proxy detectado",
   gap: "Bache largo",
   "bache-accumulated": "Bache acumulado (40 min)",
+  "productivity-hours": "Horas de productividad",
   "sync-error": "Error de sincronización",
   "meeting-new": "Nueva reunión",
   "meeting-now": "En reunión ahora",

@@ -118,7 +118,7 @@ describe("overview — total del día = bache + exceso (R6.1/R6.2/R6.3)", () => 
     assert.equal(entry.netSeconds, 25 * 60, "sin justificaciones el neto es el total")
     assert.equal(entry.netCount, 1)
     assert.equal(entry.justifiedExcessSeconds, 0)
-    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 13 * 60 }])
+    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 13 * 60, justifiedSeconds: 0 }])
     // La cadena persona → célula → global suma lo mismo.
     assert.equal(person.excessSeconds, 13 * 60)
     assert.equal(person.totalSeconds, 25 * 60)
@@ -226,7 +226,7 @@ describe("overview — períodos y tope de 1 h (R2)", () => {
     assert.equal(entry.excessSeconds, 3600)
     assert.equal(entry.totalSeconds, 3600)
     assert.equal(entry.netSeconds, 3600)
-    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600 }])
+    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600, justifiedSeconds: 0 }])
     // El sub-10-min es visible aunque no haya un solo bache (R9.2).
     assert.equal(person.bacheCount, 0)
     assert.equal(person.totalSeconds, 3600)
@@ -293,8 +293,8 @@ describe("overview — períodos y tope de 1 h (R2)", () => {
     // remanente de cada fila 5 min con M=1 min (240 + 240) = 1020.
     assert.equal(entry.excessSeconds, 1020 + 1020)
     assert.deepEqual(entry.excessByPeriod, [
-      { date: DATE, period: "morning", seconds: 1020 },
-      { date: DATE, period: "afternoon", seconds: 1020 },
+      { date: DATE, period: "morning", seconds: 1020, justifiedSeconds: 0 },
+      { date: DATE, period: "afternoon", seconds: 1020, justifiedSeconds: 0 },
     ])
   })
 })

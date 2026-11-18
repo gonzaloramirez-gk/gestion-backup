@@ -194,6 +194,13 @@ export type BacheExcessPeriod = {
   period: ExcessPeriod
   /** Segundos de exceso del período (post-tope). */
   seconds: number
+  /**
+   * Segundos del período cubiertos por justificaciones. Es lo que permite que
+   * el neto del día (y el top de baches del PM) descuente el exceso justificado;
+   * sin este dato, `summarizeBacheTotals` recibe 0 y el exceso justificado se
+   * cuenta como pendiente.
+   */
+  justifiedSeconds: number
 };
 
 export type BacheTaskEntry = {
@@ -1380,15 +1387,27 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           .flatMap(([date, buckets]) =>
             buckets
               .filter((bucket) => bucket.excessSeconds > 0)
-              .map((bucket) => ({ date, period: bucket.period, seconds: bucket.excessSeconds })),
+              .map((bucket) => {
+                // Exceso justificado POR BUCKET (R7.4): el apilado capeado a los
+                // segundos del bucket (clamp O2, ≥ 0). Se guarda en el bucket
+                // para que el neto por día pueda descontarlo; el bache
+                // justificado no se toca (independencia bache ↔ exceso).
+                const stacked =
+                  excessJustifiedByAnchor.get(`${acc.key}|${entry.taskId}|${date}|${bucket.period}`) ?? 0
+                return {
+                  date,
+                  period: bucket.period,
+                  seconds: bucket.excessSeconds,
+                  justifiedSeconds: clampedExcessJustificationSeconds(stacked, bucket.excessSeconds),
+                }
+              }),
           );
-        // Exceso justificado de la tarea (R7.4): por bucket, el justificado
-        // apilado capeado a los segundos del bucket (clamp O2, ≥ 0). El bache
-        // justificado no se toca (independencia bache ↔ exceso).
-        const justifiedExcessSeconds = excessByPeriod.reduce((sum, bucket) => {
-          const stacked = excessJustifiedByAnchor.get(`${acc.key}|${entry.taskId}|${bucket.date}|${bucket.period}`) ?? 0;
-          return sum + clampedExcessJustificationSeconds(stacked, bucket.seconds);
-        }, 0);
+        // Total de la tarea = suma de los bucket ya calculados, para no repetir
+        // la matemática en dos lugares.
+        const justifiedExcessSeconds = excessByPeriod.reduce(
+          (sum, bucket) => sum + bucket.justifiedSeconds,
+          0,
+        );
         // Net canónico ÚNICO (seguimiento-baches-consistency R6): extracción
         // MECÁNICA de la matemática que vivía inline acá (minutos-aware, piso
         // `BACHE_MIN_SECONDS`, neto = bache pendiente + exceso pendiente) hacia

@@ -127,7 +127,7 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.equal(entry.excessSeconds, 3600)
     assert.equal(entry.totalSeconds, 3600, "total = bache + exceso (R6.1)")
     assert.equal(entry.netSeconds, 3600)
-    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600 }])
+    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600, justifiedSeconds: 0 }])
     assert.equal(person.excessSeconds, 3600)
   })
 
@@ -150,8 +150,8 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.equal(entry.totalSeconds, 7200, "total = bache + exceso (R6.1)")
     assert.equal(entry.netSeconds, 7200)
     assert.deepEqual(entry.excessByPeriod, [
-      { date: "2026-08-25", period: "morning", seconds: 3600 },
-      { date: "2026-08-26", period: "morning", seconds: 3600 },
+      { date: "2026-08-25", period: "morning", seconds: 3600, justifiedSeconds: 0 },
+      { date: "2026-08-26", period: "morning", seconds: 3600, justifiedSeconds: 0 },
     ])
     assert.equal(person.excessSeconds, 7200)
   })
@@ -192,7 +192,7 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.equal(entry.totalSeconds, 10 * 60 + 2 * 180)
     assert.equal(entry.excessSeconds, 2 * 180)
     assert.deepEqual(entry.excessByPeriod, [
-      { date: DATE, period: "morning", seconds: 2 * 180 },
+      { date: DATE, period: "morning", seconds: 2 * 180, justifiedSeconds: 0 },
     ])
   })
 
@@ -425,13 +425,13 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     // El bug multiplicaba el bucket parcial por los 2 días de actividad → 3600.
     assert.equal(platform.excessSeconds, 2700, "el día parcial NO se multiplica por los días de actividad")
     assert.equal(platform.totalSeconds, 2700, "total = bache + exceso (R6.1)")
-    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700 }])
+    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700, justifiedSeconds: 0 }])
     // Paridad (2026-09-30): MISMA regla en ambas fuentes → la planilla da el
     // mismo cortito inter (5 × 540 = 2700); la fila larga del 08-26 (45 min,
     // remanente ≥ 600) es un BACHE intra, no exceso.
     assert.equal(sheets.excessSeconds, 2700, "planilla: INTER cortito = G completo (5 × 540)")
     assert.equal(sheets.excessSeconds, platform.excessSeconds, "planilla == plataforma (R9.1)")
-    assert.deepEqual(sheets.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700 }])
+    assert.deepEqual(sheets.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700, justifiedSeconds: 0 }])
 
     // Persistido (082): el fold del agregado da el MISMO número.
     await recomputeDeliveryDaily("s1", ["2026-08-25", "2026-08-26"])

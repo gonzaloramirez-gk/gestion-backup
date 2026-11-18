@@ -7,17 +7,14 @@
  * reverts it with a toast — never leave the user believing a refused activation
  * worked.
  *
- * The activation is a whole-page liquid state change: a WebGL mesh gradient
- * (Paper Shaders, ~8 KB gz) blooms behind the content through a portal to
- * <body>, so it lives in the page background and can never sit on top of the
- * text. It renders ONLY after the person touches the switch: loading the page
- * with an already-open interval never replays the effect (F5 is not a click).
- * Reduced motion keeps the state and freezes the shader.
+ * The state change is signalled by a ONE-SHOT expanding wave that starts at the
+ * switch, crosses the whole page and disappears. Nothing persists: the only
+ * permanent colour is the switch card itself (border + glow) while the mode is
+ * on. The wave fires from the click handler, never from a mount effect, so F5
+ * and first visits are silent by construction.
  */
-import { MeshGradient } from "@paper-design/shaders-react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { useEffect, useState } from "react"
-import { createPortal } from "react-dom"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 
@@ -34,62 +31,64 @@ function formatMinutes(seconds: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
 }
 
-/** The liquid shine, mounted on <body> and painted behind all content. */
-function ProductivityAura({ visible, frozen }: { visible: boolean; frozen: boolean }) {
+type Ripple = { id: number; x: number; y: number; radius: number; soft: boolean }
+
+/** Expands from the switch to past the farthest viewport corner, then dies. */
+function StateRipple({ ripple, frozen }: { ripple: Ripple; frozen: boolean }) {
+  if (frozen) return null
+  const size = ripple.radius * 2
   return (
-    <AnimatePresence>
-      {visible ? (
-        <motion.div
-          key="productivity-aura"
-          aria-hidden
-          className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
-          initial={frozen ? { opacity: 0 } : { opacity: 0, scale: 1.08 }}
-          animate={frozen ? { opacity: 0.3 } : { opacity: 0.38, scale: 1 }}
-          exit={frozen ? { opacity: 0 } : { opacity: 0, scale: 1.03 }}
-          transition={{ duration: 1.5, ease: [0.16, 1, 0.3, 1] }}
-        >
-          <MeshGradient
-            colors={["#071400", "#1f4200", "#57a80a", "#aef23a", "#0d2400"]}
-            distortion={0.95}
-            swirl={0.65}
-            grainMixer={0.12}
-            grainOverlay={0.06}
-            speed={frozen ? 0 : 0.22}
-            style={{ width: "100%", height: "100%" }}
-          />
-        </motion.div>
-      ) : null}
-    </AnimatePresence>
+    <motion.span
+      aria-hidden
+      className="pointer-events-none absolute rounded-full"
+      style={{
+        left: ripple.x,
+        top: ripple.y,
+        width: size,
+        height: size,
+        marginLeft: -ripple.radius,
+        marginTop: -ripple.radius,
+        background:
+          "radial-gradient(circle, color-mix(in oklab, var(--primary) 38%, transparent) 0%, color-mix(in oklab, var(--primary) 14%, transparent) 42%, transparent 68%)",
+        mixBlendMode: "screen",
+      }}
+      initial={{ scale: 0.04, opacity: ripple.soft ? 0.3 : 0.6 }}
+      animate={{ scale: 1, opacity: 0 }}
+      transition={{ duration: ripple.soft ? 0.8 : 1.1, ease: [0.16, 1, 0.3, 1] }}
+    />
   )
 }
 
 export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchState }) {
   const router = useRouter()
   const reduceMotion = useReducedMotion()
+  const anchorRef = useRef<HTMLElement>(null)
   const [active, setActive] = useState(state.active)
   const [startedAt, setStartedAt] = useState(state.startedAt)
   const [todaySeconds, setTodaySeconds] = useState(state.todaySeconds)
   const [pending, setPending] = useState(false)
-  /**
-   * Only a real switch interaction unlocks the aura. This is what makes F5 and
-   * first visits silent even when the interval is already open — and it is a
-   * state (not a ref flipped in an effect), so StrictMode's double mount cannot
-   * leak the effect.
-   */
-  const [engaged, setEngaged] = useState(false)
-  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null)
+  const [ripples, setRipples] = useState<Ripple[]>([])
 
-  useEffect(() => {
-    setPortalHost(document.body)
-  }, [])
+  function fireRipple(soft: boolean) {
+    const rect = anchorRef.current?.getBoundingClientRect()
+    const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2
+    const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2
+    const radius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y),
+    )
+    const id = Date.now() + Math.random()
+    setRipples((prev) => [...prev, { id, x, y, radius, soft }])
+    window.setTimeout(() => setRipples((prev) => prev.filter((ripple) => ripple.id !== id)), 1400)
+  }
 
   async function toggle(next: boolean) {
     if (pending) return
     const previous = { active, startedAt, todaySeconds }
     setPending(true)
-    setEngaged(true)
     setActive(next)
     if (!next) setStartedAt(null)
+    fireRipple(!next)
     try {
       const result = await toggleProductivityHoursAction(next)
       if (!result.ok) {
@@ -116,9 +115,23 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
 
   return (
     <>
-      {portalHost ? createPortal(<ProductivityAura visible={engaged && active} frozen={Boolean(reduceMotion)} />, portalHost) : null}
+      <AnimatePresence>
+        {ripples.length > 0 ? (
+          <motion.div
+            key="ripples"
+            aria-hidden
+            className="pointer-events-none fixed inset-0 z-50 overflow-hidden"
+            exit={{ opacity: 0 }}
+          >
+            {ripples.map((ripple) => (
+              <StateRipple key={ripple.id} ripple={ripple} frozen={Boolean(reduceMotion)} />
+            ))}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       <section
+        ref={anchorRef}
         aria-label="Horas de productividad"
         className={
           active

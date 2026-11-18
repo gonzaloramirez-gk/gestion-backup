@@ -865,10 +865,9 @@ export async function buildDailyReport(
     // Cobertura externa (2026-09-16): trabajo de la persona en OTRAS
     // iniciativas ese día — el hueco de ESTA iniciativa deja de ser rojo.
     const externalWork = member.personId ? externalByPerson.get(member.personId) : undefined
-    const busy = mergeBusyWindows(
-      member.personId ? busyByPerson.get(member.personId) : undefined,
-      member.personId ? productivityByPerson.get(member.personId) : undefined,
-    )
+    const meetingBusy = member.personId ? (busyByPerson.get(member.personId) ?? []) : []
+    const productivity = member.personId ? (productivityByPerson.get(member.personId) ?? []) : []
+    const busy = mergeBusyWindows(meetingBusy, productivity)
     const rawStats = aggregateMemberDeliveries(rows, busy.length > 0 ? busy : undefined)
     const timeline =
       rows.length === 0
@@ -883,7 +882,8 @@ export async function buildDailyReport(
                 }
               : null),
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
-            ...(busy.length > 0 ? { busy } : null),
+            ...(meetingBusy.length > 0 ? { busy: meetingBusy } : null),
+            ...(productivity.length > 0 ? { productivity } : null),
           })
     // --- Bache/exceso/total canónicos (WU5, R1/R6/C1) -----------------------
     // El bache y el exceso del día salen de la CAPA COMPARTIDA, con los MISMOS
@@ -2170,14 +2170,15 @@ export async function getMemberDayTimeline(
     } catch {
       busy = []
     }
+    let productivity: MeetingWindowMs[] = []
     try {
-      const productivity =
+      productivity =
         (await loadProductivityWindowsByPersonDay([personId], artDate, artDate)).get(`${personId}|${artDate}`) ?? []
-      busy = mergeBusyWindows(busy, productivity)
     } catch {
       // Best-effort: sin horas declaradas, la timeline queda como antes.
     }
     const withBusy = busy.length > 0 ? { busy } : null
+    const withProductivity = productivity.length > 0 ? { productivity } : null
     // Justificados (best-effort): si esta query falla, la timeline igual viaja
     // con cobertura+busy en vez de caerse al catch pelado de abajo.
     let actives: Array<GapJustification & { authorName: string | null }> = []
@@ -2187,7 +2188,7 @@ export async function getMemberDayTimeline(
       actives = []
     }
     if (actives.length === 0)
-      return buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}) })
+      return buildDayTimeline(deliveries, { ...(withExternal ?? {}), ...(withBusy ?? {}), ...(withProductivity ?? {}) })
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
     const minutes = new Map<string, number>()
@@ -2204,6 +2205,7 @@ export async function getMemberDayTimeline(
         justifiedMinutes: minutes,
         ...(withExternal ?? {}),
         ...(withBusy ?? {}),
+        ...(withProductivity ?? {}),
       })
   } catch {
     return buildDayTimeline(deliveries)

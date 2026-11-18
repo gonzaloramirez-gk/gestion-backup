@@ -1806,6 +1806,12 @@ export type DayTimeline = {
    */
   meetingWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
   /**
+   * Horas de productividad declaradas que solaparon huecos (migración 124).
+   * Mismo contrato que `meetingWindows`: no suman a ningún total y explican qué
+   * tiempo se dejó de contar como bache. Distinta categoría para el render.
+   */
+  productivityWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
+  /**
    * Cobertura DINÁMICA: [min inicio, max fin] de los intervalos. Los datos
    * traen cualquier horario (turnos, trasnoches) — nunca jornada hardcodeada.
    * Null sin entregas válidas.
@@ -1902,6 +1908,13 @@ export type TimelineOptions = TimelineJustifiedOptions & {
    * Ausente = sin reuniones (comportamiento histórico intacto).
    */
   busy?: ReadonlyArray<MeetingWindowMs> | null
+  /**
+   * Horas de productividad declaradas (migración 124), en ms UTC. Mismo
+   * tratamiento que `busy`: se restan del hueco, NO suman trabajo. Viajan
+   * aparte para que el render las pinte como categoría propia y no como
+   * reunión. Ausente = comportamiento histórico intacto.
+   */
+  productivity?: ReadonlyArray<MeetingWindowMs> | null
 }
 
 /**
@@ -2141,6 +2154,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
       thresholdSeconds: 0,
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
       ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
+      ...(opts?.productivity && opts.productivity.length > 0 ? { productivity: opts.productivity } : null),
       ...(opts?.externalWork && opts.externalWork.length > 0 ? { coverage: opts.externalWork } : null),
     },
   )
@@ -2243,6 +2257,16 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
           seconds: w.seconds,
         }))
       : undefined
+  // Horas de productividad (124): categoría propia para el render, mismo
+  // contrato que reuniones (no suman a ningún total).
+  const productivityWindows =
+    net.productivityWindows.length > 0
+      ? net.productivityWindows.map((w) => ({
+          fromIso: new Date(w.fromMs).toISOString(),
+          toIso: new Date(w.toMs).toISOString(),
+          seconds: w.seconds,
+        }))
+      : undefined
 
   let minStart = withMs[0].startMs
   let maxEnd = withMs[0].endMs
@@ -2278,6 +2302,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     lunchWindows,
     breakWindows,
     ...(meetingWindows ? { meetingWindows } : null),
+    ...(productivityWindows ? { productivityWindows } : null),
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: {
       workSeconds,

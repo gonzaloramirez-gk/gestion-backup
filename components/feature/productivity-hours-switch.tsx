@@ -7,14 +7,17 @@
  * reverts it with a toast — never leave the user believing a refused activation
  * worked.
  *
- * The activation is a whole-page state change, not a hidden flag: a lime liquid
- * aura drifts behind the content (body background class, so it never washes the
- * text), a one-shot wave sweeps the screen at the edge change, and the card
- * itself glows while the mode is on. Reduced motion keeps the state, drops the
- * movement.
+ * The activation is a whole-page liquid state change: a WebGL mesh gradient
+ * (Paper Shaders, ~8 KB gz) blooms behind the content through a portal to
+ * <body>, so it lives in the page background and can never sit on top of the
+ * text. It renders ONLY after the person touches the switch: loading the page
+ * with an already-open interval never replays the effect (F5 is not a click).
+ * Reduced motion keeps the state and freezes the shader.
  */
+import { MeshGradient } from "@paper-design/shaders-react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
+import { createPortal } from "react-dom"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 
@@ -31,6 +34,35 @@ function formatMinutes(seconds: number): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
 }
 
+/** The liquid shine, mounted on <body> and painted behind all content. */
+function ProductivityAura({ visible, frozen }: { visible: boolean; frozen: boolean }) {
+  return (
+    <AnimatePresence>
+      {visible ? (
+        <motion.div
+          key="productivity-aura"
+          aria-hidden
+          className="pointer-events-none fixed inset-0 -z-10 overflow-hidden"
+          initial={frozen ? { opacity: 0 } : { opacity: 0, scale: 1.08 }}
+          animate={frozen ? { opacity: 0.3 } : { opacity: 0.38, scale: 1 }}
+          exit={frozen ? { opacity: 0 } : { opacity: 0, scale: 1.03 }}
+          transition={{ duration: 1.5, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <MeshGradient
+            colors={["#071400", "#1f4200", "#57a80a", "#aef23a", "#0d2400"]}
+            distortion={0.95}
+            swirl={0.65}
+            grainMixer={0.12}
+            grainOverlay={0.06}
+            speed={frozen ? 0 : 0.22}
+            style={{ width: "100%", height: "100%" }}
+          />
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  )
+}
+
 export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchState }) {
   const router = useRouter()
   const reduceMotion = useReducedMotion()
@@ -38,37 +70,24 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
   const [startedAt, setStartedAt] = useState(state.startedAt)
   const [todaySeconds, setTodaySeconds] = useState(state.todaySeconds)
   const [pending, setPending] = useState(false)
-  /** Bumped on every edge so the one-shot wave remounts. */
-  const [wave, setWave] = useState(0)
-  const firstRender = useRef(true)
-  const auraFirst = useRef(true)
+  /**
+   * Only a real switch interaction unlocks the aura. This is what makes F5 and
+   * first visits silent even when the interval is already open — and it is a
+   * state (not a ref flipped in an effect), so StrictMode's double mount cannot
+   * leak the effect.
+   */
+  const [engaged, setEngaged] = useState(false)
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null)
 
-  // Persistent aura: a class on <html> so the animated gradient lives in the
-  // page background and can never sit on top of the text. Skipped on first
-  // paint: loading the page with an already-open interval must NOT replay the
-  // activation effect (F5 is not "the user just turned it on").
   useEffect(() => {
-    if (auraFirst.current) {
-      auraFirst.current = false
-      return
-    }
-    document.documentElement.classList.toggle("productivity-aura", active)
-    return () => document.documentElement.classList.remove("productivity-aura")
-  }, [active])
-
-  // One-shot wave on each real edge (never on first paint).
-  useEffect(() => {
-    if (firstRender.current) {
-      firstRender.current = false
-      return
-    }
-    if (!reduceMotion) setWave((value) => value + 1)
-  }, [active, reduceMotion])
+    setPortalHost(document.body)
+  }, [])
 
   async function toggle(next: boolean) {
     if (pending) return
     const previous = { active, startedAt, todaySeconds }
     setPending(true)
+    setEngaged(true)
     setActive(next)
     if (!next) setStartedAt(null)
     try {
@@ -97,32 +116,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
 
   return (
     <>
-      {wave > 0 ? (
-        <motion.div key={`wave-${wave}`} aria-hidden className="pointer-events-none fixed inset-0 z-50">
-          <motion.div
-            className="absolute inset-0"
-            style={{
-              background:
-                "radial-gradient(60% 45% at 50% 12%, color-mix(in oklab, var(--primary) 65%, transparent), transparent 70%)",
-              mixBlendMode: "screen",
-            }}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: active ? 0.75 : 0.35, scale: 0.7 }}
-            animate={{ opacity: 0, scale: 1.5 }}
-            transition={{ duration: active ? 1.25 : 0.8, ease: [0.16, 1, 0.3, 1] }}
-          />
-          <motion.div
-            className="absolute inset-0"
-            style={{
-              background:
-                "radial-gradient(45% 35% at 50% 18%, color-mix(in oklab, var(--primary) 35%, transparent), transparent 72%)",
-              mixBlendMode: "screen",
-            }}
-            initial={reduceMotion ? { opacity: 0 } : { opacity: active ? 0.55 : 0.25, scale: 0.5 }}
-            animate={{ opacity: 0, scale: 1.9 }}
-            transition={{ duration: active ? 1.6 : 1, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
-          />
-        </motion.div>
-      ) : null}
+      {portalHost ? createPortal(<ProductivityAura visible={engaged && active} frozen={Boolean(reduceMotion)} />, portalHost) : null}
 
       <section
         aria-label="Horas de productividad"

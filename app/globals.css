@@ -345,3 +345,33 @@
   height: 0;
   pointer-events: none;
 }
+/* ---------------------------------------------------------------------------
+   Modo "Horas de productividad" (productivity-hours switch).
+   The aura lives in the BODY background, never as an overlay: the text and the
+   cards stay exactly as readable as before. The switch component toggles the
+   class on <html>; reduced motion keeps the state and drops the drift.
+--------------------------------------------------------------------------- */
+html.productivity-aura body {
+  background-image:
+    radial-gradient(55rem 55rem at 8% -5%, color-mix(in oklab, var(--primary) 16%, transparent), transparent 65%),
+    radial-gradient(45rem 45rem at 100% 15%, color-mix(in oklab, var(--primary) 11%, transparent), transparent 65%),
+    radial-gradient(40rem 40rem at 40% 110%, color-mix(in oklab, var(--primary) 9%, transparent), transparent 65%);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+  animation: productivity-aura-drift 18s ease-in-out infinite alternate;
+}
+
+@keyframes productivity-aura-drift {
+  from {
+    background-position: 0% 0%, 100% 0%, 50% 100%;
+  }
+  to {
+    background-position: 6% 4%, 94% 6%, 44% 96%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.productivity-aura body {
+    animation: none;
+  }
+}

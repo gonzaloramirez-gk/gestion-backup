@@ -414,12 +414,17 @@ export function platformExcessGapRanges(
 export function platformDayExcessGapRanges(
   intervals: ReadonlyArray<TaskInterval>,
   busy: readonly MeetingWindowMs[] = [],
+  productivity: readonly MeetingWindowMs[] = [],
 ): ExcessGapRange[] {
+  // Reunión y tramo declarado se excluyen como un solo bloque ocupado: el
+  // segundo que cae en ambos no se resta dos veces (migración 124).
+  const excluded = productivity.length > 0 ? [...busy, ...productivity] : busy
   const net = buildNetGaps(intervals, {
     thresholdSeconds: BACHE_MIN_SECONDS,
     ...(busy.length > 0 ? { busy } : {}),
+    ...(productivity.length > 0 ? { productivity } : {}),
   })
-  return platformExcessGapRanges(platformGapPieces(net.raw), busy)
+  return platformExcessGapRanges(platformGapPieces(net.raw), excluded)
 }
 
 /** Una fila de exceso de plataforma lista para persistir en 082. */

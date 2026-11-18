@@ -1006,6 +1006,14 @@ export type BuildNetGapsOptions = {
    */
   busy?: ReadonlyArray<MeetingWindowMs> | null
   /**
+   * Horas de productividad declaradas (ms UTC, migración 124). Se restan junto
+   * con `busy` como un solo bloque ocupado: un tramo declarado no es trabajo
+   * efectivo, así que quita baches pero nunca suma neto. Si se solapa con una
+   * reunión, el mismo segundo se resta UNA vez (unión de exclusiones).
+   * null/ausente = sin horas de productividad (comportamiento intacto).
+   */
+  productivity?: ReadonlyArray<MeetingWindowMs> | null
+  /**
    * Cobertura externa (trabajo de la MISMA persona en OTRAS iniciativas) en ms
    * UTC. Se resta PRORRATEADA por solape real: el tramo cubierto sale de
    * `seconds`/`pieces` y viaja en `coverageHits`; el remanente sigue siendo
@@ -1054,6 +1062,12 @@ export type BuildNetGapsResult = {
    * No son baches: no suman a ningún total (orden lunch+breaks → meeting).
    */
   meetingWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
+  /**
+   * Tramos de horas de productividad restados (ms UTC, migración 124). Mismo
+   * contrato que `meetingWindows`: no suman a ningún total y explican qué
+   * segundos se quitaron del bache. Superponer con reunión no duplica.
+   */
+  productivityWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
   /**
    * Tramos cubiertos por trabajo externo (prorrateo 2026-10-20): cada uno con
    * sus segundos reales y nombres display. No son baches; la UI los pinta como
@@ -1431,6 +1445,12 @@ export function buildNetGaps(
   const justifiedKeys = opts?.justifiedKeys ?? null
   const date = opts?.date ?? null
   const busy = opts?.busy ?? null
+  const productivity = opts?.productivity ?? null
+  // Unión de exclusiones (migración 124): reunión y tramo declarado pueden
+  // solaparse, y el mismo segundo no se resta dos veces.
+  const excludedBusy = productivity && productivity.length > 0
+    ? [...(busy ?? []), ...productivity]
+    : busy
   const externalCoverage = opts?.coverage && opts.coverage.length > 0
     ? activeExternalWork(opts.coverage, sortedInput)
     : []
@@ -1442,6 +1462,7 @@ export function buildNetGaps(
     lunchWindows: [],
     breakWindows: [],
     meetingWindows: [],
+    productivityWindows: [],
     coverageHits: [],
   }
   if (sortedInput.length === 0) return empty
@@ -1466,8 +1487,12 @@ export function buildNetGaps(
   const lunchWindows: BuildNetGapsResult["lunchWindows"] = []
   const breakWindows: BuildNetGapsResult["breakWindows"] = []
   const meetingWindows: BuildNetGapsResult["meetingWindows"] = []
+  const productivityWindows: BuildNetGapsResult["productivityWindows"] = []
   const trackMeeting = (fromMs: number, toMs: number, seconds: number): void => {
     if (seconds > 0 && toMs > fromMs) meetingWindows.push({ fromMs, toMs, seconds })
+  }
+  const trackProductivity = (fromMs: number, toMs: number, seconds: number): void => {
+    if (seconds > 0 && toMs > fromMs) productivityWindows.push({ fromMs, toMs, seconds })
   }
   const pushWindows = (
     lunch: { fromIso: string; toIso: string; seconds: number } | null,
@@ -1528,7 +1553,9 @@ export function buildNetGaps(
     covered: Array<{ fromMs: number; toMs: number; seconds: number; names: string[] }>
   } => {
     const busyOverlap = (from: number, to: number): number =>
-      busy && busy.length > 0 ? Math.min((to - from) / 1000, overlapMeetingMs(from, to, busy)) : 0
+      excludedBusy && excludedBusy.length > 0
+        ? Math.min((to - from) / 1000, overlapMeetingMs(from, to, excludedBusy))
+        : 0
     const split: Pick<CoverageSplit, "covered" | "uncovered"> = externalCoverage.length > 0
       ? splitRangeByCoverage(startMs, endMs, externalCoverage)
       : {
@@ -1565,6 +1592,12 @@ export function buildNetGaps(
     const prorated = pieces.map((piece) => {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
+      const productivitySec = productivity && productivity.length > 0
+        ? overlapMeetingMs(piece.startMs, piece.endMs, productivity)
+        : 0
+      if (productivitySec > 0) {
+        trackProductivity(piece.startMs, piece.endMs, Math.min(piece.seconds, productivitySec))
+      }
       const split = proratePiece(piece.startMs, piece.endMs)
       parentNetSeconds += split.uncovered.reduce((sum, part) => sum + part.seconds, 0)
       return { piece, split }
@@ -1624,6 +1657,12 @@ export function buildNetGaps(
     for (const piece of pieces) {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
+      const productivitySec = productivity && productivity.length > 0
+        ? overlapMeetingMs(piece.startMs, piece.endMs, productivity)
+        : 0
+      if (productivitySec > 0) {
+        trackProductivity(piece.startMs, piece.endMs, Math.min(piece.seconds, productivitySec))
+      }
       const split = proratePiece(piece.startMs, piece.endMs)
       coveredParts.push(...split.covered)
       for (const part of split.uncovered) {
@@ -1740,6 +1779,7 @@ export function buildNetGaps(
     lunchWindows,
     breakWindows,
     meetingWindows,
+    productivityWindows,
     coverageHits,
   }
 }

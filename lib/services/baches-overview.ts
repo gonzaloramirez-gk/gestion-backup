@@ -55,6 +55,8 @@ import {
 } from "@/lib/db/repos/initiatives-switch";
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members-switch";
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch";
+import { listProductivityIntervalsByDateRange } from "@/lib/db/repos/productivity-hours-switch";
+import { endOfArtDayIso } from "@/lib/domain/productivity-hours";
 import { listSheetRowSpansByTaskIds } from "@/lib/db/repos/task-sheets-switch";
 import { withReadCache } from "@/lib/db/read-cache";
 import { listTasks } from "@/lib/db/repos/tasks-switch";
@@ -2113,6 +2115,32 @@ async function buildSupabaseBaches(
   } catch {
     // Best-effort: sin reuniones, los baches quedan como antes.
   }
+  // Horas de productividad declaradas (migración 124): mismo tratamiento que una
+  // reunión de Calendar. Un intervalo abierto cuenta hasta AHORA (la vista live
+  // refleja el modo apenas se enciende) y nunca pasa del fin de su día ART.
+  const productivityByPersonDay = new Map<string, MeetingWindowMs[]>();
+  try {
+    const personIds = [...byPerson.keys()];
+    if (personIds.length > 0) {
+      const intervals = await listProductivityIntervalsByDateRange(desde, hasta, personIds);
+      const nowMs = Date.now();
+      for (const interval of intervals) {
+        const fromMs = Date.parse(interval.startedAt);
+        if (!Number.isFinite(fromMs)) continue;
+        const endOfDayMs = Date.parse(endOfArtDayIso(interval.startedDate));
+        const toMs = interval.endedAt
+          ? Date.parse(interval.endedAt)
+          : Math.min(nowMs, Number.isFinite(endOfDayMs) ? endOfDayMs : nowMs);
+        if (!Number.isFinite(toMs) || !(toMs > fromMs)) continue;
+        const key = `${interval.personId}|${interval.startedDate}`;
+        const list = productivityByPersonDay.get(key);
+        if (list) list.push({ fromMs, toMs });
+        else productivityByPersonDay.set(key, [{ fromMs, toMs }]);
+      }
+    }
+  } catch {
+    // Best-effort: sin horas declaradas, los baches quedan como antes.
+  }
   for (const [personId, personDeliveries] of byPerson) {
     const member = memberByPerson.get(personId);
     const displayName = member?.displayName ?? member?.name ?? personId;
@@ -2192,15 +2220,17 @@ async function buildSupabaseBaches(
         .filter((iv): iv is { startMs: number; endMs: number; key: string; source: string; initiativeName: string | null; sessionSubmitsMs?: readonly number[] } => iv !== null)
         .sort((a, b) => a.startMs - b.startMs);
       const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? [];
+      const productivity = productivityByPersonDay.get(`${personId}|${artDay}`) ?? [];
       const net = buildNetGaps(intervals, {
         thresholdSeconds: BACHE_MIN_SECONDS,
         ...(busy.length > 0 ? { busy } : null),
+        ...(productivity.length > 0 ? { productivity } : null),
       });
       // Exceso del día en ESTA iniciativa (rework-baches F6.5, R9.1): MISMOS
       // intervalos y busy que el bache, extraídos con el canónico compartido
       // (`platformDayExcessGapRanges`). La agregación los convierte en buckets
       // con el gate por hueco (R4.3) y la cobertura cross-iniciativa.
-      const excessGaps = platformDayExcessGapRanges(intervals, busy);
+      const excessGaps = platformDayExcessGapRanges(intervals, busy, productivity);
       const baches = net.counted.map((gap): BacheItem => ({
         date: artDay,
         // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.

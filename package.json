@@ -23,6 +23,7 @@
     "schema:diagram": "tsx scripts/generate-schema-diagram.ts",
     "migrate:supabase": "tsx scripts/migrate-data-to-supabase.ts",
     "seed:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/seed-manual-loads.ts",
+    "seed:local": "node --env-file-if-exists=.env.local --import tsx scripts/seed-local-horasprodu.ts",
     "sync:manual-loads": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts",
     "sync:manual-loads:watch": "node --env-file-if-exists=.env.local --import tsx scripts/manual-loads-drain.ts --watch",
     "backfill:user-day-net": "node --env-file-if-exists=.env.local --import tsx scripts/backfill-user-day-net.ts",

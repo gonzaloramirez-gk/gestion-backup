@@ -1,12 +1,14 @@
 /**
  * PM dashboard data for "Horas de productividad" (S12/S13).
  *
- * Read-only aggregation over the two tables plus the roster: the PM needs the
- * allowlist, who is using it right now, and comparable numbers per person and
- * per cell. Nothing is materialized: activations are a handful of rows per day,
- * so computing on read keeps one truth and no stale aggregates.
+ * The point of this page is not "how many charts" but WHEN people declare the
+ * mode: the grid needs real blocks (start/end inside the ART day), not just
+ * totals. Everything is computed on read from the two tables plus the roster —
+ * activations are a handful of rows per day, so there is no stale aggregate to
+ * reconcile.
  */
 import { eachDateInRange, toArgDate, toArgTime } from "@/lib/domain/date"
+import { argWallClockToEpochMs } from "@/lib/domain/date"
 import { endOfArtDayIso } from "@/lib/domain/productivity-hours"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
@@ -17,7 +19,31 @@ import {
   type ProductivityMember,
 } from "@/lib/db/repos/productivity-hours-switch"
 
-export type PmProductivityRow = {
+/** One declared block inside a day, positioned on a 0–100 % track. */
+export type PmProductivityBlock = {
+  id: string
+  startMs: number
+  endMs: number
+  seconds: number
+  open: boolean
+  /** Position on the 24 h ART track (0–100). */
+  leftPct: number
+  widthPct: number
+  /** "18:05–18:42" for the tooltip. */
+  label: string
+}
+
+export type PmProductivityDay = {
+  date: string
+  label: string
+  weekday: string
+  isToday: boolean
+  isWeekend: boolean
+  totalSeconds: number
+  blocks: PmProductivityBlock[]
+}
+
+export type PmProductivityPerson = {
   id: string
   email: string
   personId: string | null
@@ -26,7 +52,9 @@ export type PmProductivityRow = {
   active: boolean
   activations: number
   declaredSeconds: number
+  avgSeconds: number
   lastStartedAt: string | null
+  days: PmProductivityDay[]
 }
 
 export type PmProductivityEvent = {
@@ -41,22 +69,22 @@ export type PmProductivityEvent = {
 export type PmProductivityDashboard = {
   desde: string
   hasta: string
+  days: Array<{ date: string; label: string; weekday: string; isToday: boolean; isWeekend: boolean }>
   totals: {
     enabled: number
     activeNow: number
     activations: number
     declaredSeconds: number
+    todaySeconds: number
     avgSeconds: number
     /** Enabled people with at least one activation in the range. */
     adopters: number
+    adoptionPct: number
   }
-  /** Activations per ART day, for the bar chart. */
   perDay: Array<{ label: string; value: number }>
-  /** Start-hour histogram (2-hour buckets), for the bar chart. */
   startHours: Array<{ label: string; value: number }>
-  /** Declared MINUTES per cell, for the bar chart. */
   perCelula: Array<{ label: string; value: number }>
-  members: PmProductivityRow[]
+  people: PmProductivityPerson[]
   recent: PmProductivityEvent[]
 }
 
@@ -78,12 +106,49 @@ function startHourBucket(startedAt: string): string {
   return `${String(start).padStart(2, "0")}–${String(end).padStart(2, "0")}`
 }
 
+function dayMeta(date: string, today: string): { label: string; weekday: string; isToday: boolean; isWeekend: boolean } {
+  // Noon UTC keeps the calendar date stable regardless of the server zone.
+  const probe = new Date(`${date}T12:00:00.000Z`)
+  const weekday = probe.toLocaleDateString("es-AR", { weekday: "short", timeZone: "UTC" })
+  const day = date.slice(8, 10)
+  const dow = probe.getUTCDay()
+  return {
+    label: `${day}`,
+    weekday: weekday.replace(".", ""),
+    isToday: date === today,
+    isWeekend: dow === 0 || dow === 6,
+  }
+}
+
+function blockOf(interval: ProductivityInterval, nowMs: number): PmProductivityBlock | null {
+  const from = Date.parse(interval.startedAt)
+  const dayStartMs = argWallClockToEpochMs(`${interval.startedDate} 00:00:00`)
+  if (!Number.isFinite(from) || dayStartMs === null) return null
+  const endOfDayMs = argWallClockToEpochMs(`${interval.startedDate} 23:59:59`)
+  const to = interval.endedAt
+    ? Date.parse(interval.endedAt)
+    : Math.min(nowMs, endOfDayMs ?? nowMs)
+  if (!Number.isFinite(to) || to <= from) return null
+  const dayMs = 24 * 60 * 60 * 1000
+  return {
+    id: interval.id,
+    startMs: from,
+    endMs: to,
+    seconds: Math.round((to - from) / 1000),
+    open: interval.endedAt === null,
+    leftPct: Math.max(0, Math.min(100, ((from - dayStartMs) / dayMs) * 100)),
+    widthPct: Math.max(0.6, Math.min(100, ((to - from) / dayMs) * 100)),
+    label: `${toArgTime(new Date(from))}–${interval.endedAt ? toArgTime(new Date(to)) : "ahora"}`,
+  }
+}
+
 export async function getPmProductivityDashboard(
   desde: string,
   hasta: string,
   now: Date = new Date(),
 ): Promise<PmProductivityDashboard> {
   const nowMs = now.getTime()
+  const today = toArgDate(now.toISOString())
   const [members, intervals, open] = await Promise.all([
     listProductivityMembers(true),
     listProductivityIntervalsByDateRange(desde, hasta),
@@ -94,6 +159,8 @@ export async function getPmProductivityDashboard(
 
   const activeMembers = members.filter((member) => member.active)
   const openPersonIds = new Set(open.map((interval) => interval.personId))
+  const dates = eachDateInRange(desde, hasta)
+  const days = dates.map((date) => ({ date, ...dayMeta(date, today) }))
 
   const intervalsByPerson = new Map<string, ProductivityInterval[]>()
   for (const interval of intervals) {
@@ -102,15 +169,48 @@ export async function getPmProductivityDashboard(
     else intervalsByPerson.set(interval.personId, [interval])
   }
 
-  const rows: PmProductivityRow[] = activeMembers
+  const perDayMap = new Map<string, number>(dates.map((date) => [date, 0]))
+  const startHourMap = new Map<string, number>()
+  const perCelulaMap = new Map<string, number>()
+  let declaredSeconds = 0
+  let todaySeconds = 0
+
+  for (const interval of intervals) {
+    const seconds = secondsOf(interval, nowMs)
+    if (perDayMap.has(interval.startedDate)) {
+      perDayMap.set(interval.startedDate, (perDayMap.get(interval.startedDate) ?? 0) + seconds)
+    }
+    const bucket = startHourBucket(interval.startedAt)
+    startHourMap.set(bucket, (startHourMap.get(bucket) ?? 0) + 1)
+    const celula = rosterByPerson.get(interval.personId)?.celula ?? "Sin célula"
+    declaredSeconds += seconds
+    if (interval.startedDate === today) todaySeconds += seconds
+    perCelulaMap.set(celula, (perCelulaMap.get(celula) ?? 0) + seconds)
+  }
+
+  const people: PmProductivityPerson[] = activeMembers
     .map((member: ProductivityMember) => {
       const personIntervals = member.personId ? intervalsByPerson.get(member.personId) ?? [] : []
-      const declaredSeconds = personIntervals.reduce((sum, interval) => sum + secondsOf(interval, nowMs), 0)
-      const lastStartedAt = personIntervals
-        .map((interval) => interval.startedAt)
-        .sort()
-        .at(-1) ?? null
       const rosterEntry = member.personId ? rosterByPerson.get(member.personId) : undefined
+      const byDate = new Map<string, ProductivityInterval[]>()
+      for (const interval of personIntervals) {
+        const list = byDate.get(interval.startedDate)
+        if (list) list.push(interval)
+        else byDate.set(interval.startedDate, [interval])
+      }
+      const personDays: PmProductivityDay[] = days.map((day) => {
+        const blocks = (byDate.get(day.date) ?? [])
+          .map((interval) => blockOf(interval, nowMs))
+          .filter((block): block is PmProductivityBlock => block !== null)
+          .sort((a, b) => a.startMs - b.startMs)
+        return {
+          ...day,
+          totalSeconds: blocks.reduce((sum, block) => sum + block.seconds, 0),
+          blocks,
+        }
+      })
+      const declared = personIntervals.reduce((sum, interval) => sum + secondsOf(interval, nowMs), 0)
+      const lastStartedAt = personIntervals.map((interval) => interval.startedAt).sort().at(-1) ?? null
       return {
         id: member.id,
         email: member.email,
@@ -119,27 +219,13 @@ export async function getPmProductivityDashboard(
         celula: rosterEntry?.celula ?? null,
         active: member.personId ? openPersonIds.has(member.personId) : false,
         activations: personIntervals.length,
-        declaredSeconds,
+        declaredSeconds: declared,
+        avgSeconds: personIntervals.length > 0 ? Math.round(declared / personIntervals.length) : 0,
         lastStartedAt,
+        days: personDays,
       }
     })
     .sort((a, b) => b.declaredSeconds - a.declaredSeconds)
-
-  const perDayMap = new Map<string, number>(eachDateInRange(desde, hasta).map((date) => [date, 0]))
-  const startHourMap = new Map<string, number>()
-  const perCelulaMap = new Map<string, number>()
-  let declaredSeconds = 0
-
-  for (const interval of intervals) {
-    const date = interval.startedDate
-    if (perDayMap.has(date)) perDayMap.set(date, (perDayMap.get(date) ?? 0) + 1)
-    const bucket = startHourBucket(interval.startedAt)
-    startHourMap.set(bucket, (startHourMap.get(bucket) ?? 0) + 1)
-    const celula = rosterByPerson.get(interval.personId)?.celula ?? "Sin célula"
-    const seconds = secondsOf(interval, nowMs)
-    declaredSeconds += seconds
-    perCelulaMap.set(celula, (perCelulaMap.get(celula) ?? 0) + seconds)
-  }
 
   const adopterIds = new Set(
     activeMembers
@@ -165,17 +251,20 @@ export async function getPmProductivityDashboard(
   return {
     desde,
     hasta,
+    days,
     totals: {
       enabled: activeMembers.length,
       activeNow: open.length,
       activations: intervals.length,
       declaredSeconds,
+      todaySeconds,
       avgSeconds: intervals.length > 0 ? Math.round(declaredSeconds / intervals.length) : 0,
       adopters: adopterIds.size,
+      adoptionPct: activeMembers.length > 0 ? Math.round((adopterIds.size / activeMembers.length) * 100) : 0,
     },
-    perDay: [...perDayMap.entries()].map(([date, value]) => ({
-      label: toArgDate(`${date}T12:00:00.000Z`).slice(5),
-      value,
+    perDay: dates.map((date) => ({
+      label: dayMeta(date, today).label,
+      value: Math.round((perDayMap.get(date) ?? 0) / 60),
     })),
     startHours: [...startHourMap.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
@@ -183,8 +272,11 @@ export async function getPmProductivityDashboard(
     perCelula: [...perCelulaMap.entries()]
       .map(([celula, seconds]) => ({ celula, seconds }))
       .sort((a, b) => b.seconds - a.seconds)
-      .map((entry) => ({ label: entry.celula === "Sin célula" ? entry.celula : `Célula ${entry.celula}`, value: Math.round(entry.seconds / 60) })),
-    members: rows,
+      .map((entry) => ({
+        label: entry.celula === "Sin célula" ? entry.celula : `Célula ${entry.celula}`,
+        value: Math.round(entry.seconds / 60),
+      })),
+    people,
     recent,
   }
 }

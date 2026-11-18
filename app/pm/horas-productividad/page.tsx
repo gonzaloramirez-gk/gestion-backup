@@ -25,7 +25,7 @@ export default async function PmProductivityPage({ searchParams }: Props) {
   const params = await searchParams;
 
   const today = todayISO();
-  const defaultFrom = addDays(today, -13);
+  const defaultFrom = addDays(today, -6);
   const desde = params.desde && isISODate(params.desde) ? params.desde : defaultFrom;
   const hasta = params.hasta && isISODate(params.hasta) ? params.hasta : today;
   const [from, to] = desde <= hasta ? [desde, hasta] : [defaultFrom, today];
@@ -68,3 +68,4 @@ export default async function PmProductivityPage({ searchParams }: Props) {
     </div>
   );
 }
+

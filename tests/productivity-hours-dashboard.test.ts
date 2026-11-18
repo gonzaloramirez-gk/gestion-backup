@@ -67,16 +67,21 @@ describe("PM productivity dashboard", () => {
     assert.equal(data.totals.adopters, 1)
 
     assert.deepEqual(data.perDay, [
-      { label: "11-17", value: 1 },
-      { label: "11-18", value: 1 },
+      { label: "17", value: 30 },
+      { label: "18", value: 20 },
     ])
     assert.deepEqual(data.perCelula, [{ label: "Célula 5", value: 50 }])
-    assert.equal(data.members.length, 1)
-    assert.equal(data.members[0].name, "Gonzalo Ramirez")
-    assert.equal(data.members[0].celula, "5")
-    assert.equal(data.members[0].activations, 2)
-    assert.equal(data.members[0].declaredSeconds, 50 * 60)
-    assert.equal(data.members[0].active, false)
+    assert.equal(data.totals.todaySeconds, 20 * 60)
+    assert.equal(data.people.length, 1)
+    assert.equal(data.people[0].name, "Gonzalo Ramirez")
+    assert.equal(data.people[0].celula, "5")
+    assert.equal(data.people[0].activations, 2)
+    assert.equal(data.people[0].declaredSeconds, 50 * 60)
+    assert.equal(data.people[0].active, false)
+    assert.equal(data.people[0].days.length, 2)
+    assert.equal(data.people[0].days[0].blocks.length, 1)
+    assert.equal(data.people[0].days[0].blocks[0].label, "18:00–18:30")
+    assert.ok(Math.abs(data.people[0].days[0].blocks[0].leftPct - 75) < 0.01)
     assert.equal(data.startHours.length, 1)
     assert.equal(data.recent.length, 2)
     assert.equal(data.recent[0].id, "ph-2")
@@ -93,7 +98,7 @@ describe("PM productivity dashboard", () => {
     )
     const data = await getPmProductivityDashboard("2026-11-18", "2026-11-18", NOW)
     assert.equal(data.totals.activeNow, 1)
-    assert.equal(data.members[0].active, true)
+    assert.equal(data.people[0].active, true)
     assert.equal(data.totals.declaredSeconds, 30 * 60)
   })
 })

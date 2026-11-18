@@ -3,24 +3,31 @@
 /**
  * PM view for "Horas de productividad" (S12/S13).
  *
- * One screen, three jobs: manage the allowlist, see who is using the mode right
- * now, and compare declared time per person and per cell. The charts reuse the
- * exact components from the PM dashboard (`MonoRoundedBarChart`), because a
- * second visual language for the same data would be noise, not info.
+ * The hero is the WHEN grid: one row per enabled person, one column per day, and
+ * every declared interval drawn on a 24 h track. That answers the real question
+ * ("who was in the mode, which day, from when to when") without a single derived
+ * KPI hiding it. Charts below only add context; the allowlist management stays
+ * at the bottom, because administering is not the reason to open this page.
  */
 import { useState, useTransition, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { MonoRoundedBarChart } from "@/components/ui/mono-rounded-bar";
+import { MonoRoundedLineChart } from "@/components/ui/mono-rounded-line";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   addProductivityMemberPmAction,
   revokeProductivityMemberPmAction,
 } from "@/lib/actions/productivity-hours-pm";
-import type { PmProductivityDashboard } from "@/lib/services/productivity-hours-dashboard";
+import type {
+  PmProductivityDashboard,
+  PmProductivityPerson,
+} from "@/lib/services/productivity-hours-dashboard";
 import { toArgTime } from "@/lib/domain/date";
+
+const PRIMARY = "var(--primary)";
 
 function formatMinutes(seconds: number): string {
   const minutes = Math.round(seconds / 60);
@@ -42,6 +49,8 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [pending, startTransition] = useTransition();
+  const t = data.totals;
+  const activePeople = data.people.filter((person) => person.active);
 
   function add() {
     const value = email.trim();
@@ -73,15 +82,166 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
     });
   }
 
-  const t = data.totals;
-
   return (
-    <div className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Kpi label="Habilitados" value={String(t.enabled)} hint={`${t.adopters} usaron el modo en el rango`} />
-        <Kpi label="Activos ahora" value={String(t.activeNow)} hint={t.activeNow === 1 ? "1 persona en modo" : "personas en modo"} highlight={t.activeNow > 0} />
-        <Kpi label="Activaciones" value={String(t.activations)} hint={`${data.desde} → ${data.hasta}`} />
-        <Kpi label="Tiempo declarado" value={formatMinutes(t.declaredSeconds)} hint={`promedio ${formatMinutes(t.avgSeconds)} por activación`} />
+    <div className="space-y-5">
+      {/* Live state — the first thing a PM wants to know. */}
+      <section className="relative overflow-hidden rounded-2xl border border-primary/25 bg-card p-5">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 opacity-70"
+          style={{
+            background:
+              "radial-gradient(28rem 18rem at 0% 0%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 70%)",
+          }}
+        />
+        <div className="relative flex flex-wrap items-end justify-between gap-6">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">Ahora</p>
+            <div className="mt-1 flex items-center gap-3">
+              <span className="relative flex size-3">
+                {t.activeNow > 0 ? (
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-primary/60" />
+                ) : null}
+                <span
+                  className={
+                    t.activeNow > 0 ? "relative inline-flex size-3 rounded-full bg-primary" : "relative inline-flex size-3 rounded-full bg-muted-foreground/40"
+                  }
+                />
+              </span>
+              <p className="text-3xl font-semibold leading-none text-foreground">
+                {t.activeNow === 0 ? "Nadie en modo" : `${t.activeNow} ${t.activeNow === 1 ? "persona" : "personas"} en modo`}
+              </p>
+            </div>
+            {activePeople.length > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {activePeople.map((person) => (
+                  <span
+                    key={person.id}
+                    className="rounded-full bg-primary/12 px-2.5 py-1 text-xs font-medium text-primary"
+                  >
+                    {person.name}
+                    {person.celula ? ` · C${person.celula}` : ""}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-sm text-muted-foreground">
+                {t.enabled} habilitados. Todavía nadie encendió el modo en este rango.
+              </p>
+            )}
+          </div>
+          <div className="flex gap-6">
+            <Stat label="Hoy" value={formatMinutes(t.todaySeconds)} />
+            <Stat label="En el rango" value={formatMinutes(t.declaredSeconds)} />
+            <Stat label="Adopción" value={`${t.adoptionPct}%`} hint={`${t.adopters}/${t.enabled}`} />
+          </div>
+        </div>
+      </section>
+
+      {/* The hero: WHEN. Each cell is a full ART day; blocks are real intervals. */}
+      <section className="rounded-2xl border border-border/70 bg-card p-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">Cuándo trabajan</h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Cada celda es un día completo (00–24 h). Los bloques son los tramos declarados; pasá el mouse para ver el horario exacto.
+            </p>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {data.desde} → {data.hasta}
+          </p>
+        </div>
+
+        {data.people.length === 0 ? (
+          <p className="mt-6 text-sm text-muted-foreground">Todavía no hay nadie habilitado.</p>
+        ) : (
+          <div className="mt-4 overflow-x-auto">
+            <div
+              className="min-w-[640px]"
+              style={{
+                display: "grid",
+                gridTemplateColumns: `minmax(170px, 210px) repeat(${data.days.length}, minmax(56px, 1fr))`,
+              }}
+            >
+              <div />
+              {data.days.map((day) => (
+                <div
+                  key={day.date}
+                  className={
+                    day.isToday
+                      ? "border-b border-primary/40 px-1 pb-1.5 text-center"
+                      : "border-b border-border/50 px-1 pb-1.5 text-center"
+                  }
+                >
+                  <p className={day.isWeekend ? "text-[10px] uppercase text-muted-foreground/60" : "text-[10px] uppercase text-muted-foreground"}>
+                    {day.weekday}
+                  </p>
+                  <p className={day.isToday ? "text-sm font-semibold text-primary" : "text-sm font-medium text-foreground"}>
+                    {day.label}
+                  </p>
+                </div>
+              ))}
+
+              {data.people.map((person) => (
+                <PersonRow key={person.id} person={person} days={data.days} />
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block h-1.5 w-5 rounded-full bg-primary" /> tramo declarado
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="inline-block size-1.5 animate-pulse rounded-full bg-primary" /> abierto ahora
+          </span>
+          <span>Celda vacía = no usó el modo ese día.</span>
+        </div>
+      </section>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <Card title="Minutos declarados por día" hint="Suma de todos los tramos del día.">
+          <MonoRoundedLineChart data={data.perDay} colors={[PRIMARY]} height={190} />
+        </Card>
+        <Card title="Hora de inicio" hint="Cuándo encienden el modo (bloques de 2 h).">
+          <MonoRoundedBarChart data={data.startHours} colors={[PRIMARY]} seriesName="Activaciones" height={190} />
+        </Card>
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <Card title="Minutos por célula" hint="Comparación del tiempo declarado en el rango.">
+          <MonoRoundedBarChart
+            data={data.perCelula}
+            colors={[PRIMARY]}
+            seriesName="Minutos"
+            layout="horizontal"
+            height={190}
+          />
+        </Card>
+
+        <Card title="Últimas activaciones" hint="Los últimos tramos, más nuevos primero.">
+          {data.recent.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Sin activaciones en el rango.</p>
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {data.recent.map((event) => (
+                <li key={event.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {event.name}
+                    {event.celula ? <span className="ml-2 text-xs font-normal text-muted-foreground">C{event.celula}</span> : null}
+                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">
+                    {shortDate(event.startedAt)} · {toArgTime(new Date(event.startedAt))}
+                    {event.endedAt ? ` → ${toArgTime(new Date(event.endedAt))}` : " → abierto"}
+                    {" · "}
+                    {formatMinutes(event.seconds)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       </div>
 
       <section className="rounded-xl border border-border/70 bg-card p-4">
@@ -109,38 +269,38 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
           </Button>
         </form>
 
-        {data.members.length === 0 ? (
+        {data.people.length === 0 ? (
           <p className="mt-4 text-sm text-muted-foreground">Todavía no hay nadie habilitado.</p>
         ) : (
           <ul className="mt-4 divide-y divide-border/60">
-            {data.members.map((member) => (
-              <li key={member.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+            {data.people.map((person) => (
+              <li key={person.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium text-foreground">
-                    {member.name}
-                    {member.celula ? <span className="ml-2 text-xs font-normal text-muted-foreground">Célula {member.celula}</span> : null}
+                    {person.name}
+                    {person.celula ? <span className="ml-2 text-xs font-normal text-muted-foreground">Célula {person.celula}</span> : null}
                   </p>
-                  <p className="truncate text-xs text-muted-foreground">{member.email}</p>
+                  <p className="truncate text-xs text-muted-foreground">{person.email}</p>
                 </div>
                 <div className="flex items-center gap-4">
                   <span className="text-xs text-muted-foreground">
-                    {member.activations} act. · {formatMinutes(member.declaredSeconds)}
+                    {person.activations} act. · {formatMinutes(person.declaredSeconds)}
                   </span>
                   <span
                     className={
-                      member.active
+                      person.active
                         ? "rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
                         : "text-xs text-muted-foreground"
                     }
                   >
-                    {member.active ? "Activo" : "—"}
+                    {person.active ? "Activo" : "—"}
                   </span>
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
                     disabled={pending}
-                    onClick={() => revoke({ id: member.id, email: member.email })}
+                    onClick={() => revoke({ id: person.id, email: person.email })}
                   >
                     Dar de baja
                   </Button>
@@ -150,56 +310,76 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
           </ul>
         )}
       </section>
-
-      <div className="grid gap-3 lg:grid-cols-2">
-        <ChartCard title="Activaciones por día" hint="Cuántas veces se encendió el modo en el rango.">
-          <MonoRoundedBarChart data={data.perDay} seriesName="Activaciones" height={200} />
-        </ChartCard>
-        <ChartCard title="Hora de inicio" hint="Distribución por bloques de 2 horas (ART).">
-          <MonoRoundedBarChart data={data.startHours} seriesName="Activaciones" height={200} />
-        </ChartCard>
-      </div>
-
-      <ChartCard title="Minutos declarados por célula" hint="Tiempo total del rango, en minutos.">
-        <MonoRoundedBarChart data={data.perCelula} seriesName="Minutos" layout="horizontal" height={220} />
-      </ChartCard>
-
-      <section className="rounded-xl border border-border/70 bg-card p-4">
-        <h3 className="text-sm font-semibold text-foreground">Últimas activaciones</h3>
-        {data.recent.length === 0 ? (
-          <p className="mt-2 text-sm text-muted-foreground">Sin activaciones en el rango.</p>
-        ) : (
-          <ul className="mt-3 divide-y divide-border/60">
-            {data.recent.map((event) => (
-              <li key={event.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                <span className="font-medium text-foreground">{event.name}</span>
-                <span className="text-xs text-muted-foreground">
-                  {shortDate(event.startedAt)} · {toArgTime(new Date(event.startedAt))}
-                  {event.endedAt ? ` → ${toArgTime(new Date(event.endedAt))}` : " → abierto"}
-                  {" · "}
-                  {formatMinutes(event.seconds)}
-                  {event.celula ? ` · Célula ${event.celula}` : ""}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
     </div>
   );
 }
 
-function Kpi({ label, value, hint, highlight }: { label: string; value: string; hint: string; highlight?: boolean }) {
+function PersonRow({
+  person,
+  days,
+}: {
+  person: PmProductivityPerson;
+  days: PmProductivityDashboard["days"];
+}) {
   return (
-    <div className="rounded-xl border border-border/70 bg-card p-4">
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
-      <p className={highlight ? "mt-1 text-2xl font-semibold text-primary" : "mt-1 text-2xl font-semibold text-foreground"}>{value}</p>
-      <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>
+    <>
+      <div className="flex items-center justify-between gap-2 border-b border-border/40 py-2 pr-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium text-foreground">{person.name}</p>
+          <p className="text-[11px] text-muted-foreground">
+            {person.celula ? `Célula ${person.celula} · ` : ""}
+            {person.activations} act. · {formatMinutes(person.declaredSeconds)}
+          </p>
+        </div>
+        {person.active ? <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" /> : null}
+      </div>
+      {days.map((day) => {
+        const cell = person.days.find((entry) => entry.date === day.date);
+        const blocks = cell?.blocks ?? [];
+        return (
+          <div
+            key={`${person.id}-${day.date}`}
+            className={
+              day.isToday
+                ? "border-b border-border/40 bg-primary/[0.04] px-1 py-2"
+                : "border-b border-border/40 px-1 py-2"
+            }
+          >
+            <div className="relative h-2 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
+              {blocks.map((block) => (
+                <span
+                  key={block.id}
+                  title={`${block.label} · ${formatMinutes(block.seconds)}`}
+                  className={
+                    block.open
+                      ? "absolute inset-y-0 rounded-full bg-primary shadow-[0_0_8px_0_var(--primary)]"
+                      : "absolute inset-y-0 rounded-full bg-primary/80"
+                  }
+                  style={{ left: `${block.leftPct}%`, width: `${block.widthPct}%`, minWidth: 3 }}
+                />
+              ))}
+            </div>
+            <p className="mt-1 truncate text-center text-[10px] text-muted-foreground">
+              {cell && cell.totalSeconds > 0 ? formatMinutes(cell.totalSeconds) : "—"}
+            </p>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div>
+      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="mt-0.5 text-lg font-semibold text-foreground">{value}</p>
+      {hint ? <p className="text-[11px] text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
 
-function ChartCard({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
+function Card({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
   return (
     <section className="rounded-xl border border-border/70 bg-card p-4">
       <h3 className="text-sm font-semibold text-foreground">{title}</h3>
@@ -208,3 +388,4 @@ function ChartCard({ title, hint, children }: { title: string; hint: string; chi
     </section>
   );
 }
+

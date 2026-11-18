@@ -58,7 +58,9 @@ git fetch origin
 
 ## Regla operativa
 
-1. Todo cambio va a `main` **local** → `git push` → `kelsoft/main`.
-2. No se mergea `origin-legacy/main` ni se hace cherry-pick de sus commits.
-3. Las ramas que todavía trackean `origin-legacy/*` funcionan para fetch, pero para publicar hay que apuntarlas: `git branch --set-upstream-to=kelsoft/<rama>`.
-4. Antes de tocar el tick del cron: `ingest` **no** se excluye. El comentario en `app/api/cron/jobs/route.ts` lo explica y el test de paridad de jobs lo cubre.
+1. **La rama de producción es `kelsoft/main`.** Se trabaja y se publica solo ahí, salvo que el usuario indique otra rama para una tarea puntual.
+2. Antes de commitear: `git fetch kelsoft` y confirmar que el árbol está sobre `kelsoft/main` y al día. Nunca partir de una `main` atrasada, nunca rebase, nunca force-push.
+3. `migrations-supabase` es histórica: no recibe trabajo nuevo. Si tiene algo pendiente, se pasa a `kelsoft/main`.
+4. No se mergea `origin-legacy/main` ni se hace cherry-pick de sus commits.
+5. Las ramas que todavía trackean `origin-legacy/*` funcionan para fetch, pero para publicar hay que apuntarlas: `git branch --set-upstream-to=kelsoft/<rama>`.
+6. Antes de tocar el tick del cron: `ingest` **no** se excluye. El comentario en `app/api/cron/jobs/route.ts` lo explica y el test de paridad de jobs lo cubre.

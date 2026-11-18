@@ -958,3 +958,34 @@ export type ApiFeedbackRequestRow = {
   record_id: string
   created_at: string
 }
+
+// ---------------------------------------------------------------------------
+// Horas de productividad (migration 124)
+// ---------------------------------------------------------------------------
+
+/** Fila de la lista de habilitados que administra el project manager. */
+export type ProductivityHoursMemberRow = {
+  id: string
+  email: string
+  person_id: string | null
+  added_by_user_id: string
+  added_at: string
+  revoked_by_user_id: string | null
+  revoked_at: string | null
+}
+
+/** Fila de un intervalo declarado. `ended_at` NULL = intervalo abierto. */
+export type ProductivityHourRow = {
+  id: string
+  person_id: string
+  /** Jornada ART del inicio (YYYY-MM-DD); el intervalo nunca cruza el día. */
+  started_date: string
+  started_at: string
+  ended_at: string | null
+  closed_reason: string | null
+  source: string
+  created_by_user_id: string
+  created_at: string
+  updated_at: string
+  voided_at: string | null
+}

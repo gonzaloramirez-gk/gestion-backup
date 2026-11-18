@@ -11,6 +11,8 @@
  * malformed row must not take a whole report down.
  */
 
+import { argWallClockToEpochMs } from "./date"
+
 export type ProductivityWindow = { fromMs: number; toMs: number }
 
 /** Remaining sub-range after subtracting productivity windows. */
@@ -97,4 +99,17 @@ export function declaredProductivitySeconds(
   windows: ReadonlyArray<ProductivityWindow> | null | undefined,
 ): number {
   return normalizeProductivityWindows(windows).reduce((sum, w) => sum + (w.toMs - w.fromMs) / 1000, 0)
+}
+
+/**
+ * 23:59:59 ART of the given ART date, as an ISO UTC timestamp.
+ *
+ * The rule it serves: a declared interval never crosses midnight. The day-end
+ * sweep and the stale safety net both close at this instant, so the boundary is
+ * computed in one place instead of once per repo.
+ */
+export function endOfArtDayIso(date: string): string {
+  const ms = argWallClockToEpochMs(`${date} 23:59:59`)
+  if (ms === null) throw new Error("Fecha inválida para el cierre del día.")
+  return new Date(ms).toISOString()
 }

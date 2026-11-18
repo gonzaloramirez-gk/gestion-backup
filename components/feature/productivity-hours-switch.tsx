@@ -42,7 +42,7 @@ function ProductivityAura({ visible, frozen }: { visible: boolean; frozen: boole
         <motion.div
           key="productivity-aura"
           aria-hidden
-          className="pointer-events-none fixed inset-0 -z-10 overflow-hidden"
+          className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
           initial={frozen ? { opacity: 0 } : { opacity: 0, scale: 1.08 }}
           animate={frozen ? { opacity: 0.3 } : { opacity: 0.38, scale: 1 }}
           exit={frozen ? { opacity: 0 } : { opacity: 0, scale: 1.03 }}

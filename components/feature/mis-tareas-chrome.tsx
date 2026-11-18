@@ -27,7 +27,11 @@ export function MisTareasChrome({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background">
+    // No bg-background here on purpose: the body already paints the theme
+    // background, and an opaque wrapper would hide the productivity aura that
+    // lives behind the content (fixed, z-0). This shell only owns layout + the
+    // z-10 layer that keeps text above that aura.
+    <div className="relative z-10 flex min-h-screen flex-col">
       <header className="sticky top-0 z-40 border-b border-foreground/5 bg-background/80 backdrop-blur-xl">
         <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
           <h1 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">

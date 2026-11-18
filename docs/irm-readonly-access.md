@@ -64,6 +64,7 @@ Todos en `irm_lectura`, con los mismos nombres que se usaban en Turso.
 | `task_sheet_rows` | tabla | Planilla. Llega hasta el 06/11/2026. |
 | `task_sheet_members` | tabla | Miembros de planilla. |
 | `tasks` | tabla | Catálogo de tareas. |
+| `manual_task_loads` | vista | Carga manual de tareas (T&B y otras). Una fila por persona/día ART/iniciativa: es el total del día. `work_date` es el día trabajado. |
 
 ### Asistencia
 
@@ -148,6 +149,13 @@ select count(*)
 -- Identidades (sin secretos)
 select count(*) from users;
 select count(*) from people;
+
+-- Carga manual (T&B): una fila por persona/día/iniciativa
+select work_date, person_id, bu, track, activity, quantity
+  from manual_task_loads
+ where work_date between current_date - 7 and current_date
+ order by work_date desc
+ limit 20;
 ```
 
 Prueba de escritura (debe fallar):

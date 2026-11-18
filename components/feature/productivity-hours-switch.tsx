@@ -41,10 +41,17 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
   /** Bumped on every edge so the one-shot wave remounts. */
   const [wave, setWave] = useState(0)
   const firstRender = useRef(true)
+  const auraFirst = useRef(true)
 
   // Persistent aura: a class on <html> so the animated gradient lives in the
-  // page background and can never sit on top of the text.
+  // page background and can never sit on top of the text. Skipped on first
+  // paint: loading the page with an already-open interval must NOT replay the
+  // activation effect (F5 is not "the user just turned it on").
   useEffect(() => {
+    if (auraFirst.current) {
+      auraFirst.current = false
+      return
+    }
     document.documentElement.classList.toggle("productivity-aura", active)
     return () => document.documentElement.classList.remove("productivity-aura")
   }, [active])
@@ -76,7 +83,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
       setActive(result.state.active)
       setStartedAt(result.state.startedAt)
       setTodaySeconds(result.state.todaySeconds)
-      toast.success(next ? "Modo concentración activado" : "Modo concentración desactivado")
+      toast.success(next ? "Horas de productividad activadas" : "Horas de productividad desactivadas")
       router.refresh()
     } catch {
       setActive(previous.active)
@@ -91,19 +98,30 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
   return (
     <>
       {wave > 0 ? (
-        <motion.div
-          key={wave}
-          aria-hidden
-          className="pointer-events-none fixed inset-0 z-50"
-          style={{
-            background:
-              "radial-gradient(circle at 50% 15%, color-mix(in oklab, var(--primary) 45%, transparent), transparent 60%)",
-            mixBlendMode: "screen",
-          }}
-          initial={{ opacity: 0.4, scale: 0.85 }}
-          animate={{ opacity: 0, scale: 1.35 }}
-          transition={{ duration: 0.9, ease: "easeOut" }}
-        />
+        <motion.div key={`wave-${wave}`} aria-hidden className="pointer-events-none fixed inset-0 z-50">
+          <motion.div
+            className="absolute inset-0"
+            style={{
+              background:
+                "radial-gradient(60% 45% at 50% 12%, color-mix(in oklab, var(--primary) 65%, transparent), transparent 70%)",
+              mixBlendMode: "screen",
+            }}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: active ? 0.75 : 0.35, scale: 0.7 }}
+            animate={{ opacity: 0, scale: 1.5 }}
+            transition={{ duration: active ? 1.25 : 0.8, ease: [0.16, 1, 0.3, 1] }}
+          />
+          <motion.div
+            className="absolute inset-0"
+            style={{
+              background:
+                "radial-gradient(45% 35% at 50% 18%, color-mix(in oklab, var(--primary) 35%, transparent), transparent 72%)",
+              mixBlendMode: "screen",
+            }}
+            initial={reduceMotion ? { opacity: 0 } : { opacity: active ? 0.55 : 0.25, scale: 0.5 }}
+            animate={{ opacity: 0, scale: 1.9 }}
+            transition={{ duration: active ? 1.6 : 1, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
+          />
+        </motion.div>
       ) : null}
 
       <section

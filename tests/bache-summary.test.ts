@@ -3,7 +3,7 @@
  * rework-baches R2/R4, 2026-09-24).
  *
  * Cubre el motor canónico de `@/lib/domain/bache-summary`:
- * - `summarizeInitiativeDay`: tope de 1 h por período y cero doble conteo
+ * - `summarizeInitiativeDay`: acumulación sin tope y cero doble conteo
  *   (una pieza ≥10 min ES bache y aporta 0 exceso).
  * - `summarizeBacheTotals`: neto minutes-aware (piso 10 min sobre el residuo).
  * - `splitByCoverage`: cobertura inyectada → bache vs switch.
@@ -50,7 +50,7 @@ function dayWithGaps(firstStartMin: number, gapMinutes: number, count: number): 
 }
 
 describe("summarizeInitiativeDay — tope y cero doble conteo", () => {
-  it("10 huecos de 9 min en la mañana → bucket capeado a 1 h", () => {
+  it("10 huecos de 9 min en la mañana → 90 min (sin tope)", () => {
     // 10 huecos de 9 min (540 s) > M=120 → aportan el G COMPLETO = 5400 s crudos.
     const intervals = dayWithGaps(9 * 60 + 16, 9, 10)
     const { baches, excessByPeriod } = summarizeInitiativeDay({
@@ -61,7 +61,7 @@ describe("summarizeInitiativeDay — tope y cero doble conteo", () => {
     assert.equal(baches.length, 0, "los huecos sub-10-min no son bache")
     const morning = excessByPeriod.find((bucket) => bucket.period === "morning")
     const afternoon = excessByPeriod.find((bucket) => bucket.period === "afternoon")
-    assert.equal(morning?.excessSeconds, 3600, "tope de 1 h por período, sin arrastre")
+    assert.equal(morning?.excessSeconds, 5400, "sin tope desde 2026-11-19")
     assert.equal(afternoon?.excessSeconds, 0)
   })
 

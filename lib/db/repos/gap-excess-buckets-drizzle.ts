@@ -15,7 +15,7 @@ import { and, asc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { gapExcessBuckets } from "../drizzle-schema";
-import { EXCESS_CAP_SEC, type ExcessPeriod } from "@/lib/domain/baches";
+import { type ExcessPeriod } from "@/lib/domain/baches";
 import type {
   GapExcessBucket,
   UpsertGapExcessBucketInput,
@@ -53,7 +53,7 @@ function bucketValues(input: UpsertGapExcessBucketInput) {
     bucketDate: input.bucketDate,
     period: input.period,
     excessSeconds: Math.max(0, Math.trunc(input.excessSeconds)),
-    capSeconds: input.capSeconds ?? EXCESS_CAP_SEC,
+    capSeconds: input.capSeconds ?? 0,
     computedAt: input.computedAt ?? new Date().toISOString(),
   };
 }

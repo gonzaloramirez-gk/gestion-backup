@@ -202,7 +202,7 @@ describe("overview — cero doble conteo (R4.2/R4.3, bloqueante)", () => {
 })
 
 describe("overview — períodos y tope de 1 h (R2)", () => {
-  it("caso canónico: 10 huecos de 9 min en la mañana → 60 min (tope)", async () => {
+  it("caso canónico: 10 huecos de 9 min en la mañana → 90 min (sin tope)", async () => {
     await seedUser("u-alfa", "alfa", "Alfa")
     const ana = await seedMember("u-alfa", "Ana Perez")
     const task = await insertTask("u-alfa", { title: "Planilla A", maxGapToleranceSeconds: 60 })
@@ -223,13 +223,13 @@ describe("overview — períodos y tope de 1 h (R2)", () => {
 
     // Crudo 10 × (540 − 60) = 4800 s (80 min) → el bucket se capea a 1 h.
     assert.equal(entry.bacheCount, 0, "ningún hueco llega a 10 min")
-    assert.equal(entry.excessSeconds, 3600)
-    assert.equal(entry.totalSeconds, 3600)
-    assert.equal(entry.netSeconds, 3600)
-    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600, justifiedSeconds: 0 }])
+    assert.equal(entry.excessSeconds, 5400)
+    assert.equal(entry.totalSeconds, 5400)
+    assert.equal(entry.netSeconds, 5400)
+    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 5400, justifiedSeconds: 0 }])
     // El sub-10-min es visible aunque no haya un solo bache (R9.2).
     assert.equal(person.bacheCount, 0)
-    assert.equal(person.totalSeconds, 3600)
+    assert.equal(person.totalSeconds, 5400)
   })
 
   it("el tope es por tarea: dos tareas de la misma persona reportan 60 min cada una", async () => {
@@ -253,10 +253,10 @@ describe("overview — períodos y tope de 1 h (R2)", () => {
     const entryB = person.tasks.find((item) => item.taskId === taskB.id)
     assert.ok(entryA && entryB)
 
-    assert.equal(entryA.excessSeconds, 3600)
-    assert.equal(entryB.excessSeconds, 3600)
-    assert.equal(person.excessSeconds, 7200, "el tope no se comparte entre tareas")
-    assert.equal(person.totalSeconds, 7200)
+    assert.equal(entryA.excessSeconds, 5400)
+    assert.equal(entryB.excessSeconds, 5400)
+    assert.equal(person.excessSeconds, 10800, "cada tarea acumula lo suyo, sin tope")
+    assert.equal(person.totalSeconds, 10800)
   })
 
   it("un hueco de 9 min fuera de los períodos no aporta exceso", async () => {

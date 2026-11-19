@@ -27,7 +27,6 @@
 
 import {
   BACHE_MIN_SECONDS,
-  EXCESS_CAP_SEC,
   EXCESS_PERIODS_SEC,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   accumulateCortitoBucketsByMemberDate,
@@ -820,8 +819,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
 
   /**
    * Fusión de buckets de exceso de la MISMA (fecha, período) cuando dos
-   * members distintos mapean a la misma persona (roster ambiguo): el tope de
-   * 1 h es por (persona, tarea, fecha, período), así que la suma se recorta.
+   * members distintos mapean a la misma persona (roster ambiguo). Sin tope
+   * desde 2026-11-19: la suma es directa.
    */
   const mergeExcessBuckets = (
     current: ExcessBucket[] | undefined,
@@ -829,11 +828,9 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   ): ExcessBucket[] =>
     EXCESS_PERIODS_SEC.map((period) => ({
       period: period.period,
-      excessSeconds: Math.min(
-        EXCESS_CAP_SEC,
+      excessSeconds:
         (current?.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0) +
-          (incoming.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0),
-      ),
+        (incoming.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0),
     }));
 
   /**

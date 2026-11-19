@@ -259,7 +259,7 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
     assert.equal(result.data.thresholdMinutes, 10)
   })
 
-  it("el exceso se capea a 1 h por período", async () => {
+  it("el exceso acumula sin tope por período", async () => {
     const { memberId, taskId } = await seedDialogTask({ maxGapToleranceSeconds: 60 })
     // 11 tareas de 1 min cada 10 min: 10 huecos de 9 min entre 09:15 y 10:56.
     const hm = (minutes: number): string =>
@@ -277,14 +277,14 @@ describe("getBacheWindowsCore — exceso por período (rework-baches T4.3)", () 
 
     assert.equal(result.ok, true)
     if (!result.ok) return
-    // Crudo 80 min → el bucket se capea a 60 min.
+    // Crudo 90 min → 90 min (sin tope desde 2026-11-19).
     assert.deepEqual(result.data.excess, [
       {
         date: DATE,
         period: "morning",
-        seconds: 3600,
+        seconds: 5400,
         justifiedMinutes: 0,
-        pendingMinutes: 60,
+        pendingMinutes: 90,
         canJustify: false,
         // Fase 7: sin viewer ni filas activas.
         canVoid: false,

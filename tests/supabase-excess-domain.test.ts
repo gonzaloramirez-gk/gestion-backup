@@ -15,7 +15,6 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import {
-  EXCESS_CAP_SEC,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   accumulateCortitoBucketsForGaps,
   type ExcessBucket,
@@ -78,11 +77,11 @@ function canonicalIntervals() {
 }
 
 describe("platformDayExcessGapRanges — caso canónico y tope (R2)", () => {
-  it("10 huecos de 9 min → 60 min (tope de 1 h por período)", () => {
+  it("10 huecos de 9 min → 90 min (sin tope)", () => {
     const gaps = platformDayExcessGapRanges(canonicalIntervals())
     const buckets = accumulateCortitoBucketsForGaps(gaps, SUPABASE_MAX_GAP_TOLERANCE_SECONDS)
-    // Crudo 10 × 540 = 5400 s (G completo, sin restar M) → capeado a 1 h.
-    assert.equal(bucketOf(buckets, "morning"), EXCESS_CAP_SEC)
+    // Crudo 10 × 540 = 5400 s (G completo, sin restar M). Sin tope desde 2026-11-19.
+    assert.equal(bucketOf(buckets, "morning"), 5400)
     assert.equal(bucketOf(buckets, "afternoon"), 0)
   })
 
@@ -172,7 +171,7 @@ describe("paridad planilla ↔ plataforma (R9.1)", () => {
       tolerance,
     )
     assert.deepEqual(sheet, platform)
-    assert.equal(bucketOf(platform, "morning"), EXCESS_CAP_SEC)
+    assert.equal(bucketOf(platform, "morning"), 5400)
   })
 
   it("paridad también con huecos sub-10-min parciales (sin tope)", () => {
@@ -237,7 +236,7 @@ describe("foldDeliveryExcessBuckets — agregado de plataforma (F6.5)", () => {
     assert.equal(buckets[0].scope_key, "person:p-juan")
     assert.equal(buckets[0].task_id, "supabase:s1")
     assert.equal(buckets[0].period, "morning")
-    assert.equal(buckets[0].excess_seconds, EXCESS_CAP_SEC)
+    assert.equal(buckets[0].excess_seconds, 5400)
   })
 
   it("los usernames sin match se saltean (sin persona no hay ancla)", () => {

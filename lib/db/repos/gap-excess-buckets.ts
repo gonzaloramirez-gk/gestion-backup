@@ -3,9 +3,10 @@
  * T4.2 / D1).
  *
  * Un bucket es la unidad de exceso acumulado por (persona, tarea, fecha,
- * período) y ya viene capeado a `cap_seconds` (1 h por período, R2). La clave
- * natural del upsert es (task_id, scope_key, bucket_date, period): re-escribir
- * la misma tupla actualiza el valor, nunca duplica (idempotente por corrida).
+ * período). Desde 2026-11-19 no hay tope: `cap_seconds` queda en 0 para las
+ * filas nuevas y las viejas conservan 3600. La clave natural del upsert es
+ * (task_id, scope_key, bucket_date, period): re-escribir la misma tupla
+ * actualiza el valor, nunca duplica (idempotente por corrida).
  *
  * `scope_key` unifica el anclaje de origen (`member:<id>` para planilla,
  * `person:<id>` para Supabase), espejo del doble anclaje de
@@ -19,7 +20,7 @@ import type { InStatement } from "@libsql/client"
 
 import { getDb } from "../connection"
 import { query } from "../query"
-import { EXCESS_CAP_SEC, type ExcessPeriod } from "@/lib/domain/baches"
+import { type ExcessPeriod } from "@/lib/domain/baches"
 import type { GapExcessBucketRow } from "../schema"
 
 export type GapExcessBucket = {
@@ -42,7 +43,7 @@ export type UpsertGapExcessBucketInput = {
   bucketDate: string
   period: ExcessPeriod
   excessSeconds: number
-  /** Tope persistido (default `EXCESS_CAP_SEC`): un cambio futuro del tope no reinterpreta filas viejas. */
+  /** Tope con el que se calculó la fila. 0 = sin tope (desde 2026-11-19); las viejas conservan 3600. */
   capSeconds?: number
   computedAt?: string
 }
@@ -92,7 +93,7 @@ export async function upsertGapExcessBuckets(
         input.bucketDate,
         input.period,
         Math.max(0, Math.trunc(input.excessSeconds)),
-        input.capSeconds ?? EXCESS_CAP_SEC,
+        input.capSeconds ?? 0,
         input.computedAt ?? new Date().toISOString(),
       ],
     }))
@@ -129,7 +130,7 @@ export function gapExcessBucketStatements(
         input.bucketDate,
         input.period,
         Math.max(0, Math.trunc(input.excessSeconds)),
-        input.capSeconds ?? EXCESS_CAP_SEC,
+        input.capSeconds ?? 0,
         input.computedAt ?? new Date().toISOString(),
       ],
     })),

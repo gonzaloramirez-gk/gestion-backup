@@ -51,7 +51,7 @@ export type ExcessPeriodSlice = {
  * fila), no solo los huecos entre filas.
  */
 const EXCESS_TIP =
-  "Exceso: tramos menores a 10 min por encima del máximo tolerable (M), tanto huecos entre filas como el remanente dentro de una misma fila (net − M). El aporte es el tramo COMPLETO — la tolerancia no se resta. Acumulado por período (tope 1 h). Suma al total; el neto descuenta lo justificado.";
+  "Exceso: tramos menores a 10 min por encima del máximo tolerable (M), tanto huecos entre filas como el remanente dentro de una misma fila (net − M). El aporte es el tramo COMPLETO — la tolerancia no se resta. Acumulado por período (sin tope). Suma al total; el neto descuenta lo justificado.";
 
 /**
  * Días de una tarea para el detalle: UNIÓN de baches, cambios de iniciativa y
@@ -96,8 +96,8 @@ export function taskDays(task: BacheTaskEntry): Array<{
 
 /**
  * Sección "Exceso por período" (rework-baches Fase 7): piezas sub-10-min por
- * encima del máximo tolerable, acumuladas por período (tope 1 h) y ya
- * capeadas. Suma al total; el neto de la tarea/persona descuenta lo
+ * encima del máximo tolerable, acumuladas por período y sin tope (2026-11-19).
+ * Suma al total; el neto de la tarea/persona descuenta lo
  * justificado. Formato canónico de baches (`formatBacheMinutes`), nunca
  * `formatDuration`.
  *

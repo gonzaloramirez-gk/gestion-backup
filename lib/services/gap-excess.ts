@@ -5,7 +5,7 @@
  * Une las piezas que el overview y el diálogo PM ya tienen en la mano:
  * - la EXTRACCIÓN de huecos es `buildGapDetails` (el mismo shim canónico del
  *   bache, con piso 0 para recibir también los sub-10-min);
- * - la PARTICIÓN por pausas y el tope por período viven en `lib/domain/baches`
+ * - la PARTICIÓN por pausas y la partición por período viven en `lib/domain/baches`
  *   (`netRangesAfterPausesSec` / `accumulateFullExcessByPeriod`), compartidos
  *   con el splitter canónico;
  * - las reuniones (busy) se restan por PIEZA post-split, igual que
@@ -74,7 +74,7 @@ export type SheetExcessInput = {
  * Buckets de exceso por (miembro, fecha) de UNA tarea de planilla (modelo
  * baches-overtime-in-tarea 2026-09-30). Solo se devuelven los pares con
  * exceso > 0; cada bucket llega con AMBOS períodos (orden mañana → tarde) y ya
- * capeado a `EXCESS_CAP_SEC`.
+ * tope desde 2026-11-19.
  *
  * Fuente única (`buildExcessRangesByMemberDate` + `accumulateCortitoBucketsByMemberDate`)
  * para que el writer (T6.4), el overview y este path no diverjan. INTER

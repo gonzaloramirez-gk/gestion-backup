@@ -44,7 +44,7 @@ import {
   people,
 } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
-import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
 import {
   foldDeliveryDaily,
   foldDeliveryExcessBuckets,
@@ -327,7 +327,9 @@ async function buildSupabaseExcessBuckets(
       bucketDate: bucket.art_date,
       period: bucket.period,
       excessSeconds: Math.max(0, Math.trunc(bucket.excess_seconds)),
-      capSeconds: EXCESS_CAP_SEC,
+      // 0 = sin tope (desde 2026-11-19). Las filas viejas conservan 3600 y su
+      // valor ya capado: el histórico no se reinterpreta.
+      capSeconds: 0,
       computedAt,
     }));
   } catch (error) {

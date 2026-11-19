@@ -42,6 +42,7 @@ import {
   tipoFromTimeOff,
   type AusenciaTipo,
 } from "@/lib/domain/ausencias"
+import { isShortLeaveType } from "@/lib/domain/timeoff"
 import { addDays, todayISO, toArgDate } from "@/lib/domain/date"
 
 export type ProjectMode = "shadow" | "live"
@@ -232,13 +233,19 @@ export async function projectManualPerson(
     fechaHasta: row.fechaHasta,
   }))
 
-  const pfRows = (await listPeopleForceLeavesForWindow(from, to)).map((row) => ({
-    personId: row.personId,
-    externalId: row.pfId,
-    tipo: tipoFromPfLeave(row.leaveType),
-    fechaDesde: row.fechaDesde,
-    fechaHasta: row.fechaHasta,
-  }))
+  // Turnos médicos / trámites rápidos NO son ausencia de todo el día: la
+  // persona trabaja y solo se ausenta un rato. No se publican en la tabla
+  // externa (regla 2026-11-19); siguen en el espejo de PF para el calendario
+  // interno. Si alguna se publicó antes, el reconcile la cancela.
+  const pfRows = (await listPeopleForceLeavesForWindow(from, to))
+    .filter((row) => !isShortLeaveType(row.leaveType))
+    .map((row) => ({
+      personId: row.personId,
+      externalId: row.pfId,
+      tipo: tipoFromPfLeave(row.leaveType),
+      fechaDesde: row.fechaDesde,
+      fechaHasta: row.fechaHasta,
+    }))
 
   const manualRows: Array<PlannedRow & { personId: string }> = []
   for (const row of await listManualForWindow(from, to)) {

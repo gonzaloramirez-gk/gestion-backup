@@ -74,7 +74,7 @@ export type OpenProductivityIntervalInput = {
 export type CloseProductivityIntervalInput = {
   personId: string
   actorUserId: string
-  reason: Exclude<ProductivityClosedReason, "revoked">
+  reason: ProductivityClosedReason
   now?: Date
 }
 
@@ -228,7 +228,7 @@ export async function revokeProductivityMember(
     closedInterval = await closeProductivityInterval({
       personId: row.person_id,
       actorUserId: input.actorUserId,
-      reason: "user",
+      reason: "revoked",
       now: input.now,
     })
   }
@@ -388,4 +388,5 @@ export async function closeStaleProductivityIntervals(
   }
   return closed
 }
+
 

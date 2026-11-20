@@ -91,10 +91,12 @@ export type PmProductivityDashboard = {
 function secondsOf(interval: ProductivityInterval, nowMs: number): number {
   const from = Date.parse(interval.startedAt)
   if (!Number.isFinite(from)) return 0
-  const endOfDay = Date.parse(endOfProductivityDayIso(interval.startedDate))
+  const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
+  const endLimit = Number.isFinite(cutoff) ? cutoff : nowMs
+  // Closed intervals are clamped to the 18:00 cutoff too (legacy rows).
   const to = interval.endedAt
-    ? Date.parse(interval.endedAt)
-    : Math.min(nowMs, Number.isFinite(endOfDay) ? endOfDay : nowMs)
+    ? Math.min(Date.parse(interval.endedAt), endLimit)
+    : Math.min(nowMs, endLimit)
   if (!Number.isFinite(to) || to <= from) return 0
   return Math.round((to - from) / 1000)
 }
@@ -124,10 +126,13 @@ function blockOf(interval: ProductivityInterval, nowMs: number): PmProductivityB
   const from = Date.parse(interval.startedAt)
   const dayStartMs = argWallClockToEpochMs(`${interval.startedDate} 00:00:00`)
   if (!Number.isFinite(from) || dayStartMs === null) return null
-  const endOfDayMs = argWallClockToEpochMs(`${interval.startedDate} 23:59:59`)
+  // 18:00 ART cutoff, applied to open AND closed intervals: a legacy row that
+  // ended at 22:00 must not paint (or count) evening minutes.
+  const cutoffMs = Date.parse(endOfProductivityDayIso(interval.startedDate))
+  const endLimit = Number.isFinite(cutoffMs) ? cutoffMs : nowMs
   const to = interval.endedAt
-    ? Date.parse(interval.endedAt)
-    : Math.min(nowMs, endOfDayMs ?? nowMs)
+    ? Math.min(Date.parse(interval.endedAt), endLimit)
+    : Math.min(nowMs, endLimit)
   if (!Number.isFinite(to) || to <= from) return null
   const dayMs = 24 * 60 * 60 * 1000
   return {

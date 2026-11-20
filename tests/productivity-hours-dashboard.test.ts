@@ -87,6 +87,21 @@ describe("PM productivity dashboard", () => {
     assert.equal(data.recent[0].id, "ph-2")
   })
 
+  it("clamps a legacy closed interval to the 18:00 cutoff", async () => {
+    await seedPersonAndMember()
+    // 17:00 → 19:00 ART closed at 22:00Z: the mode ended at the 18:00 cutoff.
+    await seedInterval("ph-late", "2026-11-18", "2026-11-18T20:00:00.000Z", "2026-11-18T22:00:00.000Z")
+    const data = await getPmProductivityDashboard(
+      "2026-11-18",
+      "2026-11-18",
+      new Date("2026-11-18T23:00:00.000Z"),
+    )
+    assert.equal(data.totals.declaredSeconds, 60 * 60)
+    const block = data.people[0].days[0].blocks[0]
+    assert.equal(block.label, "17:00–18:00")
+    assert.equal(block.seconds, 60 * 60)
+  })
+
   it("counts an open interval up to now and marks the person active", async () => {
     await seedPersonAndMember()
     await mutate(

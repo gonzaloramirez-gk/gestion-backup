@@ -188,7 +188,7 @@ export async function revokeProductivityMember(
     closedInterval = await closeProductivityInterval({
       personId: row.personId,
       actorUserId: input.actorUserId,
-      reason: "user",
+      reason: "revoked",
       now: input.now,
     })
   }
@@ -350,4 +350,5 @@ export async function closeStaleProductivityIntervals(
   }
   return closed
 }
+
 

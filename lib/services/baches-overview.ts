@@ -2146,7 +2146,7 @@ async function buildSupabaseBaches(
         if (!Number.isFinite(fromMs)) continue;
         const endOfDayMs = Date.parse(endOfProductivityDayIso(interval.startedDate));
         const toMs = interval.endedAt
-          ? Date.parse(interval.endedAt)
+          ? Math.min(Date.parse(interval.endedAt), Number.isFinite(endOfDayMs) ? endOfDayMs : nowMs)
           : Math.min(nowMs, Number.isFinite(endOfDayMs) ? endOfDayMs : nowMs);
         if (!Number.isFinite(toMs) || !(toMs > fromMs)) continue;
         const key = `${interval.personId}|${interval.startedDate}`;

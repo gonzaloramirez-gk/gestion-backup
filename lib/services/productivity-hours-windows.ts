@@ -35,10 +35,13 @@ export async function loadProductivityWindowsByPersonDay(
   for (const interval of intervals) {
     const fromMs = Date.parse(interval.startedAt)
     if (!Number.isFinite(fromMs)) continue
-    const endOfDayMs = Date.parse(endOfProductivityDayIso(interval.startedDate))
+    const cutoffMs = Date.parse(endOfProductivityDayIso(interval.startedDate))
+    const endMs = Number.isFinite(cutoffMs) ? cutoffMs : nowMs
+    // A closed interval is ALSO clamped to the cutoff: legacy rows closed after
+    // 18:00 must not count invented evening minutes.
     const toMs = interval.endedAt
-      ? Date.parse(interval.endedAt)
-      : Math.min(nowMs, Number.isFinite(endOfDayMs) ? endOfDayMs : nowMs)
+      ? Math.min(Date.parse(interval.endedAt), endMs)
+      : Math.min(nowMs, endMs)
     if (!Number.isFinite(toMs) || toMs <= fromMs) continue
     const key = productivityDayKey(interval.personId, interval.startedDate)
     const list = out.get(key)

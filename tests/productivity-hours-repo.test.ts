@@ -125,6 +125,7 @@ describe("productivity hours repo — intervals", () => {
     const opened = await openProductivityInterval({ personId: "person-a", actorUserId: "user-gonza", now: NOW })
     const result = await revokeProductivityMember({ email: "a@b.com", actorUserId: "user-admin", now: LATER })
     assert.ok(result.closedInterval)
+    assert.equal(result.closedInterval.closedReason, "revoked")
     assert.equal(result.closedInterval.endedAt, LATER.toISOString())
     assert.equal(await findOpenProductivityInterval(opened.interval.personId), null)
   })

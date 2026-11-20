@@ -62,7 +62,7 @@ export async function getProductivitySwitchState(
     const fromMs = Date.parse(interval.startedAt)
     const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
     const toMs = interval.endedAt
-      ? Date.parse(interval.endedAt)
+      ? Math.min(Date.parse(interval.endedAt), Number.isFinite(cutoff) ? cutoff : nowMs)
       : Math.min(nowMs, Number.isFinite(cutoff) ? cutoff : nowMs)
     return { fromMs, toMs }
   })
@@ -125,7 +125,7 @@ export async function deactivateProductivityHours(
     event: "ended",
     startedAt: closed.startedAt,
     at: closed.endedAt ?? now.toISOString(),
-    reason: "user",
+    reason: closed.closedReason ?? "user",
   })
   return { ok: true, interval: closed, created: false }
 }

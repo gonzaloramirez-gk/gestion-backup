@@ -51,7 +51,7 @@ export type ExcessPeriodSlice = {
  * fila), no solo los huecos entre filas.
  */
 const EXCESS_TIP =
-  "Exceso: tramos menores a 10 min por encima del máximo tolerable (M), tanto huecos entre filas como el remanente dentro de una misma fila (net − M). El aporte es el tramo COMPLETO — la tolerancia no se resta. Acumulado por período (tope 1 h). Suma al total; el neto descuenta lo justificado.";
+  "Exceso: tramos menores a 10 min por encima del máximo tolerable (M), tanto huecos entre filas como el remanente dentro de una misma fila (net − M). El aporte es el tramo COMPLETO — la tolerancia no se resta. Acumulado por período (sin tope). Suma al total; el neto descuenta lo justificado.";
 
 /**
  * Días de una tarea para el detalle: UNIÓN de baches, cambios de iniciativa y
@@ -96,8 +96,8 @@ export function taskDays(task: BacheTaskEntry): Array<{
 
 /**
  * Sección "Exceso por período" (rework-baches Fase 7): piezas sub-10-min por
- * encima del máximo tolerable, acumuladas por período (tope 1 h) y ya
- * capeadas. Suma al total; el neto de la tarea/persona descuenta lo
+ * encima del máximo tolerable, acumuladas por período y sin tope (2026-11-19).
+ * Suma al total; el neto de la tarea/persona descuenta lo
  * justificado. Formato canónico de baches (`formatBacheMinutes`), nunca
  * `formatDuration`.
  *
@@ -361,6 +361,12 @@ export type AuditPieceInput = {
   seconds: number
   kind: "self" | "gap"
   alreadyNetted?: boolean
+  /**
+   * Inicio del remanente para asignar el período (el remanente puede empezar
+   * después del inicio de la tarea). Solo intra; la ventana visible sigue
+   * siendo `fromIso`/`toIso`.
+   */
+  periodFromIso?: string
   parentNetSeconds?: number
   justified?: boolean
 }
@@ -411,6 +417,12 @@ export function groupTimelineGapsByExcessBucket(
     alreadyNetted?: boolean | null;
     /** Origen del cortito ("self" = en tarea, "gap" = entre tareas). */
     kind?: "self" | "gap" | null;
+    /**
+     * Inicio del remanente para asignar el período (solo intra): el remanente
+     * puede empezar después del inicio de la tarea. La ventana visible sigue
+     * siendo `fromIso`/`toIso`.
+     */
+    periodFromIso?: string | null;
   }>,
   artDate: string,
   toleranceSeconds: number,
@@ -432,7 +444,7 @@ export function groupTimelineGapsByExcessBucket(
     if (!qualifies) continue;
     const contribution = Math.max(0, gap.seconds);
     if (bacheMinutes(contribution) <= 0) continue;
-    const startMs = new Date(gap.fromIso).getTime();
+    const startMs = new Date(gap.periodFromIso ?? gap.fromIso).getTime();
     if (!Number.isFinite(startMs)) continue;
     const period = excessPeriodOfSecondsOfDay(msToArtDaySeconds(startMs));
     const key = period ? excessBucketFormKey(artDate, period) : excessOutsidePeriodKey(artDate);

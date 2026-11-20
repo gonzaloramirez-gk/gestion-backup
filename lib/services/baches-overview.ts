@@ -27,7 +27,6 @@
 
 import {
   BACHE_MIN_SECONDS,
-  EXCESS_CAP_SEC,
   EXCESS_PERIODS_SEC,
   SUPABASE_MAX_GAP_TOLERANCE_SECONDS,
   accumulateCortitoBucketsByMemberDate,
@@ -196,6 +195,13 @@ export type BacheExcessPeriod = {
   period: ExcessPeriod
   /** Segundos de exceso del período (post-tope). */
   seconds: number
+  /**
+   * Segundos del período cubiertos por justificaciones. Es lo que permite que
+   * el neto del día (y el top de baches del PM) descuente el exceso justificado;
+   * sin este dato, `summarizeBacheTotals` recibe 0 y el exceso justificado se
+   * cuenta como pendiente.
+   */
+  justifiedSeconds: number
 };
 
 export type BacheTaskEntry = {
@@ -815,8 +821,8 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
 
   /**
    * Fusión de buckets de exceso de la MISMA (fecha, período) cuando dos
-   * members distintos mapean a la misma persona (roster ambiguo): el tope de
-   * 1 h es por (persona, tarea, fecha, período), así que la suma se recorta.
+   * members distintos mapean a la misma persona (roster ambiguo). Sin tope
+   * desde 2026-11-19: la suma es directa.
    */
   const mergeExcessBuckets = (
     current: ExcessBucket[] | undefined,
@@ -824,11 +830,9 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
   ): ExcessBucket[] =>
     EXCESS_PERIODS_SEC.map((period) => ({
       period: period.period,
-      excessSeconds: Math.min(
-        EXCESS_CAP_SEC,
+      excessSeconds:
         (current?.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0) +
-          (incoming.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0),
-      ),
+        (incoming.find((bucket) => bucket.period === period.period)?.excessSeconds ?? 0),
     }));
 
   /**
@@ -1382,15 +1386,27 @@ export function aggregateBachesOverview(input: BachesOverviewInput): BacheCelula
           .flatMap(([date, buckets]) =>
             buckets
               .filter((bucket) => bucket.excessSeconds > 0)
-              .map((bucket) => ({ date, period: bucket.period, seconds: bucket.excessSeconds })),
+              .map((bucket) => {
+                // Exceso justificado POR BUCKET (R7.4): el apilado capeado a los
+                // segundos del bucket (clamp O2, ≥ 0). Se guarda en el bucket
+                // para que el neto por día pueda descontarlo; el bache
+                // justificado no se toca (independencia bache ↔ exceso).
+                const stacked =
+                  excessJustifiedByAnchor.get(`${acc.key}|${entry.taskId}|${date}|${bucket.period}`) ?? 0
+                return {
+                  date,
+                  period: bucket.period,
+                  seconds: bucket.excessSeconds,
+                  justifiedSeconds: clampedExcessJustificationSeconds(stacked, bucket.excessSeconds),
+                }
+              }),
           );
-        // Exceso justificado de la tarea (R7.4): por bucket, el justificado
-        // apilado capeado a los segundos del bucket (clamp O2, ≥ 0). El bache
-        // justificado no se toca (independencia bache ↔ exceso).
-        const justifiedExcessSeconds = excessByPeriod.reduce((sum, bucket) => {
-          const stacked = excessJustifiedByAnchor.get(`${acc.key}|${entry.taskId}|${bucket.date}|${bucket.period}`) ?? 0;
-          return sum + clampedExcessJustificationSeconds(stacked, bucket.seconds);
-        }, 0);
+        // Total de la tarea = suma de los bucket ya calculados, para no repetir
+        // la matemática en dos lugares.
+        const justifiedExcessSeconds = excessByPeriod.reduce(
+          (sum, bucket) => sum + bucket.justifiedSeconds,
+          0,
+        );
         // Net canónico ÚNICO (seguimiento-baches-consistency R6): extracción
         // MECÁNICA de la matemática que vivía inline acá (minutos-aware, piso
         // `BACHE_MIN_SECONDS`, neto = bache pendiente + exceso pendiente) hacia
@@ -1739,7 +1755,7 @@ async function loadBachesOverviewUncached(
     // con las entregas del chunk es equivalente a construir el rango entero y
     // filtrar después (menos memoria viva). Reuniones acotadas a los días del
     // chunk; los matches ya vienen resueltos del rango entero.
-    const supabaseBaches = await buildSupabaseBaches(deliveries, members, chunkDesde, chunkHasta, matches);
+    const supabaseBaches = await buildSupabaseBaches(deliveries, members, chunkDesde, chunkHasta, matches, supabaseTolerances);
     const rowsByTask = new Map<string, TaskSheetRowSpan[]>();
     if (chunk.length > 0 && active.length > 0) {
       // UNA query por chunk (`task_id IN (…) AND date IN (…)` acotada a los
@@ -2049,6 +2065,7 @@ async function buildSupabaseBaches(
   desde: string,
   hasta: string,
   resolvedMatches?: ReadonlyMap<string, RpcMatch>,
+  supabaseTolerances?: ReadonlyMap<string, number>,
 ): Promise<SupabaseBacheEntry[]> {
   if (deliveries.length === 0) return [];
 
@@ -2221,8 +2238,14 @@ async function buildSupabaseBaches(
         .sort((a, b) => a.startMs - b.startMs);
       const busy = busyByPersonDay.get(`${personId}|${artDay}`) ?? [];
       const productivity = productivityByPersonDay.get(`${personId}|${artDay}`) ?? [];
+      // Tolerancia intra de la iniciativa (085): bache/cortito = remanente
+      // `net − M`; los primeros M segundos son trabajo. Ausente = constante
+      // legacy de plataforma (paridad con tolerancias iguales).
+      const toleranceSeconds =
+        supabaseTolerances?.get(schemaId) ?? SUPABASE_MAX_GAP_TOLERANCE_SECONDS;
       const net = buildNetGaps(intervals, {
         thresholdSeconds: BACHE_MIN_SECONDS,
+        intraToleranceSeconds: toleranceSeconds,
         ...(busy.length > 0 ? { busy } : null),
         ...(productivity.length > 0 ? { productivity } : null),
       });
@@ -2230,7 +2253,7 @@ async function buildSupabaseBaches(
       // intervalos y busy que el bache, extraídos con el canónico compartido
       // (`platformDayExcessGapRanges`). La agregación los convierte en buckets
       // con el gate por hueco (R4.3) y la cobertura cross-iniciativa.
-      const excessGaps = platformDayExcessGapRanges(intervals, busy, productivity);
+      const excessGaps = platformDayExcessGapRanges(intervals, busy, toleranceSeconds, productivity);
       const baches = net.counted.map((gap): BacheItem => ({
         date: artDay,
         // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.

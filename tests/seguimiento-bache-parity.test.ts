@@ -146,13 +146,14 @@ describe("WU5 — paridad /seguimiento ↔ /members/baches (R1/R1.1/C1)", () => 
     assert.equal(seguimiento.justifiedSeconds, overview.justifiedSeconds)
     assert.equal(seguimiento.justifiedExcessSeconds, overview.justifiedExcessSeconds)
 
-    // Números dorados del fixture: bache 12 min, exceso 36 min, total 48 min.
-    assert.equal(overview.bacheSeconds, 12 * 60)
+    // Números dorados del fixture (modelo intra 2026-11-13, M=120): bache 10 min
+    // (self 12′ − 2′), exceso 36 min, total 46 min.
+    assert.equal(overview.bacheSeconds, 10 * 60)
     assert.equal(overview.excessSeconds, 2160)
-    assert.equal(overview.netSeconds, 12 * 60 + 2160)
+    assert.equal(overview.netSeconds, 10 * 60 + 2160)
     // El bache del día NO cambia por el exceso (R6.3) y es solo bache (C1 nº 1).
-    assert.equal(seguimiento.bacheSeconds, 12 * 60)
-    assert.equal(seguimiento.netSeconds, 48 * 60)
+    assert.equal(seguimiento.bacheSeconds, 10 * 60)
+    assert.equal(seguimiento.netSeconds, 46 * 60)
   })
 
   it("cobertura cross-iniciativa (R1.2/C4): un hueco cubierto no es bache ni exceso en ninguna vista", async () => {
@@ -224,11 +225,11 @@ describe("WU5 — paridad /seguimiento ↔ /members/baches (R1/R1.1/C1)", () => 
 
     assert.equal(overview.justifiedExcessSeconds, 10 * 60)
     assert.equal(seguimiento.justifiedExcessSeconds, overview.justifiedExcessSeconds)
-    // Total = bache 720 + (exceso 2160 − 600 justificado) = 2280 s.
-    assert.equal(overview.netSeconds, 720 + (2160 - 600))
+    // Total = bache 600 + (exceso 2160 − 600 justificado) = 2160 s.
+    assert.equal(overview.netSeconds, 600 + (2160 - 600))
     assert.equal(seguimiento.netSeconds, overview.netSeconds)
     // El exceso justificado NO cambia el bache (R6.3).
-    assert.equal(seguimiento.bacheSeconds, 12 * 60)
+    assert.equal(seguimiento.bacheSeconds, 10 * 60)
   })
 })
 

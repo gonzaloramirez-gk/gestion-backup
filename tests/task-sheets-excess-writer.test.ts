@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Writer de planilla: piso único + buckets de exceso persistidos (rework-baches
  * Fase 6, T6.4).
  *
@@ -114,7 +114,7 @@ describe("writer de planilla — buckets de exceso persistidos (T6.4)", () => {
     assert.equal(buckets[0].taskId, task.id)
     assert.equal(buckets[0].period, "morning")
     assert.equal(buckets[0].excessSeconds, 9 * 60)
-    assert.equal(buckets[0].capSeconds, 3600)
+    assert.equal(buckets[0].capSeconds, 0)
   })
 
   it("no persiste exceso cuando el hueco es bache (R4.3)", async () => {

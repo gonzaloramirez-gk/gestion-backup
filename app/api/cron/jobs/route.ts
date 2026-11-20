@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
 
-import { toArgDate } from "@/lib/domain/date"
+import { isWorkTime, toArgDate } from "@/lib/domain/date"
 import { getDrizzleDb } from "@/lib/db/drizzle"
 import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import { listSyncJobNames, runSyncJobByName } from "@/lib/services/sync-jobs"
@@ -119,6 +119,29 @@ async function runOne(name: string, now: Date): Promise<Record<string, unknown>>
 async function runTick(): Promise<Record<string, unknown>> {
   const now = new Date()
   const today = toArgDate(now.toISOString())
+  // Fuera de horario laboral, casi todos los jobs ya devuelven false en su
+  // `isDue` (chequean `isWorkTime` adentro). Leer markers y recorrer el loop
+  // completo solo quema Active CPU: el cron se invoca igual, pero acá se corta.
+  //
+  // Excepciones que SÍ corren de noche porque no tienen ventana:
+  // - `weekend-queue`: pedidos manuales de guardias (24/7).
+  // - `ingest`: drena la cola de recompute. Ojo: `ingest` no siempre estuvo en
+  //   el tick (estuvo excluido hasta el fix del 2026-11-16); si se lo saltea
+  //   acá, una carga fuera de horario no se refleja en /seguimiento hasta las
+  //   09:00 del día siguiente.
+  if (!isWorkTime(now)) {
+    const results: Array<Record<string, unknown>> = []
+    for (const name of ["weekend-queue", "ingest"]) {
+      if (validJobNames().includes(name)) results.push(await runOne(name, now))
+    }
+    return {
+      ok: results.every((item) => item.ok !== false),
+      mode: "tick",
+      offHours: true,
+      skippedCadence: 0,
+      results,
+    }
+  }
   const markers = await readMarkers()
   const allowed = new Set(validJobNames().filter((name) => !TICK_EXCLUDED.has(name)))
 

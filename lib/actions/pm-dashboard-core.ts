@@ -204,6 +204,12 @@ export type BacheAuditGapPiece = {
   /** Remanente intra (`net − M`): el tope de tarea YA está descontado. */
   alreadyNetted?: boolean
   /**
+   * Inicio del REMANENTE para asignar el período del bucket (el remanente
+   * puede empezar después del inicio de la tarea). Solo intra. La ventana
+   * visible sigue siendo `fromIso`/`toIso` (span completo de la tarea).
+   */
+  periodFromIso?: string
+  /**
    * Neto post-pausas del hueco PADRE (gate R4.3 del agrupador): un tramo
    * sub-10-min de un padre bache (≥ 10 min) no lista — misma semántica que la
    * timeline del cliente. Ausente = tramo único.
@@ -399,6 +405,9 @@ async function getSupabaseBacheWindows(
   }
   const cleanPersonId = personId.trim()
   const deliveries = await listDeliveriesByRangeAndSchema(desde, hasta, schemaId)
+  // Tolerancia intra de la iniciativa (085): modelo planilla — el remanente
+  // `net − M` de cada tarea es el bache/cortito; los primeros M son trabajo.
+  const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
   // Sin entregas NO hay early-return: aunque no haya ventanas, el rango puede
   // tener justificaciones activas cuya ventana dejó de ser bache (el flujo se
   // movió a otra fuente/día) — se leen y se exponen como huérfanas anulables,
@@ -532,6 +541,7 @@ async function getSupabaseBacheWindows(
         }))
     const net = buildNetGaps(intervals, {
       thresholdSeconds: BACHE_MIN_SECONDS,
+      intraToleranceSeconds: toleranceSeconds,
       ...(busy.length > 0 ? { busy } : null),
       ...(coverage.length > 0 ? { coverage } : null),
     })
@@ -546,7 +556,7 @@ async function getSupabaseBacheWindows(
         ...(hit.groupToMs !== undefined ? { groupToMs: hit.groupToMs } : null),
       })
     }
-    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy))
+    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy, toleranceSeconds))
     for (const gap of net.counted) {
       built.push({
         window: {
@@ -656,7 +666,6 @@ async function getSupabaseBacheWindows(
   // cross-schema (`coverByDay` = trabajo de la persona en OTROS schemas ese día:
   // un hueco cubierto es un cambio, no tiempo muerto). MISMO acumulador que
   // planilla, con la tolerancia PROPIA de la iniciativa (085, no la constante).
-  const toleranceSeconds = await getInitiativeToleranceSeconds(schemaId)
   // Veredicto de cobertura del exceso (cubierto = cambio, no tiempo muerto):
   // MISMO predicado para los buckets y para el audit "Ver cortitos".
   const isExcessCovered = (_personKey: string, date: string, fromSec: number, toSec: number): boolean => {
@@ -750,10 +759,36 @@ async function getSupabaseBacheWindows(
     for (const range of ranges) {
       // Gates del hueco PADRE (los mismos que `cortitoRangesOfGap`).
       if (!Number.isFinite(range.netSeconds) || range.netSeconds >= BACHE_MIN_SECONDS) continue
-      if (floorSeconds !== null && range.netSeconds <= floorSeconds) continue
+      // Remanente intra ya neto (net − M): el piso M no se re-aplica (un
+      // remanente de 138 s con M=180 es cortito, no un micro ignorado).
+      const netted = range.alreadyNetted === true
+      if (!netted && floorSeconds !== null && range.netSeconds <= floorSeconds) continue
       if (isExcessCovered(cleanPersonId, artDay, range.fromSec, range.toSec)) continue
       const parentFrom = toArgTime(new Date(midnight + range.fromSec * 1000))
       const parentTo = toArgTime(new Date(midnight + range.toSec * 1000))
+      // Intra (remanente `net − M`): UNA fila con el SPAN COMPLETO de la tarea
+      // (inicio → fin) y el remanente como aporte. El usuario ve cuánto duraba
+      // la tarea y cuánto de eso quedó por encima de la tolerancia; la cola
+      // exacta (trabajo al inicio) no es la ventana que se justifica.
+      if (netted) {
+        const seconds = Math.max(0, range.netSeconds)
+        if (bacheMinutes(seconds) <= 0) continue
+        const justified = activeWindowKeys.has(`${artDay}|${parentFrom}|${parentTo}`)
+        auditGaps.push({
+          date: artDay,
+          fromIso: new Date(midnight + range.fromSec * 1000).toISOString(),
+          toIso: new Date(midnight + range.toSec * 1000).toISOString(),
+          seconds,
+          kind: "self",
+          alreadyNetted: true,
+          ...(range.ranges.length > 0
+            ? { periodFromIso: new Date(midnight + range.ranges[0]!.fromSec * 1000).toISOString() }
+            : null),
+          parentNetSeconds: range.netSeconds,
+          ...(justified ? { justified: true } : null),
+        })
+        continue
+      }
       for (const piece of range.ranges) {
         const seconds = Math.max(0, piece.toSec - piece.fromSec)
         if (seconds <= 0) continue

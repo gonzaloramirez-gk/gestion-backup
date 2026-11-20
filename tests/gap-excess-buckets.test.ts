@@ -43,8 +43,8 @@ describe("gap-excess-buckets — upsert y lectura", () => {
     assert.deepEqual(
       first.map((bucket) => [bucket.period, bucket.excessSeconds, bucket.capSeconds]),
       [
-        ["morning", 480, 3600],
-        ["afternoon", 240, 3600],
+        ["morning", 480, 0],
+        ["afternoon", 240, 0],
       ],
     )
     assert.equal(first[0].scopeKey, "member:m1")

@@ -32,16 +32,26 @@
 import {
   BACHE_MIN_SECONDS,
   bacheMinutes,
-  netSecondsOfWindowHM,
-  overlapBusySeconds,
   type MeetingBusyInterval,
 } from "@/lib/domain/baches"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
-import { msToArtDaySeconds } from "@/lib/domain/seguimiento"
+import { toArgTime } from "@/lib/domain/date"
+import {
+  artDateMidnightMs,
+  buildNetGaps,
+  collapseSameStartSessions,
+  msToArtDaySeconds,
+  toInterval,
+} from "@/lib/domain/seguimiento"
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch"
 import { listSheetRowsByDates } from "@/lib/db/repos/task-sheets-switch"
 import { getTaskById } from "@/lib/db/repos/tasks-switch"
 import { isSupabaseTaskId } from "@/lib/db/repos/gap-justifications-switch"
+import {
+  getInitiativeToleranceSeconds,
+  listDeliveriesByRangeAndSchema,
+} from "@/lib/db/repos/initiatives-switch"
+import { preloadRpcMatches } from "@/lib/db/repos/rpc-links-switch"
 import {
   buildBusyIndex,
   buildGapDetails,
@@ -75,11 +85,85 @@ export async function resolveBacheWindowNetMinutes(query: WindowNetQuery): Promi
   const toSec = hhmmToSeconds(windowTo)
   if (fromSec === null || toSec === null || !(toSec > fromSec)) return null
   if (isSupabaseTaskId(query.taskId)) {
-    const busy = await meetingsOfPersonDay(query.personId, query.gapDate)
-    const net = Math.max(0, netSecondsOfWindowHM(windowFrom, windowTo) - overlapBusySeconds(fromSec, toSec, busy))
-    return bacheMinutes(net)
+    return supabaseWindowNetMinutes(query, windowFrom, windowTo)
   }
   return sheetWindowNetMinutes(query, windowFrom, windowTo)
+}
+
+/**
+ * Neto de una ventana de PLATAFORMA: recomputa el día del schema (mismas
+ * entregas, colapso de sesiones, reuniones y tolerancia intra de la iniciativa)
+ * y devuelve los minutos de la ventana contada que matchea `from/to`. El
+ * remanente intra (`net − M`) queda así capado a lo que el lector muestra.
+ */
+async function supabaseWindowNetMinutes(
+  query: WindowNetQuery,
+  windowFrom: string,
+  windowTo: string,
+): Promise<number | null> {
+  const personId = (query.personId ?? "").trim()
+  if (!personId) return null
+  const schemaId = query.taskId.slice("supabase:".length)
+  if (!schemaId) return null
+  const deliveries = await listDeliveriesByRangeAndSchema(query.gapDate, query.gapDate, schemaId)
+  if (deliveries.length === 0) return null
+  const matches = await preloadRpcMatches(
+    deliveries.map((delivery) => ({
+      rpcUsername: delivery.rpc_username,
+      rpcFullName: delivery.rpc_full_name,
+    })),
+  )
+  const own = deliveries.filter(
+    (delivery) => matches.get(delivery.rpc_username.trim().toLowerCase())?.personId === personId,
+  )
+  if (own.length === 0) return null
+  const intervals: Array<{
+    startMs: number
+    endMs: number
+    key: string | null
+    source: string
+    initiativeName: string | null
+    sessionSubmitsMs?: readonly number[]
+  }> = []
+  for (const delivery of collapseSameStartSessions(own)) {
+    const interval = toInterval(
+      delivery.submitted_at,
+      delivery.duration_seconds,
+      (delivery as { session_submits_ms?: readonly number[] }).session_submits_ms,
+    )
+    if (!interval) continue
+    intervals.push({
+      ...interval,
+      key: delivery.schema_id ?? null,
+      source: "supabase",
+      initiativeName: delivery.initiative_name ?? null,
+    })
+  }
+  if (intervals.length === 0) return null
+  const tolerance = await getInitiativeToleranceSeconds(schemaId)
+  const midnight = artDateMidnightMs(query.gapDate)
+  const busySec = await meetingsOfPersonDay(personId, query.gapDate)
+  const busy =
+    midnight === null
+      ? []
+      : busySec.map((meeting) => ({
+          fromMs: midnight + meeting.startSec * 1000,
+          toMs: midnight + meeting.endSec * 1000,
+        }))
+  const net = buildNetGaps(intervals, {
+    thresholdSeconds: BACHE_MIN_SECONDS,
+    intraToleranceSeconds: tolerance,
+    ...(busy.length > 0 ? { busy } : null),
+  })
+  let best: number | null = null
+  for (const gap of net.counted) {
+    const from = toArgTime(new Date(gap.fromMs))
+    const to = toArgTime(new Date(gap.toMs))
+    if (from !== windowFrom || to !== windowTo) continue
+    const minutes = bacheMinutes(gap.seconds)
+    best = best === null ? minutes : Math.min(best, minutes)
+  }
+  return best
 }
 
 /** Minutos de la VENTANA que el reader lista para (task, member, date). */

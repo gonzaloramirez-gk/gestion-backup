@@ -238,7 +238,9 @@ describe("getPmBachesOverview — plataforma con break (BD temporal)", () => {
     assert.equal(groups.length, 1)
     const [person] = groups[0].persons
     assert.equal(person.displayName, "Juan Muñoz")
-    assert.equal(person.totalSeconds, 25 * 60)
+    // Bache del hueco (25 min) + remanente intra de las dos tareas de 5 min
+    // (300 − 120 = 180 s cada una) = 1860 s (modelo intra 2026-11-13).
+    assert.equal(person.totalSeconds, 25 * 60 + 2 * 180)
     const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(supa)
     assert.deepEqual(supa.baches, [

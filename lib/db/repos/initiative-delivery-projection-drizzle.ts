@@ -44,7 +44,7 @@ import {
   people,
 } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
-import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches";
 import {
   foldDeliveryDaily,
   foldDeliveryExcessBuckets,
@@ -327,7 +327,9 @@ async function buildSupabaseExcessBuckets(
       bucketDate: bucket.art_date,
       period: bucket.period,
       excessSeconds: Math.max(0, Math.trunc(bucket.excess_seconds)),
-      capSeconds: EXCESS_CAP_SEC,
+      // 0 = sin tope (desde 2026-11-19). Las filas viejas conservan 3600 y su
+      // valor ya capado: el histórico no se reinterpreta.
+      capSeconds: 0,
       computedAt,
     }));
   } catch (error) {
@@ -378,7 +380,10 @@ export async function recomputeDeliveryDailyFromRowsDrizzle(
   const db = getDrizzleDb();
 
   const aggregates = foldDeliveryDaily(raw);
-  const gapStats = foldDeliveryGapStats(raw);
+  // Bache guardado = remanente `net − M` por tarea (modelo intra de planilla,
+  // 2026-11-13): la tolerancia propia de la iniciativa viaja al fold.
+  const toleranceSeconds = await getInitiativeToleranceSecondsDrizzle(schemaId);
+  const gapStats = foldDeliveryGapStats(raw, undefined, () => toleranceSeconds);
   const excessBuckets = await buildSupabaseExcessBuckets(schemaId, raw);
   const projectionChunks = buildProjectionChunks(schemaId, raw);
   const computedAt = new Date().toISOString();

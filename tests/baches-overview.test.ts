@@ -337,9 +337,10 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(person.displayName, "Juan Muñoz")
     // Cobertura cross-source (capa 1) PRORRATEADA: el hueco de planilla
     // 09:05→09:30 pierde solo los 10′ reales de t2 (09:20–09:30); conserva 15′
-    // de bache. Total: 15′ planilla + 25′ plataforma = 40′.
-    assert.equal(person.totalSeconds, 40 * 60)
-    assert.equal(person.bacheCount, 3)
+    // de bache. Plataforma (modelo intra 2026-11-13): gap 15′ + remanente de t2
+    // (10′ − 2′ = 8′); t1 cae fuera de período. Total: 15′ + 15′ + 8′.
+    assert.equal(person.totalSeconds, 15 * 60 + 15 * 60 + 8 * 60)
+    assert.equal(person.bacheCount, 2)
     assert.equal(person.switchCount, 1)
     assert.equal(person.switchSeconds, 10 * 60)
 
@@ -363,11 +364,10 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     const supa = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(supa)
     assert.equal(supa.taskTitle, "Init 1")
-    assert.equal(supa.totalSeconds, 25 * 60)
+    assert.equal(supa.totalSeconds, 15 * 60 + 8 * 60)
     assert.deepEqual(supa.switches, [])
     assert.deepEqual(supa.baches, [
       { date: TUESDAY, from: "09:05", to: "09:20", seconds: 15 * 60, justified: false, justificationMotive: null, kind: "gap" },
-      { date: TUESDAY, from: "09:20", to: "09:30", seconds: 10 * 60, justified: false, justificationMotive: null, kind: "self" },
     ])
   })
 
@@ -400,8 +400,9 @@ describe("getSupervisorBachesOverview — merge de baches Supabase (plataforma)"
     assert.equal(person.displayName, "Lucía Fernández")
     assert.equal(person.tasks.length, 1)
     assert.equal(person.tasks[0].taskId, "supabase:s2")
-    // Gap 15 + self 10 (tarea-y-espera: t2 de 10 min net es bache).
-    assert.equal(person.tasks[0].totalSeconds, 25 * 60)
+    // Modelo intra (2026-11-13): gap 15′ + remanente de t2 (10′ − 2′ = 8′);
+    // t1 cae fuera de período.
+    assert.equal(person.tasks[0].totalSeconds, 15 * 60 + 8 * 60)
   })
 
   it("NO ve baches de plataforma de personas fuera de su célula", async () => {

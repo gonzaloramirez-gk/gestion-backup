@@ -23,7 +23,7 @@ import {
 } from "@/lib/domain/delivery-daily"
 import { foldDeliveryUserDayUnion, foldEffectiveUserDayUnion } from "@/lib/domain/user-day-time"
 import { replaceEffectiveUserDayTime } from "./user-day-time"
-import { EXCESS_CAP_SEC, SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
+import { SUPABASE_MAX_GAP_TOLERANCE_SECONDS } from "@/lib/domain/baches"
 import { gapExcessBucketStatements } from "./gap-excess-buckets"
 import { preloadRpcMatches } from "./rpc-links"
 import { parseDurationSeconds } from "@/lib/domain/seguimiento"
@@ -1064,7 +1064,8 @@ async function buildSupabaseExcessStatements(
         bucketDate: bucket.art_date,
         period: bucket.period,
         excessSeconds: bucket.excess_seconds,
-        capSeconds: EXCESS_CAP_SEC,
+        // 0 = sin tope (desde 2026-11-19).
+        capSeconds: 0,
       })),
     )
   } catch (error) {

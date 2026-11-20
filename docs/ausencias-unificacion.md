@@ -114,7 +114,7 @@ La ausencia queda registrada, visible y marcada. Nunca se pierde.
 | Fuente | Origen | `external_id` | Qué entra |
 |---|---|---|---|
 | Manual | `time_off` → pasa a escribir directo | `time_off.id` | altas que carga el supervisor |
-| PeopleForce | `peopleforce_leaves` | `pf_id` | `official = 1`, sin las bajas de `peopleforce_leave_cancellations` |
+| PeopleForce | `peopleforce_leaves` | `pf_id` | `official = 1`, sin las bajas de `peopleforce_leave_cancellations`, y **sin turnos médicos/trámites rápidos** (`isShortLeaveType`): no son ausencia de todo el día |
 | Vacaciones | `vacation_requests` + `vacation_blocks` | `request_id` + fecha | solo aprobadas por supervisor y PM, no canceladas |
 
 Las tres terminan en la misma función: `projectPerson(source, personId)`.

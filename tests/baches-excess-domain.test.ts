@@ -16,7 +16,6 @@ import {
   accumulateFullExcessByPeriod,
   classifyPieceSeconds,
   clampedExcessJustificationSeconds,
-  EXCESS_CAP_SEC,
   EXCESS_PERIOD_LABEL,
   EXCESS_PERIODS_SEC,
   excessPeriodOfSecondsOfDay,
@@ -68,12 +67,11 @@ describe("classifyPieceSeconds — regla dura (R3/R4)", () => {
   })
 })
 
-describe("accumulateFullExcessByPeriod — tope, períodos y aporte completo (R2)", () => {
-  it("caso canónico: 10 piezas de 9 min en la mañana → 60 min (tope)", () => {
+describe("accumulateFullExcessByPeriod - períodos y aporte completo (R2)", () => {
+  it("caso canónico: 10 piezas de 9 min en la mañana → 90 min (sin tope)", () => {
     const buckets = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
-    // Crudo = 10 × 540 = 5400 s (90 min); el bucket se capea a 1 h.
-    assert.equal(bucketOf(buckets, "morning"), EXCESS_CAP_SEC)
-    assert.equal(bucketOf(buckets, "morning"), 3600)
+    // Crudo = 10 × 540 = 5400 s (90 min); desde 2026-11-19 no se capea.
+    assert.equal(bucketOf(buckets, "morning"), 5400)
     assert.equal(bucketOf(buckets, "afternoon"), 0)
   })
 
@@ -86,19 +84,19 @@ describe("accumulateFullExcessByPeriod — tope, períodos y aporte completo (R2
     assert.equal(bucketOf(buckets, "afternoon"), 2700)
   })
 
-  it("tope alcanzado sin carry-over: una pieza más no mueve el bucket ni pasa a la tarde", () => {
-    const saturated = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
-    const withExtra = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 11))
-    assert.equal(bucketOf(withExtra, "morning"), 3600)
-    assert.equal(bucketOf(withExtra, "afternoon"), 0)
-    assert.deepEqual(withExtra, saturated)
+  it("sin tope: una pieza más sigue sumando en el mismo período, no pasa a la tarde", () => {
+    const ten = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
+    const eleven = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 11))
+    assert.equal(bucketOf(ten, "morning"), 5400)
+    assert.equal(bucketOf(eleven, "morning"), 5940)
+    assert.equal(bucketOf(eleven, "afternoon"), 0)
   })
 
   it("un bucket por llamada (una por tarea): dos tareas acumulan por separado", () => {
     const taskA = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
     const taskB = accumulateFullExcessByPeriod(piecesFrom(at(9, 15), 540, 10))
-    assert.equal(bucketOf(taskA, "morning"), 3600)
-    assert.equal(bucketOf(taskB, "morning"), 3600)
+    assert.equal(bucketOf(taskA, "morning"), 5400)
+    assert.equal(bucketOf(taskB, "morning"), 5400)
   })
 
   it("aporte = tramo COMPLETO (modelo 2026-09-30: la tolerancia NO se resta)", () => {
@@ -165,12 +163,12 @@ describe("accumulateFullExcessByPeriod — partición por límites y pausas (R5)
 })
 
 describe("clampedExcessJustificationSeconds (O2) y helpers de período", () => {
-  it("min(wall, bucket): el tope de 1 h limita la justificación", () => {
-    assert.equal(clampedExcessJustificationSeconds(90, EXCESS_CAP_SEC), 3600)
-    assert.equal(clampedExcessJustificationSeconds(30, EXCESS_CAP_SEC), 1800)
+  it("min(wall, bucket): el clamp evita justificar más que el exceso", () => {
+    assert.equal(clampedExcessJustificationSeconds(90, 3600), 3600)
+    assert.equal(clampedExcessJustificationSeconds(30, 3600), 1800)
     assert.equal(clampedExcessJustificationSeconds(60, 1200), 1200)
-    assert.equal(clampedExcessJustificationSeconds(-5, EXCESS_CAP_SEC), 0)
-    assert.equal(clampedExcessJustificationSeconds(Number.NaN, EXCESS_CAP_SEC), 0)
+    assert.equal(clampedExcessJustificationSeconds(-5, 3600), 0)
+    assert.equal(clampedExcessJustificationSeconds(Number.NaN, 3600), 0)
   })
 
   it("EXCESS_PERIODS_SEC y labels cubren mañana 09:15–13:00 y tarde 14:00–17:00", () => {
@@ -222,7 +220,7 @@ describe("accumulateCortitoBucketsForGaps — piso M, gate por hueco, cero doble
 
   it("caso canónico: 10 huecos de 9 min, M=1 min → 60 min (tope; 90 min crudo)", () => {
     const gaps = piecesFrom(at(9, 15), 540, 10).map((piece) => ({ netSeconds: 540, ranges: [piece] }))
-    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(gaps, 60), "morning"), EXCESS_CAP_SEC)
+    assert.equal(bucketOf(accumulateCortitoBucketsForGaps(gaps, 60), "morning"), 5400)
     // El aporte es el G COMPLETO (la tolerancia NO se resta): 10 × 540 = 5400 s
     // = 90 min crudo. Con 5 huecos el bucket queda a mitad de camino (2700 s),
     // lo que confirma la escala lineal del crudo y que el tope es lo único que

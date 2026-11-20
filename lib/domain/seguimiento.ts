@@ -26,6 +26,9 @@ import {
   netRangesAfterPausesSec,
   overlapMeetingMs,
   overlapWithBreaksSec,
+  subtractBusyRanges,
+  type ExcessGapRange,
+  type ExcessPiece,
   type MeetingWindowMs,
   type PauseCutReason,
 } from "./baches"
@@ -356,6 +359,11 @@ export type MemberDayStats = {
 export function aggregateMemberDeliveries<T extends DeliveryLike>(
   rows: T[],
   busy?: ReadonlyArray<MeetingWindowMs> | null,
+  /**
+   * Tolerancia intra de la iniciativa (085, modelo planilla 2026-11-13): el
+   * bache de una tarea es su remanente `net − M`. Ausente/0 = histórico.
+   */
+  intraToleranceSeconds?: number | null,
 ): MemberDayStats {
   if (rows.length === 0) {
     return { tareas: 0, promedio: null, baches: 0, reintentos: 0, ultima: null }
@@ -389,6 +397,7 @@ export function aggregateMemberDeliveries<T extends DeliveryLike>(
     promedio,
     baches: buildNetGaps(intervals, {
       thresholdSeconds: BACHE_MIN_SECONDS,
+      ...(intraToleranceSeconds && intraToleranceSeconds > 0 ? { intraToleranceSeconds } : null),
       ...(busy && busy.length > 0 ? { busy } : null),
     }).totalSeconds,
     reintentos: rows.length - unique.length,
@@ -889,6 +898,12 @@ export type NetGapInput = {
    * tarea" se suprime cuando la sesión tuvo actividad interna regular.
    */
   sessionSubmitsMs?: readonly number[]
+  /**
+   * Tolerancia intra-tarea de ESTE intervalo (085): pisa la opción global de
+   * `buildNetGaps`. La usa la timeline unificada (varias iniciativas con M
+   * distinta en el mismo día); el resto de los callers pasa un único valor.
+   */
+  intraToleranceSeconds?: number
 }
 
 /** Fuente canónica de un lado de una transición ("Planilla"/"Supabase"). */
@@ -981,6 +996,13 @@ export type NetGap = {
    * propios `seconds` (comportamiento histórico intacto).
    */
   parentNetSeconds?: number
+  /**
+   * `seconds` ya es el remanente `net − M` de una tarea (modelo intra de
+   * plataforma, 2026-11-13): el motor de pausas no vuelve a aplicar el piso M
+   * (`countCountedPauses` clasifica con piso 0). Mismo flag que las filas de
+   * planilla (`DayTimelineGap.alreadyNetted`).
+   */
+  alreadyNetted?: boolean
 }
 
 export type BuildNetGapsOptions = {
@@ -989,9 +1011,17 @@ export type BuildNetGapsOptions = {
   /**
    * Piso para tarea-propia (default BACHE_MIN_SECONDS 600, NO sigue a
    * thresholdSeconds: la timeline pide threshold 0 para pintar micros pero
-   * el self sigue a 10 min — sub-threshold sigue siendo trabajo verde).
+   * el self sigue a 10 min - sub-threshold sigue siendo trabajo verde).
    */
   selfThresholdSeconds?: number
+  /**
+   * Tolerancia intra-tarea (modelo de planilla, 2026-11-13): el remanente de
+   * una tarea es `net − tolerancia`. `>= 600` → bache del remanente; `> 0` y
+   * `< 600` → exceso intra; `<= 0` → trabajo normal. Solo aplica a "En tarea";
+   * los huecos "Entre tareas" conservan su neto completo. Default 0 = sin
+   * cambio (comportamiento histórico).
+   */
+  intraToleranceSeconds?: number
   /** Set de view-keys justificadas (buildJustifiedGapKeys); null = sin descuento. */
   justifiedKeys?: ReadonlySet<string> | null
   /** YYYY-MM-DD ART para la view-key (requerido si hay justifiedKeys). */
@@ -1074,6 +1104,12 @@ export type BuildNetGapsResult = {
    * "Cambios de iniciativa".
    */
   coverageHits: NetGapCoverageHit[]
+  /**
+   * Remanente intra-tarea cuando hay `intraToleranceSeconds` y no llega a
+   * bache (`0 < net − M < 600`). Viaja ya neto (`alreadyNetted`), así el
+   * acumulador de exceso no le vuelve a aplicar el piso de tolerancia.
+   */
+  intraExcess: ExcessGapRange[]
 }
 
 /** Duración mínima para ser idle-cover: 60 min fijos (sin tuning p95). */
@@ -1250,13 +1286,16 @@ export function isSelfBache(
   interval: Pick<NetGapInput, "startMs" | "endMs" | "key" | "sessionSubmitsMs">,
   all: ReadonlyArray<Pick<NetGapInput, "startMs" | "endMs" | "key">>,
   thresholdSeconds: number = BACHE_MIN_SECONDS,
+  intraToleranceSeconds = 0,
 ): boolean {
   const { startMs, endMs } = interval
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false
   if (typeof interval.key === "string" && interval.key.startsWith(SHEETS_INITIATIVE_PREFIX)) return false
   if (isIdleSpan(interval, all)) return false
   if (hasSplitSession(interval)) return false
-  return netTaskSeconds(startMs, endMs) >= thresholdSeconds
+  const net = netTaskSeconds(startMs, endMs)
+  const effective = intraToleranceSeconds > 0 ? net - intraToleranceSeconds : net
+  return effective >= thresholdSeconds
 }
 
 /**
@@ -1442,6 +1481,14 @@ export function buildNetGaps(
 ): BuildNetGapsResult {
   const thresholdSeconds = opts?.thresholdSeconds ?? BACHE_MIN_SECONDS
   const selfThresholdSeconds = opts?.selfThresholdSeconds ?? BACHE_MIN_SECONDS
+  const defaultIntraToleranceSeconds = Math.max(0, Number(opts?.intraToleranceSeconds) || 0)
+  /**
+   * Tolerancia intra del intervalo: la propia (timeline unificada con varias
+   * iniciativas) o la global del builder. 0 = modelo histórico (tolerancia
+   * solo como piso, sin resta).
+   */
+  const intraToleranceOf = (interval: Pick<NetGapInput, "intraToleranceSeconds">): number =>
+    Math.max(0, Number(interval.intraToleranceSeconds ?? defaultIntraToleranceSeconds) || 0)
   const justifiedKeys = opts?.justifiedKeys ?? null
   const date = opts?.date ?? null
   const busy = opts?.busy ?? null
@@ -1464,6 +1511,7 @@ export function buildNetGaps(
     meetingWindows: [],
     productivityWindows: [],
     coverageHits: [],
+    intraExcess: [],
   }
   if (sortedInput.length === 0) return empty
   // Envolventes primero: una fila abierta mientras el agente hacía otras tareas
@@ -1484,6 +1532,7 @@ export function buildNetGaps(
     if (isIdleSpan(sorted[i], sorted)) idle.add(i)
   }
   const raw: NetGap[] = []
+  const intraExcess: ExcessGapRange[] = []
   const lunchWindows: BuildNetGapsResult["lunchWindows"] = []
   const breakWindows: BuildNetGapsResult["breakWindows"] = []
   const meetingWindows: BuildNetGapsResult["meetingWindows"] = []
@@ -1648,7 +1697,49 @@ export function buildNetGaps(
    * cubierto (prorrateo 2026-10-20); `pieces` = tramos no cubiertos para que
    * el render pinte una barra por pieza real.
    */
-  const pushSelf = (fromMs: number, toMs: number): void => {
+  /**
+   * Tramos del remanente intra: los primeros `tolerance` segundos netos son
+   * trabajo; el resto queda como cola. Mismo criterio que planilla
+   * (`intraRemainderRanges`): trabajo al inicio, remanente al final, y los
+   * rangos se calculan sobre el net REAL (post-almuerzo/breaks y post-reunión).
+   */
+  const intraRemainderPieces = (
+    pieces: ReadonlyArray<{ fromMs: number; toMs: number; seconds: number }>,
+    tolerance: number,
+  ): ExcessPiece[] => {
+    const busySec: Array<{ startSec: number; endSec: number }> = []
+    for (const window of busy ?? []) {
+      const fromSec = msToArtDaySeconds(window.fromMs)
+      const toSec = msToArtDaySeconds(window.toMs)
+      if (Number.isFinite(fromSec) && Number.isFinite(toSec) && toSec > fromSec) {
+        busySec.push({ startSec: fromSec, endSec: toSec })
+      }
+    }
+    const netRanges: ExcessPiece[] = []
+    for (const piece of pieces) {
+      const fromSec = msToArtDaySeconds(piece.fromMs)
+      const toSec = msToArtDaySeconds(piece.toMs)
+      if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || toSec <= fromSec) continue
+      netRanges.push(...subtractBusyRanges(fromSec, toSec, busySec))
+    }
+    const totalNet = netRanges.reduce((sum, range) => sum + (range.toSec - range.fromSec), 0)
+    if (totalNet <= tolerance) return []
+    let workLeft = Math.max(0, tolerance)
+    const out: ExcessPiece[] = []
+    for (const range of netRanges) {
+      const length = range.toSec - range.fromSec
+      if (workLeft >= length) {
+        workLeft -= length
+        continue
+      }
+      const start = range.fromSec + workLeft
+      workLeft = 0
+      if (range.toSec > start) out.push({ fromSec: start, toSec: range.toSec })
+    }
+    return out
+  }
+
+  const pushSelf = (fromMs: number, toMs: number, tolerance: number): void => {
     if (!(toMs > fromMs)) return
     const { pieces, lunch, breaks, cuts } = splitGapByWindows(fromMs, toMs)
     pushWindows(lunch, breaks)
@@ -1671,27 +1762,67 @@ export function buildNetGaps(
     }
     pushCoverageHits(coveredParts, fromMs, toMs)
     const net = netPieces.reduce((sum, piece) => sum + piece.seconds, 0)
-    if (net < selfThresholdSeconds) return
+    const selfSeconds = tolerance > 0 ? Math.max(0, net - tolerance) : net
     let justifiedSeconds = 0
     if (justifiedKeys && date) {
       const key = justifiedGapViewKey(date, artMsToHHMM(fromMs), artMsToHHMM(toMs))
-      if (justifiedKeys.has(key)) justifiedSeconds = net
+      if (justifiedKeys.has(key)) justifiedSeconds = selfSeconds
+    }
+    // Modelo intra (planilla, 2026-11-13): lo que queda tras restar M es el
+    // bache/cortito; si no llega al piso de 10 min viaja como exceso del
+    // remanente. Los primeros M segundos son trabajo (no generan gap).
+    if (tolerance > 0) {
+      if (selfSeconds <= 0) return
+      if (selfSeconds < selfThresholdSeconds) {
+        const ranges = intraRemainderPieces(netPieces, tolerance)
+        if (ranges.length > 0) {
+          intraExcess.push({
+            fromSec: msToArtDaySeconds(fromMs),
+            toSec: msToArtDaySeconds(toMs),
+            netSeconds: selfSeconds,
+            ranges,
+            alreadyNetted: true,
+          })
+        }
+        // También viaja al stream crudo para la timeline (el card muestra el
+        // remanente sobre el span de la tarea, igual que planilla). `counted`
+        // lo excluye por el piso de 10 min.
+        raw.push({
+          fromMs,
+          toMs,
+          seconds: selfSeconds,
+          justifiedSeconds,
+          coveredBySwitch: false,
+          kind: "self",
+          pieces: netPieces,
+          alreadyNetted: true,
+          ...(cuts.length > 0 ? { cuts: [...cuts.map((c) => c.reason)] } : null),
+        })
+        return
+      }
+    } else if (net < selfThresholdSeconds) {
+      return
     }
     const cutReasons = cuts.map((c) => c.reason)
     raw.push({
       fromMs,
       toMs,
-      seconds: net,
+      seconds: selfSeconds,
       justifiedSeconds,
       coveredBySwitch: false,
       kind: "self",
       pieces: netPieces,
+      ...(tolerance > 0 ? { alreadyNetted: true } : null),
       ...(cutReasons.length > 0 ? { cuts: [...cutReasons] } : null),
     })
   }
   const isSelfIdx = (i: number): boolean => {
     if (idle.has(i)) return false
-    return netTaskSeconds(sorted[i].startMs, sorted[i].endMs) >= selfThresholdSeconds &&
+    const tolerance = intraToleranceOf(sorted[i])
+    const net = netTaskSeconds(sorted[i].startMs, sorted[i].endMs)
+    const effective = tolerance > 0 ? net - tolerance : net
+    return effective > 0 &&
+      (tolerance > 0 || effective >= selfThresholdSeconds) &&
       !isIdleSpan(sorted[i], sorted) &&
       !hasSplitSession(sorted[i]) &&
       !(typeof sorted[i].key === "string" && (sorted[i].key as string).startsWith(SHEETS_INITIATIVE_PREFIX))
@@ -1700,8 +1831,8 @@ export function buildNetGaps(
   // Interior/self del primer intervalo (sin gap previo): idle → split,
   // self → single-entry, si no self → intra-candidato legacy.
   if (idle.has(0)) pushSplit(sorted[0].startMs, sorted[0].endMs, false)
-  else if (isSelfIdx(0)) pushSelf(sorted[0].startMs, sorted[0].endMs)
-  else if (shouldEmitIntraGap(sorted[0], sorted)) pushSplit(sorted[0].startMs, sorted[0].endMs, false)
+  else if (isSelfIdx(0)) pushSelf(sorted[0].startMs, sorted[0].endMs, intraToleranceOf(sorted[0]))
+  else if (intraToleranceOf(sorted[0]) === 0 && shouldEmitIntraGap(sorted[0], sorted)) pushSplit(sorted[0].startMs, sorted[0].endMs, false)
 
   let cursor = sorted[0].endMs
   let cursorKey: string | null = sorted[0].key ?? null
@@ -1748,8 +1879,8 @@ export function buildNetGaps(
     const covered = rawGap > 0 && currKey !== null && cursorKey !== null && currKey !== cursorKey
     if (rawGap > 0) pushSplit(cursor, curr.startMs, covered, covered && cursorKey !== null && currKey !== null ? transitionFor(cursorKey, currKey) : undefined)
     if (idle.has(i)) pushSplit(curr.startMs, curr.endMs, false)
-    else if (isSelfIdx(i)) pushSelf(curr.startMs, curr.endMs)
-    else if (shouldEmitIntraGap(curr, sorted)) pushSplit(curr.startMs, curr.endMs, false)
+    else if (isSelfIdx(i)) pushSelf(curr.startMs, curr.endMs, intraToleranceOf(curr))
+    else if (intraToleranceOf(curr) === 0 && shouldEmitIntraGap(curr, sorted)) pushSplit(curr.startMs, curr.endMs, false)
     const extended = curr.endMs > cursor
     cursor = Math.max(cursor, curr.endMs)
     // Solo el trabajo real mueve la iniciativa actual (los idle no cambian
@@ -1781,6 +1912,7 @@ export function buildNetGaps(
     meetingWindows,
     productivityWindows,
     coverageHits,
+    intraExcess,
   }
 }
 
@@ -1915,6 +2047,13 @@ export type TimelineOptions = TimelineJustifiedOptions & {
    * reunión. Ausente = comportamiento histórico intacto.
    */
   productivity?: ReadonlyArray<MeetingWindowMs> | null
+  /**
+   * Tolerancia intra de la iniciativa (modelo planilla, 2026-11-13): el
+   * remanente `net − M` viaja como gap/bache y los primeros M segundos de cada
+   * tarea cuentan como trabajo. Solo aplica a initiativas de plataforma (una
+   * por timeline); ausente/0 = comportamiento histórico.
+   */
+  intraToleranceSeconds?: number | null
 }
 
 /**
@@ -2082,6 +2221,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   }
   if (rows.length === 0) return empty
 
+  const intraToleranceSeconds = Math.max(0, Number(opts?.intraToleranceSeconds) || 0)
   const unique = dedupeDeliveries(rows)
   const withMs: Array<{
     row: T
@@ -2107,11 +2247,15 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     ({ row, startMs, endMs, sessionSubmitsMs }) => {
       const idle = isIdleSpan({ startMs, endMs }, allMs)
       const net = netTaskSeconds(startMs, endMs)
-      const self = isSelfBache(
-        { startMs, endMs, key: row.schema_id ?? null, sessionSubmitsMs },
-        allMs,
-        BACHE_MIN_SECONDS,
-      )
+      // Con tolerancia intra la fila NO es un bache entero: los primeros M
+      // segundos son trabajo y el remanente viaja como gap (modelo planilla).
+      const self =
+        intraToleranceSeconds === 0 &&
+        isSelfBache(
+          { startMs, endMs, key: row.schema_id ?? null, sessionSubmitsMs },
+          allMs,
+          BACHE_MIN_SECONDS,
+        )
       return {
         taskId: row.task_id,
         startIso: new Date(startMs).toISOString(),
@@ -2152,6 +2296,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     })),
     {
       thresholdSeconds: 0,
+      ...(intraToleranceSeconds > 0 ? { intraToleranceSeconds } : null),
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
       ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
       ...(opts?.productivity && opts.productivity.length > 0 ? { productivity: opts.productivity } : null),
@@ -2169,6 +2314,8 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     severity: getDayTimelineSeverity(g.seconds),
     coveredBySwitch: g.coveredBySwitch,
     kind: g.kind,
+    // Remanente intra ya neto (net − M): el motor de pausas no re-aplica el piso.
+    ...(g.alreadyNetted === true ? { alreadyNetted: true } : null),
     // Gate R4.3 del exceso (header + audits): el neto del hueco padre viaja
     // por tramo para que el tramo sub-10-min de un padre bache no aporte.
     ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
@@ -2282,7 +2429,15 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
   let workSeconds = 0
   for (let i = 0; i < withMs.length; i++) {
     const item = withMs[i]
-    if (intervals[i]?.isIdle === true || intervals[i]?.isBache === true) continue
+    if (intervals[i]?.isIdle === true) continue
+    // Tolerancia intra (planilla): los primeros M segundos netos de la tarea
+    // son trabajo y el remanente `net − M` ya viaja como gap. Sin tolerancia
+    // se conserva la regla histórica (self-bache completa fuera del trabajo).
+    if (intraToleranceSeconds > 0) {
+      workSeconds += Math.min(netTaskSeconds(item.startMs, item.endMs), intraToleranceSeconds)
+      continue
+    }
+    if (intervals[i]?.isBache === true) continue
     workSeconds += item.row.duration_seconds
   }
   // Cambio de iniciativa (2026-09-16): los gaps cubiertos por trabajo en OTRA
@@ -2526,6 +2681,13 @@ export type UnifiedTimelineOptions = TimelineJustifiedOptions & {
    * `coveredByInitiative` (gris, no bache). Ausente = sin cobertura.
    */
   externalWork?: ReadonlyArray<ExternalWorkInterval> | null
+  /**
+   * Tolerancia intra por iniciativa de plataforma (085: schema_id →
+   * max_gap_tolerance_seconds). La unificada mezcla varias iniciativas el
+   * mismo día y cada una resta su propio M; sin mapa = modelo histórico.
+   * Las filas de planilla no la usan (su M viaja por tarea).
+   */
+  supabaseTolerances?: ReadonlyMap<string, number> | null
 }
 
 /**
@@ -2557,6 +2719,11 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
   ]
   if (items.length === 0) return empty
   items.sort((a, b) => a.startMs - b.startMs)
+  const toleranceOfItem = (item: UnifiedInterval): number => {
+    if (item.source !== "supabase" || !item.initiativeKey) return 0
+    const value = opts?.supabaseTolerances?.get(item.initiativeKey)
+    return Math.max(0, Number(value) || 0)
+  }
 
   const switches = detectInitiativeSwitches(
     items.map((item) => ({
@@ -2571,7 +2738,13 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
     // Planilla no aplica el heurístico de idle (mismo guard que `buildNetGaps`).
     const idle = isSheetScaledItem(item) ? false : isIdleSpan(item, items)
     const netSec = netTaskSeconds(item.startMs, item.endMs)
-    const self = !idle && netSec >= BACHE_MIN_SECONDS &&
+    // Con tolerancia intra (plataforma) la fila no es un bache entero: los
+    // primeros M segundos son trabajo y el remanente viaja como gap.
+    const tolerance = toleranceOfItem(item)
+    const self =
+      tolerance === 0 &&
+      !idle &&
+      netSec >= BACHE_MIN_SECONDS &&
       !(typeof item.initiativeKey === "string" && item.initiativeKey.startsWith(SHEETS_INITIATIVE_PREFIX))
     return {
       taskId: item.taskId,
@@ -2600,6 +2773,7 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       source: item.source,
       initiativeName: item.initiativeName,
       ...(item.sessionSubmitsMs ? { sessionSubmitsMs: item.sessionSubmitsMs } : null),
+      ...(toleranceOfItem(item) > 0 ? { intraToleranceSeconds: toleranceOfItem(item) } : null),
     })),
     {
       thresholdSeconds: 0,
@@ -2662,6 +2836,8 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
       coverFromName,
       coverToName,
       kind: g.kind,
+      // Remanente intra ya neto (net − M): el motor de pausas no re-aplica el piso.
+      ...(g.alreadyNetted === true ? { alreadyNetted: true } : null),
       // Gate R4.3 del exceso (igual que buildDayTimeline).
       ...(g.parentNetSeconds !== undefined ? { parentNetSeconds: g.parentNetSeconds } : null),
       // Identidad del hueco padre (ver buildDayTimeline).
@@ -2839,7 +3015,15 @@ export function buildUnifiedDayTimeline(input: UnifiedDayInput, opts?: UnifiedTi
   let workSeconds = 0
   for (let i = 0; i < items.length; i++) {
     const item = items[i]
-    if (intervals[i]?.isIdle === true || intervals[i]?.isBache === true) continue
+    if (intervals[i]?.isIdle === true) continue
+    // Plataforma con tolerancia intra: los primeros M segundos netos son
+    // trabajo; el remanente `net − M` ya viaja como gap (modelo planilla).
+    const tolerance = toleranceOfItem(item)
+    if (tolerance > 0) {
+      workSeconds += Math.min(netTaskSeconds(item.startMs, item.endMs), tolerance)
+      continue
+    }
+    if (intervals[i]?.isBache === true) continue
     // Modelo baches-overtime-in-tarea 2026-09-30: la fila de planilla aporta
     // `min(net, M)` (no el span crudo); su remanente ya viaja como gap arriba.
     workSeconds += item.workSeconds

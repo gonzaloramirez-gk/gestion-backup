@@ -269,7 +269,9 @@ async function ReportSection({
   // Encabezado del día (decisión 2026-09): promedio DEL DÍA EN VISTA con
   // TODOS los usuarios del día (sin filtro de célula), derivado de las
   // entregas scoped YA cargadas (0 agregación histórica, 0 queries nuevas).
-  const dayHeaders = Object.fromEntries(headersFromDeliveries(scoped.scopedDeliveries, scoped.matches))
+  const dayHeaders = Object.fromEntries(
+    headersFromDeliveries(scoped.scopedDeliveries, scoped.matches, supabaseToleranceSeconds),
+  )
   return (
     <SeguimientoRangeReport
       range={range}

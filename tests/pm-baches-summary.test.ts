@@ -50,8 +50,8 @@ function makeTask(input: {
   const excessByPeriod = input.excessByPeriod ?? []
   const totals = summarizeBacheTotals({
     baches: input.baches,
-    excessByPeriod: excessByPeriod.map((bucket) => ({ seconds: bucket.seconds })),
-    justifiedExcessSeconds: 0,
+    excessByPeriod,
+    justifiedExcessSeconds: excessByPeriod.reduce((sum, bucket) => sum + bucket.justifiedSeconds, 0),
   })
   return {
     taskId: input.taskId,
@@ -266,7 +266,7 @@ describe("buildPmBacheSummary — el exceso entra al neto", () => {
               taskId: "t1",
               taskTitle: "Planilla A",
               baches: [],
-              excessByPeriod: [{ date: "2026-09-16", period: "morning", seconds: 30 * 60 }],
+              excessByPeriod: [{ date: "2026-09-16", period: "morning", seconds: 30 * 60, justifiedSeconds: 0 }],
             }),
           ],
         }),
@@ -323,5 +323,37 @@ describe("buildPmBacheSummary — ranking y mapeo de identidad", () => {
     const supaRow = summary.topBaches.find((row) => row.taskId === "supabase:sch-1")
     assert.equal(supaRow?.memberId, "")
     assert.equal(supaRow?.personId, "person-juan")
+  })
+})
+
+describe("top de baches: el exceso justificado no cuenta como pendiente (2026-11-18)", () => {
+  it("Alejo Ferrari: 105' de inactividad con 13' reales sin justificar", () => {
+    const date = "2026-11-18"
+    const task = makeTask({
+      taskId: "planilla-alejo",
+      taskTitle: "Search New Selection Legacy",
+      baches: [{ date, from: "15:53", to: "16:23", seconds: 13 * 60 }],
+      excessByPeriod: [
+        { date, period: "morning", seconds: 51 * 60, justifiedSeconds: 51 * 60 },
+        { date, period: "afternoon", seconds: 41 * 60, justifiedSeconds: 41 * 60 },
+      ],
+    })
+    const groups = [
+      makeGroup("Celula 4", [
+        makePerson({ key: "person-alejo", displayName: "Alejo Ferrari", tasks: [task] }),
+      ]),
+    ]
+    const summary = buildPmBacheSummary(
+      groups,
+      new Map(),
+      new Map([["person-alejo", "member-alejo"]]),
+    )
+    const row = summary.topBaches[0]
+    assert.ok(row)
+    // El bug mostraba 105' (bache + exceso) como "sin justificar" porque el
+    // exceso justificado se pasaba en 0 al neto del día.
+    assert.equal(row.minutes, 105, "inactividad total del día")
+    assert.equal(row.unjustifiedMinutes, 13, "solo el bache sin justificar")
+    assert.equal(row.justifiedMinutes, 92, "las dos ventanas de exceso justificadas")
   })
 })

@@ -124,18 +124,18 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.ok(entry)
 
     assert.equal(entry.bacheCount, 0, "ningún hueco llega a 10 min (R6.3)")
-    assert.equal(entry.excessSeconds, 3600)
-    assert.equal(entry.totalSeconds, 3600, "total = bache + exceso (R6.1)")
-    assert.equal(entry.netSeconds, 3600)
-    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 3600 }])
-    assert.equal(person.excessSeconds, 3600)
+    assert.equal(entry.excessSeconds, 5400)
+    assert.equal(entry.totalSeconds, 5400, "total = bache + exceso (R6.1)")
+    assert.equal(entry.netSeconds, 5400)
+    assert.deepEqual(entry.excessByPeriod, [{ date: DATE, period: "morning", seconds: 5400, justifiedSeconds: 0 }])
+    assert.equal(person.excessSeconds, 5400)
   })
 
   it("regresión multi-día: el exceso de plataforma acumula TODAS las fechas del rango (R2/R6.1)", async () => {
     await seedUser("u-alfa", "alfa", "Alfa")
     await seedPerson("juan.munoz", "Juan Muñoz", "juan.munoz@grupokelsoft.com")
     await seedMember("u-alfa", "Juan Muñoz")
-    // MISMO patrón (10 huecos de 9 min → tope 60 min) en DOS días del rango.
+    // MISMO patrón (10 huecos de 9 min = 90 min) en DOS días del rango.
     await seedCanonicalSupabase("s1", "juan.munoz", 600, [25, 26])
 
     const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
@@ -145,15 +145,15 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
 
     assert.equal(entry.bacheCount, 0)
     // Antes del fix, el mapa de fechas de la (persona, tarea) se REEMPLAZABA
-    // por el del último día: 3600 en vez de 7200.
-    assert.equal(entry.excessSeconds, 7200, "el exceso suma los dos días, no solo el último")
-    assert.equal(entry.totalSeconds, 7200, "total = bache + exceso (R6.1)")
-    assert.equal(entry.netSeconds, 7200)
+    // por el del último día: 5400 en vez de 10800.
+    assert.equal(entry.excessSeconds, 10800, "el exceso suma los dos días, no solo el último")
+    assert.equal(entry.totalSeconds, 10800, "total = bache + exceso (R6.1)")
+    assert.equal(entry.netSeconds, 10800)
     assert.deepEqual(entry.excessByPeriod, [
-      { date: "2026-08-25", period: "morning", seconds: 3600 },
-      { date: "2026-08-26", period: "morning", seconds: 3600 },
+      { date: "2026-08-25", period: "morning", seconds: 5400, justifiedSeconds: 0 },
+      { date: "2026-08-26", period: "morning", seconds: 5400, justifiedSeconds: 0 },
     ])
-    assert.equal(person.excessSeconds, 7200)
+    assert.equal(person.excessSeconds, 10800)
   })
 
   it("cero doble conteo: un hueco de 10 min es bache y aporta 0 exceso", async () => {
@@ -186,9 +186,14 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.ok(entry)
 
     assert.equal(entry.bacheCount, 1)
-    assert.equal(entry.totalSeconds, 10 * 60)
-    assert.equal(entry.excessSeconds, 0)
-    assert.deepEqual(entry.excessByPeriod, [])
+    // Modelo intra (2026-11-13, M=120): el hueco entre tareas de 10 min sigue
+    // siendo bache completo (600 s); cada tarea de 5 min aporta su remanente
+    // `300 − 120 = 180 s` como cortito. Total = bache + exceso.
+    assert.equal(entry.totalSeconds, 10 * 60 + 2 * 180)
+    assert.equal(entry.excessSeconds, 2 * 180)
+    assert.deepEqual(entry.excessByPeriod, [
+      { date: DATE, period: "morning", seconds: 2 * 180, justifiedSeconds: 0 },
+    ])
   })
 
   it("una persona con SOLO exceso de plataforma se lista (R9.2)", async () => {
@@ -219,9 +224,10 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const groups = (await getSupervisorBachesOverview("u-alfa", WEEK_FROM, WEEK_TO)).groups
     const person = personOf(groups, "Pedro Sosa")
     assert.equal(person.bacheCount, 0)
-    // Modelo cortito (2026-09-30): el hueco de 9 min (> M = 2 min y < 10 min)
-    // aporta G COMPLETO = 9 min por hueco, uno por período.
-    assert.equal(person.excessSeconds, 9 * 60 + 9 * 60)
+    // Modelo intra (2026-11-13, M=120): cada tarea de 5 min aporta 180 s de
+    // remanente y cada hueco de 9 min aporta G completo (540 s). Por período:
+    // 2 tareas (360) + 1 hueco (540) = 900 s; dos períodos = 1800 s.
+    assert.equal(person.excessSeconds, 2 * (2 * 180 + 9 * 60))
     assert.equal(person.totalSeconds, person.excessSeconds)
   })
 
@@ -261,7 +267,7 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     assert.ok(sheets && platform)
 
     assert.equal(sheets.excessSeconds, platform.excessSeconds, "mismo input → mismos números (R9.1)")
-    assert.equal(sheets.excessSeconds, 3600)
+    assert.equal(sheets.excessSeconds, 5400)
     assert.deepEqual(sheets.excessByPeriod, platform.excessByPeriod)
   })
 
@@ -300,7 +306,7 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const platform = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(sheets && platform)
 
-    assert.equal(sheets.excessSeconds, 7200, "planilla suma los dos días")
+    assert.equal(sheets.excessSeconds, 10800, "planilla suma los dos días sin tope")
     assert.equal(sheets.excessSeconds, platform.excessSeconds, "mismo input multi-día → mismos números (R9.1)")
     assert.deepEqual(sheets.excessByPeriod, platform.excessByPeriod)
   })
@@ -339,9 +345,10 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     const person = personOf(groups, "Ana Gómez")
     const s1 = person.tasks.find((entry) => entry.taskId === "supabase:s1")
     assert.ok(s1)
-    // Modelo cortito (2026-09-30): SOLO el hueco B aporta, con su 4 min
-    // COMPLETOS (> M = 2 min, < 10 min; el A está cubierto).
-    assert.equal(s1.excessSeconds, 4 * 60)
+    // Modelo intra (2026-11-13, M=120): las tareas de 5 min aportan 180 s cada
+    // una; la que pisa el trabajo de s2 pierde su remanente por la cobertura, y
+    // el hueco B (4 min, sin cobertura) aporta 240 s. Total = 180 + 240 + 180.
+    assert.equal(s1.excessSeconds, 600)
   })
 
   it("regresión multi-día con bucket PARCIAL: plataforma == planilla == persistido (R2/R6.1/R9.1)", async () => {
@@ -418,13 +425,13 @@ describe("overview — exceso de plataforma (R9.1/R9.2)", () => {
     // El bug multiplicaba el bucket parcial por los 2 días de actividad → 3600.
     assert.equal(platform.excessSeconds, 2700, "el día parcial NO se multiplica por los días de actividad")
     assert.equal(platform.totalSeconds, 2700, "total = bache + exceso (R6.1)")
-    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700 }])
+    assert.deepEqual(platform.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700, justifiedSeconds: 0 }])
     // Paridad (2026-09-30): MISMA regla en ambas fuentes → la planilla da el
     // mismo cortito inter (5 × 540 = 2700); la fila larga del 08-26 (45 min,
     // remanente ≥ 600) es un BACHE intra, no exceso.
     assert.equal(sheets.excessSeconds, 2700, "planilla: INTER cortito = G completo (5 × 540)")
     assert.equal(sheets.excessSeconds, platform.excessSeconds, "planilla == plataforma (R9.1)")
-    assert.deepEqual(sheets.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700 }])
+    assert.deepEqual(sheets.excessByPeriod, [{ date: "2026-08-25", period: "morning", seconds: 2700, justifiedSeconds: 0 }])
 
     // Persistido (082): el fold del agregado da el MISMO número.
     await recomputeDeliveryDaily("s1", ["2026-08-25", "2026-08-26"])

@@ -411,13 +411,13 @@ describe("mergeBacheGroups — reconstrucción exacta de clamps", () => {
     // lo importante es que el neto sale del clamp GLOBAL sobre los buckets
     // mergeados, no de sumar valores ya clampados por chunk.
     const chunkA = group(null, [
-      person("p1", [task("tA", { excessByPeriod: [{ date: "2026-09-01", period: "morning", seconds: 600 }] })]),
+      person("p1", [task("tA", { excessByPeriod: [{ date: "2026-09-01", period: "morning", seconds: 600, justifiedSeconds: 0 }] })]),
     ])
     const chunkB = group(null, [
       person("p1", [
         task("tA", {
           justifiedExcessSeconds: 500,
-          excessByPeriod: [{ date: "2026-09-02", period: "morning", seconds: 500 }],
+          excessByPeriod: [{ date: "2026-09-02", period: "morning", seconds: 500, justifiedSeconds: 0 }],
         }),
       ]),
     ])
@@ -490,12 +490,12 @@ describe("mergeBacheGroups — reconstrucción exacta de clamps", () => {
     const day = "2026-09-01"
     const chunkA = group(null, [
       person("p1", [
-        task("tA", { excessByPeriod: [{ date: day, period: "afternoon", seconds: 300 }] }),
+        task("tA", { excessByPeriod: [{ date: day, period: "afternoon", seconds: 300, justifiedSeconds: 0 }] }),
       ]),
     ])
     const chunkB = group(null, [
       person("p1", [
-        task("tA", { excessByPeriod: [{ date: day, period: "morning", seconds: 500 }] }),
+        task("tA", { excessByPeriod: [{ date: day, period: "morning", seconds: 500, justifiedSeconds: 0 }] }),
       ]),
     ])
     const merged = mergeBacheGroups([[chunkA], [chunkB]])

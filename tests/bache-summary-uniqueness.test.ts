@@ -57,7 +57,7 @@ describe("unicidad — fixture dorado por ambas rutas", () => {
 
     // Ruta SEGUIMIENTO: exactamente lo que hace `buildDailyReport` con la
     // timeline (threshold 0 para el render) + el piso aplicado al consumir.
-    const timeline = buildDayTimeline(rows, { date: DATE })
+    const timeline = buildDayTimeline(rows, { date: DATE, intraToleranceSeconds: SUPABASE_TOLERANCE })
     const seguimiento = summarizeBacheTotals({
       baches: timeline.gaps
         .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
@@ -83,20 +83,22 @@ describe("unicidad — fixture dorado por ambas rutas", () => {
 
     // Paridad entre rutas.
     assert.deepEqual(overview, seguimiento)
-    // Números dorados: gap 15 min + self 10 min = 25 min de bache, 0 exceso acá.
-    assert.equal(overview.bacheSeconds, 25 * 60)
-    assert.equal(overview.netSeconds, 25 * 60)
-    assert.equal(overview.bacheCount, 2)
-    assert.equal(overview.netCount, 2)
-    // El exceso del día (9 min = G completo, modelo 2026-09-30) lo extrae la
-    // MISMA capa compartida.
-    assert.equal(day.excessByPeriod.find((bucket) => bucket.period === "morning")?.excessSeconds, 9 * 60)
+    // Números dorados (modelo intra 2026-11-13, M=120): el gap de 15 min es
+    // bache completo; el self de 10 min aporta su remanente `600 − 120 = 480 s`
+    // como cortito, no como bache.
+    assert.equal(overview.bacheSeconds, 15 * 60)
+    assert.equal(overview.netSeconds, 15 * 60)
+    assert.equal(overview.bacheCount, 1)
+    assert.equal(overview.netCount, 1)
+    // El exceso del día: remanente intra (480 s) + cortito inter de 9 min
+    // (540 s, tramo completo) = 1020 s en el período mañana.
+    assert.equal(day.excessByPeriod.find((bucket) => bucket.period === "morning")?.excessSeconds, 480 + 540)
   })
 
   it("el net de seguimiento no cambia: aggregateMemberDeliveries == capa compartida", () => {
     const rows = goldenDayRows()
-    const stats = aggregateMemberDeliveries(rows)
-    const timeline = buildDayTimeline(rows, { date: DATE })
+    const stats = aggregateMemberDeliveries(rows, undefined, SUPABASE_TOLERANCE)
+    const timeline = buildDayTimeline(rows, { date: DATE, intraToleranceSeconds: SUPABASE_TOLERANCE })
     const shared = summarizeBacheTotals({
       baches: timeline.gaps
         .filter((gap) => gap.seconds >= BACHE_MIN_SECONDS)
@@ -105,7 +107,7 @@ describe("unicidad — fixture dorado por ambas rutas", () => {
       justifiedExcessSeconds: 0,
     })
     assert.equal(stats.baches, shared.bacheSeconds)
-    assert.equal(stats.baches, 25 * 60)
+    assert.equal(stats.baches, 15 * 60)
   })
 })
 

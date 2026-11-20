@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import { requirePm } from "@/lib/auth-guard";
 import { todayISO } from "@/lib/domain/date";
 import {
@@ -17,6 +18,17 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+/**
+ * Mismo overview global para todas las PM: el cálculo (entregas del rango +
+ * planillas + cobertura + exceso) se comparte 60 s entre visitas. El sync de
+ * plataforma corre cada ~10 min, así que el TTL no cambia la lectura de negocio.
+ */
+const getCachedPmBachesOverview = unstable_cache(
+  (desde: string, hasta: string) => getPmBachesOverview(desde, hasta),
+  ["pm-baches-overview"],
+  { revalidate: 60 },
+);
+
 type Props = {
   searchParams: Promise<{ periodo?: string; ref?: string; desde?: string; hasta?: string; celula?: string }>;
 };
@@ -29,7 +41,7 @@ export default async function PmBachesPage({ searchParams }: Props) {
   // ?celula= desconocida/vacía → Todas (nunca una página vacía errónea).
   const celulas = await listCelulas();
   const celula = resolveBachesCelula(params.celula, celulas);
-  const allGroups = await getPmBachesOverview(range.desde, range.hasta);
+  const allGroups = await getCachedPmBachesOverview(range.desde, range.hasta);
   // Célula elegida → filtro que preserva el agrupado (orden y subtotales).
   // "Todas las células" → ranking plano global DESC (neto, bacheCount)
   // en un grupo sintético; [] sin personas para reusar el empty de la vista.

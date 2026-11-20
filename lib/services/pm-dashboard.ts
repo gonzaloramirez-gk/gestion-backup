@@ -1098,10 +1098,10 @@ export type PmBacheTaskMeta = { title: string; celula: string | null }
  * - `unjustifiedMinutes` = neto pendiente canónico (`netSeconds`), con el piso
  *   de 10′ aplicado al residuo de cada ventana y el exceso pendiente.
  *
- * Limitación documentada: la justificación de EXCESO no viaja por día en el
- * agregado canónico (`BacheTaskEntry` la expone por tarea, no por fecha), así
- * que las filas por día del top no descuentan ese aporte; los totales por
- * tarea/persona y el KPI sí lo hacen (salen del `netSeconds` exacto).
+ * El justificado del EXCESO viaja por bucket (`BacheExcessPeriod.justifiedSeconds`)
+ * desde 2026-11-18: antes `dayTotals` lo pasaba en 0 y el top mostraba como
+ * pendientes minutos de exceso que ya estaban justificados (el modal sí los
+ * descontaba, porque recalcula por ventana).
  */
 export function buildPmBacheSummary(
   groups: BacheCelulaGroup[],
@@ -1124,12 +1124,25 @@ export function buildPmBacheSummary(
    * justificación de exceso se pasa en 0: no es atribuible por día en el
    * agregado (ver nota del contrato).
    */
-  const dayTotals = (task: BacheTaskEntry, date: string) =>
-    summarizeBacheTotals({
+  /**
+   * Totales del día para el top del PM.
+   *
+   * El exceso trae su justificado por bucket: si se pasa 0, `netSeconds` cuenta
+   * como pendiente todo el exceso aunque esté justificado, y el top muestra
+   * minutos sin justificar que no existen (el modal sí los descuenta). Bug
+   * reportado 2026-11-18: Alejo Ferrari 105' cuando el bache real era 13'.
+   */
+  const dayTotals = (task: BacheTaskEntry, date: string) => {
+    const dayExcess = task.excessByPeriod.filter((bucket) => bucket.date === date)
+    return summarizeBacheTotals({
       baches: task.baches.filter((bache) => bache.date === date),
-      excessByPeriod: task.excessByPeriod.filter((bucket) => bucket.date === date).map((bucket) => ({ seconds: bucket.seconds })),
-      justifiedExcessSeconds: 0,
+      excessByPeriod: dayExcess,
+      justifiedExcessSeconds: dayExcess.reduce(
+        (sum, bucket) => sum + (bucket.justifiedSeconds ?? 0),
+        0,
+      ),
     })
+  }
 
   let totalNetSeconds = 0
   const gapsByTask = new Map<string, { title: string; celula: string | null; seconds: number }>()
@@ -1196,7 +1209,7 @@ export function buildPmBacheSummary(
             taskId: task.taskId,
             title: task.taskTitle,
             minutes: bacheMinutes(day.bacheSeconds + day.excessSeconds),
-            justifiedMinutes: bacheMinutes(day.justifiedSeconds),
+            justifiedMinutes: bacheMinutes(day.justifiedSeconds + day.justifiedExcessSeconds),
             unjustifiedMinutes: bacheMinutes(day.netSeconds),
             date,
           })

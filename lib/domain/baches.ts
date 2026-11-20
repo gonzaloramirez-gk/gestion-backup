@@ -542,8 +542,9 @@ export function overlapMeetingMs(
 //
 // Qué resuelve: hace visible la inactividad SUB-10-min. Una pieza < 10 min
 // (BACHE_MIN_SECONDS) que supera el máximo tolerable por tarea aporta
-// `max(0, pieza − tolerancia)` como EXCESO, acumulado por período (mañana
-// 09:15–13:00 / tarde 14:00–17:00 ART), capeado a 1 h por período.
+// `max(0, pieza - tolerancia)` como EXCESO, acumulado por período (mañana
+// 09:15-13:00 / tarde 14:00-17:00 ART). Sin tope: todo lo que cae en el
+// período suma (decisión 2026-11-19).
 //
 // Regla DURA (cero doble conteo, R4): una pieza ≥ 10 min ES un bache y aporta
 // 0 exceso; el exceso nunca re-cuenta segundos ya contados como bache.
@@ -553,9 +554,6 @@ export function overlapMeetingMs(
 
 /** Período de jornada donde acumula el exceso. */
 export type ExcessPeriod = "morning" | "afternoon"
-
-/** Tope de exceso por (persona, tarea, período, fecha): 1 hora. */
-export const EXCESS_CAP_SEC = 3600
 
 /**
  * Máximo tolerable de PLATAFORMA (Supabase), en segundos (rework-baches F6.5).
@@ -600,7 +598,7 @@ export function excessPeriodOfSecondsOfDay(sec: number): ExcessPeriod | null {
 /** Tramo de un hueco, en segundos desde medianoche ART (borde = no cuenta). */
 export type ExcessPiece = { fromSec: number; toSec: number }
 
-/** Acumulado de exceso de un período (tope EXCESS_CAP_SEC ya aplicado). */
+/** Acumulado de exceso de un período (sin tope desde 2026-11-19). */
 export type ExcessBucket = { period: ExcessPeriod; excessSeconds: number }
 
 /**
@@ -963,10 +961,10 @@ export function netRangesAfterPausesSec(
  * cada tramo contribuye sus segundos NETOS COMPLETOS. La tolerancia M NO se
  * resta en el aporte: es solo el PISO de clasificación del hueco padre
  * (`G <= M` es transición normal; `M < G < 600` es cortito y aporta `G`). El
- * caller pre-clasifica (intra `net − M`, inter/platform `M < G < 600`), así
+ * caller pre-clasifica (intra `net - M`, inter/platform `M < G < 600`), así
  * que acá se conserva el walk de pausas por tramo
- * (`netRangesAfterPausesSec`), la partición por período y el tope de 1 h sin
- * arrastre. Devuelve SIEMPRE ambos períodos.
+ * (`netRangesAfterPausesSec`), la partición por período y la suma sin tope.
+ * Devuelve SIEMPRE ambos períodos.
  */
 export function accumulateFullExcessByPeriod(pieces: readonly ExcessPiece[]): ExcessBucket[] {
   const totals: Record<ExcessPeriod, number> = { morning: 0, afternoon: 0 }
@@ -983,7 +981,7 @@ export function accumulateFullExcessByPeriod(pieces: readonly ExcessPiece[]): Ex
   }
   return EXCESS_PERIODS_SEC.map((period) => ({
     period: period.period,
-    excessSeconds: Math.min(totals[period.period], EXCESS_CAP_SEC),
+    excessSeconds: totals[period.period],
   }))
 }
 
@@ -1020,6 +1018,11 @@ export type ExcessGapRange = {
   netSeconds: number
   /** Tramos netos post-pausas/post-reuniones (`netRangesOfGapSec`). */
   ranges: readonly ExcessPiece[]
+  /**
+   * Ya viene neto de tolerancia (remanente intra `net − M`): no se le vuelve
+   * a aplicar el piso M al acumular. Solo lo setea el modelo intra.
+   */
+  alreadyNetted?: boolean
 }
 
 /**
@@ -1047,6 +1050,8 @@ export type CortitoAccumulateOptions = {
 export type CortitoGapInput = {
   netSeconds: number
   ranges: readonly ExcessPiece[]
+  /** Remanente intra ya neto: no re-aplicar el piso M. */
+  alreadyNetted?: boolean
 }
 
 /** M válido (> 0 y finito) o null (sin piso) — evita repetir el guard. */
@@ -1064,7 +1069,7 @@ function cortitoFloorSeconds(maxToleranceSeconds: number | null | undefined): nu
  */
 function cortitoRangesOfGap(gap: CortitoGapInput, floorSeconds: number | null): ExcessPiece[] {
   if (!Number.isFinite(gap.netSeconds) || gap.netSeconds >= BACHE_MIN_SECONDS) return []
-  if (floorSeconds !== null && gap.netSeconds <= floorSeconds) return []
+  if (gap.alreadyNetted !== true && floorSeconds !== null && gap.netSeconds <= floorSeconds) return []
   const ranges: ExcessPiece[] = []
   for (const range of gap.ranges) {
     if (range.toSec > range.fromSec) ranges.push(range)
@@ -1129,10 +1134,10 @@ export function accumulateCortitoBucketsForGaps(
 }
 
 /**
- * Segundos de exceso justificables de un período (O2): `min(wall, bucket)` —
- * el tope de 1 h del bucket limita la justificación, así el pendiente nunca
- * queda negativo. `wallMinutes` es lo que pidió el slider; `bucketSeconds` el
- * exceso acumulado del período (ya capeado).
+ * Segundos de exceso justificables de un período (O2): `min(wall, bucket)`.
+ * `wallMinutes` es lo que pidió el slider; `bucketSeconds` el exceso acumulado
+ * del período. Como el bucket dejó de estar capeado (2026-11-19), este clamp
+ * es lo único que evita justificar más que el exceso real.
  */
 export function clampedExcessJustificationSeconds(wallMinutes: number, bucketSeconds: number): number {
   if (!Number.isFinite(wallMinutes) || !Number.isFinite(bucketSeconds)) return 0

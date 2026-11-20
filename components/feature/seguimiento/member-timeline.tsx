@@ -115,6 +115,8 @@ export function timelineGapPaint(gap: {
   seconds?: number | null
   /** Máximo tolerable de la vista (el mismo `toleranceSeconds` del timeline). */
   toleranceSeconds?: number | null
+  /** Remanente intra ya neto: el piso no se re-aplica (piso 0). */
+  alreadyNetted?: boolean | null
 }): { label: string; bg: string; text: string; bar: string; border: string } {
   if (gap.justified === true) {
     return {
@@ -140,7 +142,8 @@ export function timelineGapPaint(gap: {
     typeof gap.toleranceSeconds === "number" &&
     Number.isFinite(gap.toleranceSeconds)
   ) {
-    const kind = classifyPieceSeconds(gap.seconds, gap.toleranceSeconds)
+    const floor = gap.alreadyNetted === true ? 0 : gap.toleranceSeconds
+    const kind = classifyPieceSeconds(gap.seconds, floor)
     const meta = kind === "ignored" ? GAP_META.micro : kind === "excess" ? GAP_META.descanso : GAP_META["descanso-largo"]
     return { label: meta.label, bg: meta.bg, text: meta.text, bar: meta.bar, border: "" }
   }

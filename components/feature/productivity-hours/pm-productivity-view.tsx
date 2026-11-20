@@ -27,7 +27,7 @@ import type {
 } from "@/lib/services/productivity-hours-dashboard";
 import { toArgTime } from "@/lib/domain/date";
 
-const PRIMARY = "var(--primary)";
+const PRODUCTIVITY = "#8b5cf6" // violet-500: color propio de la feature;
 
 function formatMinutes(seconds: number): string {
   const minutes = Math.round(seconds / 60);
@@ -91,7 +91,7 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
           className="pointer-events-none absolute inset-0 opacity-70"
           style={{
             background:
-              "radial-gradient(28rem 18rem at 0% 0%, color-mix(in oklab, var(--primary) 14%, transparent), transparent 70%)",
+              "radial-gradient(28rem 18rem at 0% 0%, color-mix(in oklab, #8b5cf6 16%, transparent), transparent 70%)",
           }}
         />
         <div className="relative flex flex-wrap items-end justify-between gap-6">
@@ -100,11 +100,11 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
             <div className="mt-1 flex items-center gap-3">
               <span className="relative flex size-3">
                 {t.activeNow > 0 ? (
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-primary/60" />
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-violet-500/60" />
                 ) : null}
                 <span
                   className={
-                    t.activeNow > 0 ? "relative inline-flex size-3 rounded-full bg-primary" : "relative inline-flex size-3 rounded-full bg-muted-foreground/40"
+                    t.activeNow > 0 ? "relative inline-flex size-3 rounded-full bg-violet-500" : "relative inline-flex size-3 rounded-full bg-muted-foreground/40"
                   }
                 />
               </span>
@@ -117,7 +117,7 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
                 {activePeople.map((person) => (
                   <span
                     key={person.id}
-                    className="rounded-full bg-primary/12 px-2.5 py-1 text-xs font-medium text-primary"
+                    className="rounded-full bg-violet-500/10 px-2.5 py-1 text-xs font-medium text-violet-600 dark:text-violet-300"
                   >
                     {person.name}
                     {person.celula ? ` · C${person.celula}` : ""}
@@ -169,14 +169,14 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
                   key={day.date}
                   className={
                     day.isToday
-                      ? "border-b border-primary/40 px-1 pb-1.5 text-center"
+                      ? "border-b border-violet-500/40 px-1 pb-1.5 text-center"
                       : "border-b border-border/50 px-1 pb-1.5 text-center"
                   }
                 >
                   <p className={day.isWeekend ? "text-[10px] uppercase text-muted-foreground/60" : "text-[10px] uppercase text-muted-foreground"}>
                     {day.weekday}
                   </p>
-                  <p className={day.isToday ? "text-sm font-semibold text-primary" : "text-sm font-medium text-foreground"}>
+                  <p className={day.isToday ? "text-sm font-semibold text-violet-400" : "text-sm font-medium text-foreground"}>
                     {day.label}
                   </p>
                 </div>
@@ -191,10 +191,10 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
 
         <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-1.5 w-5 rounded-full bg-primary" /> tramo declarado
+            <span className="inline-block h-1.5 w-5 rounded-full bg-violet-500" /> tramo declarado
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block size-1.5 animate-pulse rounded-full bg-primary" /> abierto ahora
+            <span className="inline-block size-1.5 animate-pulse rounded-full bg-violet-500" /> abierto ahora
           </span>
           <span>Celda vacía = no usó el modo ese día.</span>
         </div>
@@ -202,10 +202,10 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
 
       <div className="grid gap-3 lg:grid-cols-2">
         <Card title="Minutos declarados por día" hint="Suma de todos los tramos del día.">
-          <MonoRoundedLineChart data={data.perDay} colors={[PRIMARY]} height={190} />
+          <MonoRoundedLineChart data={data.perDay} colors={[PRODUCTIVITY]} height={190} />
         </Card>
         <Card title="Hora de inicio" hint="Cuándo encienden el modo (bloques de 2 h).">
-          <MonoRoundedBarChart data={data.startHours} colors={[PRIMARY]} seriesName="Activaciones" height={190} />
+          <MonoRoundedBarChart data={data.startHours} colors={[PRODUCTIVITY]} seriesName="Activaciones" height={190} />
         </Card>
       </div>
 
@@ -213,7 +213,7 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
         <Card title="Minutos por célula" hint="Comparación del tiempo declarado en el rango.">
           <MonoRoundedBarChart
             data={data.perCelula}
-            colors={[PRIMARY]}
+            colors={[PRODUCTIVITY]}
             seriesName="Minutos"
             layout="horizontal"
             height={190}
@@ -289,7 +289,7 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
                   <span
                     className={
                       person.active
-                        ? "rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
+                        ? "rounded-full bg-violet-500/10 px-2 py-0.5 text-xs font-medium text-violet-600 dark:text-violet-300"
                         : "text-xs text-muted-foreground"
                     }
                   >
@@ -331,7 +331,7 @@ function PersonRow({
             {person.activations} act. · {formatMinutes(person.declaredSeconds)}
           </p>
         </div>
-        {person.active ? <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" /> : null}
+        {person.active ? <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-violet-500" /> : null}
       </div>
       {days.map((day) => {
         const cell = person.days.find((entry) => entry.date === day.date);
@@ -341,7 +341,7 @@ function PersonRow({
             key={`${person.id}-${day.date}`}
             className={
               day.isToday
-                ? "border-b border-border/40 bg-primary/[0.04] px-1 py-2"
+                ? "border-b border-border/40 bg-violet-500/[0.04] px-1 py-2"
                 : "border-b border-border/40 px-1 py-2"
             }
           >
@@ -352,8 +352,8 @@ function PersonRow({
                   title={`${block.label} · ${formatMinutes(block.seconds)}`}
                   className={
                     block.open
-                      ? "absolute inset-y-0 rounded-full bg-primary shadow-[0_0_8px_0_var(--primary)]"
-                      : "absolute inset-y-0 rounded-full bg-primary/80"
+                      ? "absolute inset-y-0 rounded-full bg-violet-500 shadow-[0_0_8px_0_#8b5cf6]"
+                      : "absolute inset-y-0 rounded-full bg-violet-500/80"
                   }
                   style={{ left: `${block.leftPct}%`, width: `${block.widthPct}%`, minWidth: 3 }}
                 />

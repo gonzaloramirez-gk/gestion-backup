@@ -24,13 +24,33 @@ async function insertOpen(id: string, date: string, startedAt: string): Promise<
   )
 }
 
+async function seedSupervisorAndMember(): Promise<void> {
+  await mutate(
+    `INSERT INTO users (id, username, password_hash, role, celula, slack_email, created_at)
+     VALUES (?, ?, ?, ?, ?, NULL, ?)
+     ON CONFLICT(id) DO UPDATE SET role = excluded.role, celula = excluded.celula`,
+    ["user-gonza", "gonza", "hash", "supervisor", "5", JOB_NOW.toISOString()],
+  )
+  await mutate(
+    `INSERT INTO people (id, canonical_name, display_name, created_at, google_email)
+     VALUES (?, ?, ?, ?, ?)`,
+    ["person-job", "person.job", "Person Job", JOB_NOW.toISOString(), "person.job@grupokelsoft.com"],
+  )
+  await mutate(
+    `INSERT INTO members (id, user_id, name, role, status, joined_at, checkin_freq_days, next_checkin_at, person_id)
+     VALUES (?, ?, ?, '', 'active', ?, 30, ?, ?)`,
+    ["member-job", "user-gonza", "Person Job", JOB_NOW.toISOString(), JOB_NOW.toISOString(), "person-job"],
+  )
+}
+
 describe("productivity-stale job", () => {
   beforeEach(async () => {
     await resetDb()
     await testDb()
   })
 
-  it("closes an interval opened on a previous day at that day's end", async () => {
+  it("closes an interval opened on a previous day at that day's end and notifies in-app", async () => {
+    await seedSupervisorAndMember()
     await insertOpen("ph-prev", "2026-11-17", "2026-11-17T20:00:00.000Z")
     const result = await runSyncJobByName("productivity-stale", JOB_NOW)
     assert.equal(result.ok, true)
@@ -41,6 +61,13 @@ describe("productivity-stale job", () => {
     )
     assert.equal(rows[0].closed_reason, "auto_stale")
     assert.equal(rows[0].ended_at, "2026-11-17T21:00:00.000Z")
+
+    // In-app to the cell supervisor + the PM role, no Slack DM.
+    const notifications = await query<{ unique_key: string }>(
+      "SELECT unique_key FROM notifications WHERE type = 'productivity-hours'",
+    )
+    assert.equal(notifications.length, 2)
+    assert.ok(notifications.every((row) => row.unique_key.includes(":ended:")))
   })
 
   it("leaves today's open interval untouched", async () => {

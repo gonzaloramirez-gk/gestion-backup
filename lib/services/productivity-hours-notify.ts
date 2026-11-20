@@ -33,6 +33,12 @@ export type ProductivityToggleNotifyInput = {
   at: string
   /** Why it closed: user | auto_day_end | revoked | auto_stale (ended only). */
   reason?: string | null
+  /**
+   * `false` = in-app only, no Slack DM. Used by the automatic sweep: an
+   * interval forgotten on a previous day is information for the supervisor, not
+   * a reason to ping a phone at 09:00.
+   */
+  slack?: boolean
 }
 
 export type ProductivityToggleNotifyResult = {
@@ -119,6 +125,7 @@ export async function notifyProductivityToggle(
   // Same rule as the bache channels: a signal that already existed does not
   // re-send Slack (a retry must never spam the supervisor twice).
   if (created === 0) return { notified: 0, slackSent: 0 }
+  if (input.slack === false) return { notified: created, slackSent: 0 }
 
   const token = process.env.SLACK_BOT_TOKEN?.trim()
   const emails = new Set<string>()

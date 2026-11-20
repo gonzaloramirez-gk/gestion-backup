@@ -379,7 +379,7 @@ const BREAK_BAR = LUNCH_BAR
 /** Las reuniones de Calendar usan el MISMO gris que el break (spec del usuario). */
 const MEETING_BAR = BREAK_BAR
 /** Horas de productividad: color propio (primario) para distinguirlas de una reunión. */
-const PRODUCTIVITY_BAR = "bg-primary/70"
+const PRODUCTIVITY_BAR = "bg-violet-500/70 dark:bg-violet-400/70"
 
 /**
  * Números canónicos del header cuando la superficie los tiene (planilla): el
@@ -965,7 +965,7 @@ export function MemberTimeline({
                 className="inline-flex items-center gap-1"
                 title="Horas de productividad declaradas por la persona (no cuentan como bache)"
               >
-                <span className="size-2 rounded-full bg-primary/70" /> Horas de productividad
+                <span className="size-2 rounded-full bg-violet-500/70 dark:bg-violet-400/70" /> Horas de productividad
               </span>
             ) : null}
           </div>

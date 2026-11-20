@@ -49,7 +49,7 @@ function StateRipple({ ripple, frozen }: { ripple: Ripple; frozen: boolean }) {
         marginLeft: -ripple.radius,
         marginTop: -ripple.radius,
         background:
-          "radial-gradient(circle, color-mix(in oklab, var(--primary) 38%, transparent) 0%, color-mix(in oklab, var(--primary) 14%, transparent) 42%, transparent 68%)",
+          "radial-gradient(circle, color-mix(in oklab, #8b5cf6 38%, transparent) 0%, color-mix(in oklab, #8b5cf6 14%, transparent) 42%, transparent 68%)",
         mixBlendMode: "screen",
       }}
       initial={{ scale: 0.04, opacity: ripple.soft ? 0.3 : 0.6 }}
@@ -135,7 +135,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
         aria-label="Horas de productividad"
         className={
           active
-            ? "rounded-xl border border-primary/50 bg-card px-4 py-3 shadow-[0_0_36px_-14px_var(--primary)] transition-[box-shadow,border-color] duration-500"
+            ? "rounded-xl border border-violet-500/50 bg-card px-4 py-3 shadow-[0_0_36px_-14px_#8b5cf6] transition-[box-shadow,border-color] duration-500"
             : "rounded-xl border border-border/70 bg-card px-4 py-3 transition-[box-shadow,border-color] duration-500"
         }
       >
@@ -155,7 +155,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
                   animate={reduceMotion ? {} : { opacity: 1, x: 0 }}
                   exit={reduceMotion ? {} : { opacity: 0, x: 6 }}
                   transition={{ duration: 0.2 }}
-                  className="text-xs font-medium text-primary"
+                  className="text-xs font-medium text-violet-400"
                 >
                   desde {startedAt ? toArgTime(new Date(startedAt)) : "—"}
                   {todaySeconds > 0 ? ` · ${formatMinutes(todaySeconds)}` : null}
@@ -167,6 +167,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
               disabled={pending || !state.available}
               onCheckedChange={toggle}
               aria-label="Horas de productividad"
+              className="data-checked:bg-violet-500!"
             />
           </div>
         </div>

@@ -106,6 +106,22 @@ describe("productivity hours switch", () => {
     assert.equal((await notificationRows()).length, 2)
   })
 
+  it("refuses activation at or after the 18:00 cutoff", async () => {
+    await seedWorld()
+    const result = await activateProductivityHours("person-g", new Date("2026-11-18T21:00:00.000Z")) // 18:00 ART
+    assert.equal(result.ok, false)
+    assert.match(result.ok ? "" : result.error, /18:00/)
+  })
+
+  it("does not report an open interval past the cutoff as active", async () => {
+    await seedWorld()
+    await activateProductivityHours("person-g", NOW) // 17:00 ART
+    const late = await getProductivitySwitchState("person-g", new Date("2026-11-18T22:00:00.000Z")) // 19:00 ART
+    assert.equal(late.active, false)
+    assert.equal(late.available, false)
+    assert.equal(late.todaySeconds, 60 * 60) // 17:00 → 18:00, no evening minutes
+  })
+
   it("refuses a person outside the list without writing anything", async () => {
     await seedWorld()
     await mutate(

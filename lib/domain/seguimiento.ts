@@ -2405,14 +2405,18 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
         }))
       : undefined
   // Horas de productividad (124): categoría propia para el render, mismo
-  // contrato que reuniones (no suman a ningún total).
+  // contrato que reuniones (no suman a ningún total). Se dibujan las ventanas
+  // DECLARADAS, no solo las que taparon un hueco: el modo tiene que verse aunque
+  // la persona haya estado trabajando todo el tramo.
   const productivityWindows =
-    net.productivityWindows.length > 0
-      ? net.productivityWindows.map((w) => ({
-          fromIso: new Date(w.fromMs).toISOString(),
-          toIso: new Date(w.toMs).toISOString(),
-          seconds: w.seconds,
-        }))
+    opts?.productivity && opts.productivity.length > 0
+      ? [...opts.productivity]
+          .sort((a, b) => a.fromMs - b.fromMs)
+          .map((w) => ({
+            fromIso: new Date(w.fromMs).toISOString(),
+            toIso: new Date(w.toMs).toISOString(),
+            seconds: Math.round((w.toMs - w.fromMs) / 1000),
+          }))
       : undefined
 
   let minStart = withMs[0].startMs

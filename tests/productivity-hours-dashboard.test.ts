@@ -14,7 +14,7 @@ import { getPmProductivityDashboard } from "@/lib/services/productivity-hours-da
 import { resetDb, testDb } from "./helpers/db"
 
 const SEED_AT = new Date("2026-11-17T12:00:00.000Z")
-const NOW = new Date("2026-11-18T22:00:00.000Z")
+const NOW = new Date("2026-11-18T20:50:00.000Z")
 
 async function seedPersonAndMember(): Promise<void> {
   await mutate(
@@ -54,8 +54,8 @@ describe("PM productivity dashboard", () => {
 
   it("aggregates totals, days, cells and per-person rows", async () => {
     await seedPersonAndMember()
-    await seedInterval("ph-1", "2026-11-17", "2026-11-17T21:00:00.000Z", "2026-11-17T21:30:00.000Z")
-    await seedInterval("ph-2", "2026-11-18", "2026-11-18T21:00:00.000Z", "2026-11-18T21:20:00.000Z")
+    await seedInterval("ph-1", "2026-11-17", "2026-11-17T20:00:00.000Z", "2026-11-17T20:30:00.000Z")
+    await seedInterval("ph-2", "2026-11-18", "2026-11-18T20:00:00.000Z", "2026-11-18T20:20:00.000Z")
 
     const data = await getPmProductivityDashboard("2026-11-17", "2026-11-18", NOW)
 
@@ -80,8 +80,8 @@ describe("PM productivity dashboard", () => {
     assert.equal(data.people[0].active, false)
     assert.equal(data.people[0].days.length, 2)
     assert.equal(data.people[0].days[0].blocks.length, 1)
-    assert.equal(data.people[0].days[0].blocks[0].label, "18:00–18:30")
-    assert.ok(Math.abs(data.people[0].days[0].blocks[0].leftPct - 75) < 0.01)
+    assert.equal(data.people[0].days[0].blocks[0].label, "17:00–17:30")
+    assert.ok(Math.abs(data.people[0].days[0].blocks[0].leftPct - 70.8333) < 0.01)
     assert.equal(data.startHours.length, 1)
     assert.equal(data.recent.length, 2)
     assert.equal(data.recent[0].id, "ph-2")
@@ -93,12 +93,13 @@ describe("PM productivity dashboard", () => {
       `INSERT INTO productivity_hours
          (id, person_id, started_date, started_at, ended_at, closed_reason, source,
           created_by_user_id, created_at, updated_at, voided_at)
-       VALUES ('ph-open', 'person-g', '2026-11-18', '2026-11-18T21:30:00.000Z', NULL, NULL, 'self',
-               'person:person-g', '2026-11-18T21:30:00.000Z', '2026-11-18T21:30:00.000Z', NULL)`,
+       VALUES ('ph-open', 'person-g', '2026-11-18', '2026-11-18T20:30:00.000Z', NULL, NULL, 'self',
+               'person:person-g', '2026-11-18T20:30:00.000Z', '2026-11-18T20:30:00.000Z', NULL)`,
     )
     const data = await getPmProductivityDashboard("2026-11-18", "2026-11-18", NOW)
     assert.equal(data.totals.activeNow, 1)
     assert.equal(data.people[0].active, true)
-    assert.equal(data.totals.declaredSeconds, 30 * 60)
+    assert.equal(data.totals.declaredSeconds, 20 * 60)
   })
 })
+

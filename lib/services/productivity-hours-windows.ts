@@ -12,7 +12,7 @@
  * boundary is never crossed.
  */
 import type { MeetingWindowMs } from "@/lib/domain/baches"
-import { endOfArtDayIso } from "@/lib/domain/productivity-hours"
+import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { listProductivityIntervalsByDateRange } from "@/lib/db/repos/productivity-hours-switch"
 
 export type ProductivityWindowsByPersonDay = Map<string, MeetingWindowMs[]>
@@ -35,7 +35,7 @@ export async function loadProductivityWindowsByPersonDay(
   for (const interval of intervals) {
     const fromMs = Date.parse(interval.startedAt)
     if (!Number.isFinite(fromMs)) continue
-    const endOfDayMs = Date.parse(endOfArtDayIso(interval.startedDate))
+    const endOfDayMs = Date.parse(endOfProductivityDayIso(interval.startedDate))
     const toMs = interval.endedAt
       ? Date.parse(interval.endedAt)
       : Math.min(nowMs, Number.isFinite(endOfDayMs) ? endOfDayMs : nowMs)
@@ -56,3 +56,4 @@ export function mergeBusyWindows(
   const merged = [...(busy ?? []), ...(productivity ?? [])]
   return merged
 }
+

@@ -31,7 +31,7 @@ describe("productivity-stale job", () => {
   })
 
   it("closes an interval opened on a previous day at that day's end", async () => {
-    await insertOpen("ph-prev", "2026-11-17", "2026-11-17T21:00:00.000Z")
+    await insertOpen("ph-prev", "2026-11-17", "2026-11-17T20:00:00.000Z")
     const result = await runSyncJobByName("productivity-stale", JOB_NOW)
     assert.equal(result.ok, true)
     assert.equal(result.due, true)
@@ -40,7 +40,7 @@ describe("productivity-stale job", () => {
       "SELECT ended_at, closed_reason FROM productivity_hours WHERE id = 'ph-prev'",
     )
     assert.equal(rows[0].closed_reason, "auto_stale")
-    assert.equal(rows[0].ended_at, "2026-11-18T02:59:59.000Z")
+    assert.equal(rows[0].ended_at, "2026-11-17T21:00:00.000Z")
   })
 
   it("leaves today's open interval untouched", async () => {

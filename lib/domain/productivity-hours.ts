@@ -102,14 +102,20 @@ export function declaredProductivitySeconds(
 }
 
 /**
- * 23:59:59 ART of the given ART date, as an ISO UTC timestamp.
+ * Corte duro del modo: 18:00 ART.
  *
- * The rule it serves: a declared interval never crosses midnight. The day-end
- * sweep and the stale safety net both close at this instant, so the boundary is
- * computed in one place instead of once per repo.
+ * Decisión de producto: las horas de productividad son una ventana de la tarde.
+ * Si alguien deja el switch abierto, el tramo se corta a las 18:00 y NUNCA se
+ * extiende hasta la noche: un intervalo olvidado no puede inventar horas. El
+ * mismo instante se usa para el corte automático, el barrido diario y el clamp
+ * de lectura, así los números no dependen de cuándo corre el job.
  */
-export function endOfArtDayIso(date: string): string {
-  const ms = argWallClockToEpochMs(`${date} 23:59:59`)
+export const PRODUCTIVITY_WINDOW_END_HOUR = 18
+
+/** 18:00:00 ART del día indicado, como timestamp ISO UTC. */
+export function endOfProductivityDayIso(date: string): string {
+  const hour = String(PRODUCTIVITY_WINDOW_END_HOUR).padStart(2, "0")
+  const ms = argWallClockToEpochMs(`${date} ${hour}:00:00`)
   if (ms === null) throw new Error("Fecha inválida para el cierre del día.")
   return new Date(ms).toISOString()
 }

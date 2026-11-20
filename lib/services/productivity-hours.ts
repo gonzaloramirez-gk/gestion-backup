@@ -8,7 +8,7 @@
  * - turning it off closes the interval, never deletes it (S2).
  */
 import { toArgDate } from "@/lib/domain/date"
-import { declaredProductivitySeconds, endOfArtDayIso } from "@/lib/domain/productivity-hours"
+import { declaredProductivitySeconds, endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { getPersonById } from "@/lib/db/repos/people-switch"
 import {
   closeProductivityInterval,
@@ -27,6 +27,8 @@ export type ProductivitySwitchState = {
   startedAt: string | null
   /** Declared seconds today (union, open interval clamped to now). */
   todaySeconds: number
+  /** False after the 18:00 ART cutoff: the switch cannot be turned on. */
+  available: boolean
 }
 
 export type ProductivityToggleResult =
@@ -42,28 +44,34 @@ export async function getProductivitySwitchState(
   personId: string,
   now: Date = new Date(),
 ): Promise<ProductivitySwitchState> {
-  const person = await getPersonById(personId)
-  const enabled = await isProductivityMember({ personId, email: person?.googleEmail ?? null })
-  if (!enabled) return { enabled: false, active: false, startedAt: null, todaySeconds: 0 }
-
-  const open = await findOpenProductivityInterval(personId)
   const nowIso = now.toISOString()
   const today = toArgDate(nowIso)
+  const cutoffMs = Date.parse(endOfProductivityDayIso(today))
+  const available = now.getTime() < cutoffMs
+  const person = await getPersonById(personId)
+  const enabled = await isProductivityMember({ personId, email: person?.googleEmail ?? null })
+  if (!enabled) return { enabled: false, active: false, startedAt: null, todaySeconds: 0, available }
+
+  const open = await findOpenProductivityInterval(personId)
+  // An interval left open past the cutoff is already expired even if the row
+  // has not been closed yet: the UI must not show it as active.
+  const openExpired = open !== null && now.getTime() >= Date.parse(endOfProductivityDayIso(open.startedDate))
   const intervals = await listProductivityIntervalsByDateRange(today, today, [personId])
   const nowMs = now.getTime()
   const windows = intervals.map((interval) => {
     const fromMs = Date.parse(interval.startedAt)
-    const dayEndMs = Date.parse(endOfArtDayIso(interval.startedDate))
+    const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
     const toMs = interval.endedAt
       ? Date.parse(interval.endedAt)
-      : Math.min(nowMs, Number.isFinite(dayEndMs) ? dayEndMs : nowMs)
+      : Math.min(nowMs, Number.isFinite(cutoff) ? cutoff : nowMs)
     return { fromMs, toMs }
   })
   return {
     enabled: true,
-    active: open !== null,
-    startedAt: open?.startedAt ?? null,
+    active: open !== null && !openExpired,
+    startedAt: open && !openExpired ? open.startedAt : null,
     todaySeconds: Math.round(declaredProductivitySeconds(windows)),
+    available,
   }
 }
 
@@ -75,6 +83,13 @@ export async function activateProductivityHours(
   const enabled = await isProductivityMember({ personId, email: person?.googleEmail ?? null })
   if (!enabled) {
     return { ok: false, error: "No estás habilitado para Horas de productividad." }
+  }
+  // Hard window: the mode closes at 18:00 ART, so it cannot be turned on after
+  // that. Without this guard a late activation would be clamped to zero minutes
+  // and look like a bug instead of a rule.
+  const today = toArgDate(now.toISOString())
+  if (now.getTime() >= Date.parse(endOfProductivityDayIso(today))) {
+    return { ok: false, error: "Las horas de productividad se cierran a las 18:00." }
   }
   const { interval, created } = await openProductivityInterval({
     personId,
@@ -114,3 +129,4 @@ export async function deactivateProductivityHours(
   })
   return { ok: true, interval: closed, created: false }
 }
+

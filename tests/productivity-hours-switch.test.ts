@@ -18,8 +18,8 @@ import {
 } from "@/lib/services/productivity-hours"
 import { resetDb, testDb } from "./helpers/db"
 
-const NOW = new Date("2026-11-18T21:00:00.000Z") // 18:00 ART
-const LATER = new Date("2026-11-18T21:45:00.000Z")
+const NOW = new Date("2026-11-18T20:00:00.000Z") // 17:00 ART
+const LATER = new Date("2026-11-18T20:45:00.000Z")
 
 async function seedWorld(): Promise<void> {
   await mutate(

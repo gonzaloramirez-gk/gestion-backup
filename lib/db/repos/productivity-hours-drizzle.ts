@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto"
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm"
 
 import { toArgDate } from "@/lib/domain/date"
-import { endOfArtDayIso } from "@/lib/domain/productivity-hours"
+import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { getDrizzleDb } from "../drizzle"
 import { people, productivityHours, productivityHoursMembers } from "../drizzle-schema"
 import type {
@@ -269,7 +269,7 @@ export async function openProductivityInterval(
     // Leftover from a previous day: close it where it SHOULD have closed (not
     // now) and open today's. Without this the partial unique index blocks every
     // future activation and the duration would be measured against today.
-    const endIso = endOfArtDayIso(existing.startedDate)
+    const endIso = endOfProductivityDayIso(existing.startedDate)
     await db
       .update(productivityHours)
       .set({ endedAt: endIso, closedReason: "auto_stale", updatedAt: endIso })
@@ -301,13 +301,23 @@ export async function closeProductivityInterval(
   if (!personId) throw new Error("Falta la persona.")
   const open = await findOpenProductivityInterval(personId)
   if (!open) return null
-  const now = isoNow(input.now)
+  const nowDate = input.now ?? new Date()
+  const now = nowDate.toISOString()
+  // Hard 18:00 ART cutoff: a close requested after the window ends at the
+  // cutoff, never at the click time (no invented evening minutes).
+  const cutoffMs = Date.parse(endOfProductivityDayIso(open.startedDate))
+  const startMs = Date.parse(open.startedAt)
+  // +1 ms keeps the CHECK `ended_at > started_at` true for legacy rows that
+  // started at/after the cutoff.
+  const effectiveMs = Math.max(startMs + 1, Math.min(nowDate.getTime(), cutoffMs))
+  const endedAt = new Date(effectiveMs).toISOString()
+  const reason = nowDate.getTime() > cutoffMs ? "auto_day_end" : input.reason
   const db = getDrizzleDb()
   await db
     .update(productivityHours)
-    .set({ endedAt: now, closedReason: input.reason, updatedAt: now })
+    .set({ endedAt, closedReason: reason, updatedAt: now })
     .where(eq(productivityHours.id, open.id))
-  return { ...open, endedAt: now, closedReason: input.reason, updatedAt: now }
+  return { ...open, endedAt, closedReason: reason, updatedAt: now }
 }
 
 export async function closeStaleProductivityIntervals(
@@ -327,7 +337,11 @@ export async function closeStaleProductivityIntervals(
     .orderBy(productivityHours.startedAt)
   const closed: ProductivityInterval[] = []
   for (const row of rows) {
-    const endIso = endOfArtDayIso(row.startedDate)
+    const cutoffMs = Date.parse(endOfProductivityDayIso(row.startedDate))
+    const startMs = Date.parse(row.startedAt)
+    // Legacy rows may start at/after the cutoff; keep the CHECK satisfied.
+    const endMs = Math.max(startMs + 1, Number.isFinite(cutoffMs) ? cutoffMs : startMs + 1)
+    const endIso = new Date(endMs).toISOString()
     await db
       .update(productivityHours)
       .set({ endedAt: endIso, closedReason: "auto_stale", updatedAt: endIso })
@@ -336,3 +350,4 @@ export async function closeStaleProductivityIntervals(
   }
   return closed
 }
+

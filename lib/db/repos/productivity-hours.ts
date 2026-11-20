@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto"
 
 import { mutate, query, queryOne } from "../query"
 import { toArgDate } from "@/lib/domain/date"
-import { endOfArtDayIso } from "@/lib/domain/productivity-hours"
+import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import type { ProductivityHourRow, ProductivityHoursMemberRow } from "../schema"
 
 export type ProductivityClosedReason = "user" | "auto_day_end" | "revoked" | "auto_stale"
@@ -303,7 +303,7 @@ export async function openProductivityInterval(
     // De un día anterior: quedó huérfano (olvido). Se cierra donde debía
     // cerrarse, no ahora, y se abre el de hoy. Sin esto el índice único
     // bloquearía toda activación futura y la duración se mediría contra hoy.
-    const endIso = endOfArtDayIso(existing.startedDate)
+    const endIso = endOfProductivityDayIso(existing.startedDate)
     await mutate(
       `UPDATE productivity_hours
           SET ended_at = ?, closed_reason = 'auto_stale', updated_at = ?
@@ -332,14 +332,24 @@ export async function closeProductivityInterval(
   if (!personId) throw new Error("Falta la persona.")
   const open = await findOpenProductivityInterval(personId)
   if (!open) return null
-  const now = isoNow(input.now)
+  const nowDate = input.now ?? new Date()
+  const now = nowDate.toISOString()
+  // Corte duro 18:00 ART: un cierre pedido después de la ventana termina en el
+  // corte, no en la hora del click (si no, el tramo inventaría minutos de noche).
+  const cutoffMs = Date.parse(endOfProductivityDayIso(open.startedDate))
+  const startMs = Date.parse(open.startedAt)
+  // +1 ms: the DB CHECK requires a strictly positive interval. A legacy row
+  // that started at/after the cutoff closes with ~0 s instead of crashing.
+  const effectiveMs = Math.max(startMs + 1, Math.min(nowDate.getTime(), cutoffMs))
+  const endedAt = new Date(effectiveMs).toISOString()
+  const reason = nowDate.getTime() > cutoffMs ? "auto_day_end" : input.reason
   await mutate(
     `UPDATE productivity_hours
         SET ended_at = ?, closed_reason = ?, updated_at = ?
       WHERE id = ?`,
-    [now, input.reason, now, open.id],
+    [endedAt, reason, now, open.id],
   )
-  return { ...open, endedAt: now, closedReason: input.reason, updatedAt: now }
+  return { ...open, endedAt, closedReason: reason, updatedAt: now }
 }
 
 /**
@@ -358,7 +368,11 @@ export async function closeStaleProductivityIntervals(
   )
   const closed: ProductivityInterval[] = []
   for (const row of rows) {
-    const endIso = endOfArtDayIso(row.started_date)
+    const cutoffMs = Date.parse(endOfProductivityDayIso(row.started_date))
+    const startMs = Date.parse(row.started_at)
+    // Legacy rows may start at/after the cutoff; keep the CHECK satisfied.
+    const endMs = Math.max(startMs + 1, Number.isFinite(cutoffMs) ? cutoffMs : startMs + 1)
+    const endIso = new Date(endMs).toISOString()
     await mutate(
       `UPDATE productivity_hours
           SET ended_at = ?, closed_reason = 'auto_stale', updated_at = ?
@@ -374,3 +388,4 @@ export async function closeStaleProductivityIntervals(
   }
   return closed
 }
+

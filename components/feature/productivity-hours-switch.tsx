@@ -140,7 +140,12 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
         }
       >
         <div className="flex items-center justify-between gap-4">
-          <p className="text-sm font-medium text-foreground">Horas de productividad</p>
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-foreground">Horas de productividad</p>
+            {!state.available && !active ? (
+              <p className="text-[11px] text-muted-foreground">Se cierra a las 18:00</p>
+            ) : null}
+          </div>
           <div className="flex items-center gap-3">
             <AnimatePresence initial={false}>
               {active ? (
@@ -159,7 +164,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
             </AnimatePresence>
             <Switch
               checked={active}
-              disabled={pending}
+              disabled={pending || !state.available}
               onCheckedChange={toggle}
               aria-label="Horas de productividad"
             />

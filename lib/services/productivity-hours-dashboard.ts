@@ -9,7 +9,7 @@
  */
 import { eachDateInRange, toArgDate, toArgTime } from "@/lib/domain/date"
 import { argWallClockToEpochMs } from "@/lib/domain/date"
-import { endOfArtDayIso } from "@/lib/domain/productivity-hours"
+import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
   listOpenProductivityIntervals,
@@ -91,7 +91,7 @@ export type PmProductivityDashboard = {
 function secondsOf(interval: ProductivityInterval, nowMs: number): number {
   const from = Date.parse(interval.startedAt)
   if (!Number.isFinite(from)) return 0
-  const endOfDay = Date.parse(endOfArtDayIso(interval.startedDate))
+  const endOfDay = Date.parse(endOfProductivityDayIso(interval.startedDate))
   const to = interval.endedAt
     ? Date.parse(interval.endedAt)
     : Math.min(nowMs, Number.isFinite(endOfDay) ? endOfDay : nowMs)
@@ -158,7 +158,10 @@ export async function getPmProductivityDashboard(
   const rosterByPerson = new Map(roster.filter((m) => m.personId).map((m) => [m.personId as string, m]))
 
   const activeMembers = members.filter((member) => member.active)
-  const openPersonIds = new Set(open.map((interval) => interval.personId))
+  // An interval left open past the 18:00 ART cutoff is expired: it must not
+  // count as "active now" even before the daily job closes the row.
+  const liveOpen = open.filter((interval) => nowMs < Date.parse(endOfProductivityDayIso(interval.startedDate)))
+  const openPersonIds = new Set(liveOpen.map((interval) => interval.personId))
   const dates = eachDateInRange(desde, hasta)
   const days = dates.map((date) => ({ date, ...dayMeta(date, today) }))
 
@@ -254,7 +257,7 @@ export async function getPmProductivityDashboard(
     days,
     totals: {
       enabled: activeMembers.length,
-      activeNow: open.length,
+      activeNow: liveOpen.length,
       activations: intervals.length,
       declaredSeconds,
       todaySeconds,
@@ -280,3 +283,4 @@ export async function getPmProductivityDashboard(
     recent,
   }
 }
+

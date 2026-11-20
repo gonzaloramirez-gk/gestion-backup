@@ -10,7 +10,7 @@ import assert from "node:assert/strict"
 import { beforeEach, describe, it } from "node:test"
 
 import { mutate } from "@/lib/db/query"
-import { endOfArtDayIso } from "@/lib/domain/productivity-hours"
+import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import {
   addProductivityMember,
   closeProductivityInterval,
@@ -30,8 +30,8 @@ beforeEach(async () => {
   await testDb()
 })
 
-const NOW = new Date("2026-11-18T21:00:00.000Z") // 18:00 ART
-const LATER = new Date("2026-11-18T21:40:00.000Z")
+const NOW = new Date("2026-11-18T20:00:00.000Z") // 17:00 ART
+const LATER = new Date("2026-11-18T20:40:00.000Z")
 const NEXT_DAY = new Date("2026-11-19T13:00:00.000Z") // 10:00 ART
 
 async function seedPerson(id: string, email: string): Promise<void> {
@@ -154,7 +154,7 @@ describe("productivity hours repo — intervals", () => {
     const stale = all.find((interval) => interval.id === day1.interval.id)
     assert.ok(stale)
     assert.equal(stale.closedReason, "auto_stale")
-    assert.equal(stale.endedAt, "2026-11-19T02:59:59.000Z")
+    assert.equal(stale.endedAt, "2026-11-18T21:00:00.000Z")
     assert.equal((await listOpenProductivityIntervals()).length, 1)
   })
 
@@ -164,19 +164,20 @@ describe("productivity hours repo — intervals", () => {
          (id, person_id, started_date, started_at, ended_at, closed_reason, source,
           created_by_user_id, created_at, updated_at, voided_at)
        VALUES (?, ?, ?, ?, NULL, NULL, 'self', ?, ?, ?, NULL)`,
-      ["ph-old", "p-old", "2026-11-17", "2026-11-17T21:00:00.000Z", "u", "2026-11-17T21:00:00.000Z", "2026-11-17T21:00:00.000Z"],
+      ["ph-old", "p-old", "2026-11-17", "2026-11-17T20:00:00.000Z", "u", "2026-11-17T20:00:00.000Z", "2026-11-17T20:00:00.000Z"],
     )
     const closed = await closeStaleProductivityIntervals("2026-11-18")
     assert.equal(closed.length, 1)
     assert.equal(closed[0].closedReason, "auto_stale")
-    assert.equal(closed[0].endedAt, "2026-11-18T02:59:59.000Z")
+    assert.equal(closed[0].endedAt, "2026-11-17T21:00:00.000Z")
     assert.equal((await listOpenProductivityIntervals()).length, 0)
   })
 })
 
-describe("ART day end", () => {
-  it("is 02:59:59 UTC of the next day (UTC-3, no DST)", () => {
-    assert.equal(endOfArtDayIso("2026-11-18"), "2026-11-19T02:59:59.000Z")
-    assert.equal(endOfArtDayIso("2026-12-31"), "2027-01-01T02:59:59.000Z")
+describe("productivity cutoff", () => {
+  it("is 21:00 UTC of the same day (18:00 ART, no DST)", () => {
+    assert.equal(endOfProductivityDayIso("2026-11-18"), "2026-11-18T21:00:00.000Z")
+    assert.equal(endOfProductivityDayIso("2026-12-31"), "2026-12-31T21:00:00.000Z")
   })
 })
+

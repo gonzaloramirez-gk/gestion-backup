@@ -55,7 +55,7 @@ import {
 import { listMembersGlobalWithPerson, type GlobalMember } from "@/lib/db/repos/members-switch";
 import { listMeetingsByPersonsAndDates } from "@/lib/db/repos/meetings-switch";
 import { listProductivityIntervalsByDateRange } from "@/lib/db/repos/productivity-hours-switch";
-import { endOfArtDayIso } from "@/lib/domain/productivity-hours";
+import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours";
 import { listSheetRowSpansByTaskIds } from "@/lib/db/repos/task-sheets-switch";
 import { withReadCache } from "@/lib/db/read-cache";
 import { listTasks } from "@/lib/db/repos/tasks-switch";
@@ -2144,7 +2144,7 @@ async function buildSupabaseBaches(
       for (const interval of intervals) {
         const fromMs = Date.parse(interval.startedAt);
         if (!Number.isFinite(fromMs)) continue;
-        const endOfDayMs = Date.parse(endOfArtDayIso(interval.startedDate));
+        const endOfDayMs = Date.parse(endOfProductivityDayIso(interval.startedDate));
         const toMs = interval.endedAt
           ? Date.parse(interval.endedAt)
           : Math.min(nowMs, Number.isFinite(endOfDayMs) ? endOfDayMs : nowMs);
@@ -2344,3 +2344,4 @@ export async function getPmBachesOverview(
 ): Promise<BacheCelulaGroup[]> {
   return loadBachesOverview(desde, hasta, null);
 }
+

@@ -88,7 +88,10 @@ describe("modal de seguimiento — sesiones con el mismo arranque", () => {
     assert.equal(new Set(result.gaps.map((gap) => gap.key)).size, 2, "sin claves duplicadas")
   })
 
-  it("no colapsa arranques separados por más del épsilon (paralelo real)", () => {
+  it("misma ventana visible: dos task_id paralelos se muestran una sola vez", () => {
+    // Regla 2026-11-20 (pedido del usuario): dos filas que truncan al MISMO
+    // HH:MM de inicio y fin son UNA card. Antes se listaban dos veces y el
+    // total del día sumaba el mismo tramo dos veces (Mayra Tabare 2026-11-17).
     const result = buildSingleModalGaps(
       [
         delivery({
@@ -108,7 +111,7 @@ describe("modal de seguimiento — sesiones con el mismo arranque", () => {
       [],
     )
 
-    assert.equal(result.gaps.length, 2)
+    assert.equal(result.gaps.length, 1)
   })
 
   it("una tarea batch con submits internos regulares no lista baches", () => {

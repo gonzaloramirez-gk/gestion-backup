@@ -37,7 +37,7 @@ import { calcIntensity, SHEET_RESULTS } from "@/lib/domain/sheet"
 import type { ExternalWorkInterval } from "@/lib/domain/seguimiento"
 import { EXTERNAL_WORK_FALLBACK_LABEL, externalCoverNames, msToArtDaySeconds, parseSheetRangeMs, parseSheetTimestampMs, splitGapByWindows, unionCoverNames } from "@/lib/domain/seguimiento"
 import { isISODate, toArgTime, todayISO } from "@/lib/domain/date"
-import { BACHE_MIN_SECONDS, INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type ExcessPiece, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
+import { BACHE_MIN_SECONDS, ENGINE_DAY_END_SEC, INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS, NOTIFICATION_GAP_THRESHOLD_SECONDS, SLACK_BACHE_MIN_SECONDS, accumulateCortitoBucketsByMemberDate, buildClosedBacheMessage, countCountedPauses, excessPeriodOfSecondsOfDay, netRangesOfGapSec, overlapBusySeconds, overlapWithBreaksSec, parseBacheDaySeconds, type ExcessBucket, type ExcessGapRange, type ExcessPiece, type MeetingBusyInterval, type SheetPauseTotals } from "@/lib/domain/baches"
 import { loadSupabaseWorkByPersonByDates } from "@/lib/services/seguimiento"
 import { refreshSheetInitiativeMetrics } from "@/lib/services/initiative-metrics"
 import { replaceSheetUserDayTime } from "@/lib/db/repos/user-day-time-switch"
@@ -808,6 +808,39 @@ export function secondsOfDay(timestamp: string): number {
   return Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4])
 }
 
+/**
+ * Recorta [fromSec, toSec] al corte del motor (17:30 ART). `null` cuando no
+ * queda ancho (arranca en/después del corte): la cola posterior a las 17:30 no
+ * es trabajo ni espera. Fuente única del corte para planilla.
+ */
+export function clipSheetDaySeconds(
+  fromSec: number,
+  toSec: number,
+): { fromSec: number; toSec: number } | null {
+  if (!Number.isFinite(fromSec) || !Number.isFinite(toSec)) return null
+  const from = Math.max(0, fromSec)
+  const to = Math.min(ENGINE_DAY_END_SEC, toSec)
+  return to > from ? { fromSec: from, toSec: to } : null
+}
+
+/** "YYYY-MM-DD HH:MM:SS" con la hora CAPEADA al corte del motor (17:30). */
+export function capSheetStampToEngineDay(timestamp: string): string | null {
+  const fromSec = secondsOfDay(timestamp)
+  if (!Number.isFinite(fromSec)) return null
+  const seconds = Math.min(fromSec, ENGINE_DAY_END_SEC)
+  const hh = String(Math.floor(seconds / 3600) % 24).padStart(2, "0")
+  const mm = String(Math.floor((seconds % 3600) / 60)).padStart(2, "0")
+  const ss = String(Math.floor(seconds % 60)).padStart(2, "0")
+  return `${timestamp.slice(0, 10)} ${hh}:${mm}:${ss}`
+}
+
+/** "YYYY-MM-DD HH:MM:SS" recortado al corte del motor; `null` si no queda. */
+export function clipSheetStampToEngineDay(timestamp: string): string | null {
+  const fromSec = secondsOfDay(timestamp)
+  if (!Number.isFinite(fromSec) || fromSec >= ENGINE_DAY_END_SEC) return null
+  return capSheetStampToEngineDay(timestamp)
+}
+
 // ---------------------------------------------------------------------------
 // Exclusión de reuniones de Google Calendar del tiempo muerto (Fase 3
 // google-calendar-meetings). Mismo mecanismo que la gracia de almuerzo: se
@@ -914,9 +947,15 @@ export async function buildBusyIndex(
  * anti doble-resta pausas∩meeting).
  */
 export function effectiveGapSeconds(fromISO: string, toISO: string, busy: BusyInterval[] = []): number {
-  const fromSec = secondsOfDay(fromISO)
-  const toSec = secondsOfDay(toISO)
-  if (Number.isNaN(fromSec) || Number.isNaN(toSec)) return NaN
+  const fromSecRaw = secondsOfDay(fromISO)
+  const toSecRaw = secondsOfDay(toISO)
+  if (Number.isNaN(fromSecRaw) || Number.isNaN(toSecRaw)) return NaN
+  // Corte duro de jornada (17:30 ART): la cola posterior no cuenta. Recortar
+  // acá cubre inter, intra, exceso y el tope de justificación de una sola vez.
+  const clipped = clipSheetDaySeconds(fromSecRaw, toSecRaw)
+  if (!clipped) return 0
+  const fromSec = clipped.fromSec
+  const toSec = clipped.toSec
   const rawGap = toSec - fromSec
   if (rawGap <= 0) return 0
   // Wall ART → ms UTC ficticios anclados a la medianoche ART del día (el
@@ -3123,7 +3162,12 @@ export function buildIntraBacheDetails(
     const [memberId, date] = key.split("|")
     const busy = busyByMemberDate.get(key) ?? []
     for (const row of dedupeIdenticalRowSpans(group)) {
-      const net = effectiveGapSeconds(row.timestampStart!, row.timestampEnd!, busy)
+      // La ventana que se muestra también respeta el corte: una fila 17:03→21:00
+      // se lee 17:03→17:30 (y su remanente es el de esa franja, no la noche).
+      const from = clipSheetStampToEngineDay(row.timestampStart!)
+      const to = capSheetStampToEngineDay(row.timestampEnd!)
+      if (!from || !to || secondsOfDay(to) <= secondsOfDay(from)) continue
+      const net = effectiveGapSeconds(from, to, busy)
       if (classifyIntraRowNet(net, tolerance) !== "bache") continue
       const seconds = Math.max(0, Math.round(net - tolerance))
       if (seconds <= 0) continue
@@ -3133,7 +3177,7 @@ export function buildIntraBacheDetails(
         details.set(memberId, byDate)
       }
       const list = byDate.get(date) ?? []
-      list.push({ from: row.timestampStart!, to: row.timestampEnd!, seconds })
+      list.push({ from, to, seconds })
       byDate.set(date, list)
     }
   }
@@ -3157,9 +3201,14 @@ export function buildIntraExcessRanges(
     const [memberId, date] = key.split("|")
     const busy = busyByMemberDate.get(key) ?? []
     for (const row of dedupeIdenticalRowSpans(group)) {
-      const fromSec = secondsOfDay(row.timestampStart!)
-      const toSec = secondsOfDay(row.timestampEnd!)
-      if (!Number.isFinite(fromSec) || !Number.isFinite(toSec) || !(toSec > fromSec)) continue
+      const fromSecRaw = secondsOfDay(row.timestampStart!)
+      const toSecRaw = secondsOfDay(row.timestampEnd!)
+      if (!Number.isFinite(fromSecRaw) || !Number.isFinite(toSecRaw)) continue
+      // Mismo corte de jornada que el resto del motor (17:30 ART).
+      const clipped = clipSheetDaySeconds(fromSecRaw, toSecRaw)
+      if (!clipped) continue
+      const fromSec = clipped.fromSec
+      const toSec = clipped.toSec
       const net = effectiveGapSeconds(row.timestampStart!, row.timestampEnd!, busy)
       if (!Number.isFinite(net)) continue
       if (classifyIntraRowNet(net, tolerance) !== "cortito") continue
@@ -3398,16 +3447,18 @@ export function buildGapDetails(
       // es configurable (`minSecondsFloor`) para el modelo de exceso.
       const seconds = gapBetweenRows(prev.timestampEnd!, curr.timestampStart!, curr.timestampEnd!, busy)
       if (Number.isNaN(seconds) || seconds < Math.max(thresholdSeconds, minSecondsFloor)) continue
-      gaps.push({
-        from: prev.timestampEnd!,
-        // El fin de la ventana: en el caso lote (OVERLAP real, `curr.start <
-        // prev.finish`) el gap real va del finish anterior al finish actual; con
-        // `curr.start === prev.finish` (filas que se tocan) el `to` es el
-        // propio inicio → ventana de ancho cero (con curr.start la ventana
-        // sería negativa y la barra no lo pintaría).
-        to: secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
+      // La ventana visible respeta el corte de jornada (17:30 ART): un hueco
+      // 17:00→21:00 se lee 17:00→17:30.
+      const fromStamp = clipSheetStampToEngineDay(prev.timestampEnd!)
+      const toStamp = capSheetStampToEngineDay(
+        secondsOfDay(curr.timestampStart!) >= secondsOfDay(prev.timestampEnd!)
           ? curr.timestampStart!
           : curr.timestampEnd!,
+      )
+      if (!fromStamp || !toStamp) continue
+      gaps.push({
+        from: fromStamp,
+        to: toStamp,
         seconds,
       })
     }

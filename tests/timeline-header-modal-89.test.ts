@@ -129,15 +129,15 @@ function userTimeline(justified: boolean) {
   })
 }
 
-describe("caso 89 vs 66: el header descuenta el justificado y suma el fuera de período", () => {
-  it("sin justificados el pendiente es el total (8040 s = 2 h 14)", () => {
+describe("cierre de jornada 17:30: el header descuenta el justificado y suma el fuera de período", () => {
+  it("sin justificados el pendiente es el total (7740 s = 2 h 9)", () => {
     const timeline = userTimeline(false)
     const { pendingCountedSeconds, counted } = headerPending(timeline)
-    assert.equal(counted.seconds, 8040)
-    assert.equal(pendingCountedSeconds, 8040)
+    assert.equal(counted.seconds, 7740)
+    assert.equal(pendingCountedSeconds, 7740)
   })
 
-  it("con el justificado de 25′ el pendiente es 6540 s (1 h 49)", () => {
+  it("con el justificado de 25′ el pendiente es 6240 s (1 h 44)", () => {
     const timeline = userTimeline(true)
     // El self ancla por bounds de tarea: flag azul + 1500 s justificados.
     const self = timeline.gaps.find((g) => g.kind === "self")
@@ -146,18 +146,18 @@ describe("caso 89 vs 66: el header descuenta el justificado y suma el fuera de p
     assert.equal(self.justified, true)
     const { pendingCountedSeconds, justifiedTotalSeconds } = headerPending(timeline)
     assert.equal(justifiedTotalSeconds, 1500)
-    assert.equal(pendingCountedSeconds, 6540)
+    assert.equal(pendingCountedSeconds, 6240)
     const html = renderToStaticMarkup(
       createElement(MemberTimeline, { timeline, artDate: DAY, toleranceSeconds: TOL }),
     )
     assert.match(
       html,
-      /1 h 49 min pendientes · 25 min justificados · 13 pausas \(10 excesos · 3 baches\)/,
-      "el header cuenta 26 + 52 + 31 = 109 pendientes con el justificado aparte",
+      /1 h 44 min pendientes · 25 min justificados · 12 pausas \(9 excesos · 3 baches\)/,
+      "el header cuenta 26 + 46 + 28 = 100 pendientes con el justificado aparte",
     )
   })
 
-  it("el modal rearma los 89: baches 26 pendientes + exceso 40 + fuera 23", () => {
+  it("el modal rearma el pendiente: baches 26 + exceso 40 + fuera 26", () => {
     const rows = userDayRows()
     const modal = buildSingleModalGaps(rows, DAY, [], [justifyWindow25()])
     assert.equal(modal.totals.count, 3)
@@ -184,11 +184,11 @@ describe("caso 89 vs 66: el header descuenta el justificado y suma el fuera de p
     )
     assert.equal(morning, 1080, "bucket mañana 18′ (G completo)")
     assert.equal(afternoon, 2040, "bucket tarde 34′ (G completo)")
-    assert.equal(outside, 1860, "fuera de período 31′ (G completo)")
+    assert.equal(outside, 1560, "fuera de período 26′ (G completo, ya sin la cola de las 17:58)")
     assert.equal(
       modal.totals.pendingNetSeconds + morning + afternoon + outside,
       headerPending(timeline).pendingCountedSeconds,
-      "26 + 52 + 31 = 109: el modal rearma el pendiente del header",
+      "26 + 18 + 34 + 26 = 104: el modal rearma el pendiente del header",
     )
   })
 })

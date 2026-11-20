@@ -27,6 +27,7 @@ import {
   dedupeDeliveries,
   mergeInitiativeNames,
   normalizeInitiativeName,
+  splitGapByWindows,
   toInterval,
 } from "@/lib/domain/seguimiento"
 import { upsertDelivery, upsertInitiative } from "@/lib/db/repos/initiatives"
@@ -65,18 +66,26 @@ describe("dedupeKey — el par (schema, task) nunca concatena crudo", () => {
   })
 })
 
-describe("buildDayTimeline — gap que cruza medianoche ART no se pierde", () => {
-  it("23:49→00:19 ART reporta el tramo absoluto (29 min)", () => {
-    // 02:50Z = 23:50 ART (09/10), 03:20Z = 00:20 ART (10/10).
+describe("corte de jornada 17:30 — el motor cierra a las 17:30", () => {
+  it("23:49 ART queda fuera del motor; 00:19 del día siguiente sí entra", () => {
+    // 02:50Z = 23:50 ART (09/10) → fuera de la ventana 00:00–17:30.
+    // 03:20Z = 00:20 ART (10/10) → dentro de la ventana del 10/10.
     const timeline = buildDayTimeline([
       delivery("t1", "s1", "2026-10-10T02:50:00.000Z"),
       delivery("t2", "s1", "2026-10-10T03:20:00.000Z"),
     ])
-    assert.equal(timeline.intervals.length, 2)
-    assert.equal(timeline.gaps.length, 1)
-    assert.equal(timeline.gaps[0].seconds, 29 * 60)
-    assert.equal(timeline.gaps[0].fromIso, "2026-10-10T02:50:00.000Z")
-    assert.equal(timeline.gaps[0].toIso, "2026-10-10T03:19:00.000Z")
+    assert.equal(timeline.intervals.length, 1)
+    assert.equal(timeline.intervals[0].startIso, "2026-10-10T03:19:00.000Z")
+    assert.equal(timeline.gaps.length, 0)
+  })
+
+  it("splitGapByWindows sigue reportando el tramo absoluto si el gap cruza medianoche", () => {
+    // El guard del splitter se conserva (lo usan turnos fuera del motor).
+    const from = Date.parse("2026-10-10T02:50:00.000Z")
+    const to = Date.parse("2026-10-10T03:19:00.000Z")
+    const { pieces } = splitGapByWindows(from, to)
+    assert.equal(pieces.length, 1)
+    assert.equal(pieces[0].seconds, 29 * 60)
   })
 })
 

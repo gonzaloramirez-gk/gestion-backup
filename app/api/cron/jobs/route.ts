@@ -55,7 +55,7 @@ const MIN_INTERVAL_MS: Record<string, number> = {
   "weekend-queue": 5 * 60_000,
   "weekend-poll": 5 * 60_000,
 }
-const DAILY_JOBS = new Set(["rollover", "holidays", "peopleforce", "ausencias", "captcha-rollup"])
+const DAILY_JOBS = new Set(["rollover", "holidays", "peopleforce", "ausencias", "captcha-rollup", "productivity-stale"])
 const DEFAULT_INTERVAL_MS = 5 * 60_000
 
 type Marker = Record<string, unknown>

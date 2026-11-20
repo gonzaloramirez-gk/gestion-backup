@@ -294,16 +294,30 @@ export async function openProductivityInterval(
   if (!personId) throw new Error("Falta la persona.")
   if (!input.actorUserId.trim()) throw new Error("Falta el usuario que activa el modo.")
 
-  const existing = await findOpenProductivityInterval(personId)
-  if (existing) return { interval: existing, created: false }
-
   const now = isoNow(input.now)
+  const today = artDateOf(now)
+  const existing = await findOpenProductivityInterval(personId)
+  if (existing) {
+    // Un intervalo abierto del MISMO día es idempotencia (doble click).
+    if (existing.startedDate === today) return { interval: existing, created: false }
+    // De un día anterior: quedó huérfano (olvido). Se cierra donde debía
+    // cerrarse, no ahora, y se abre el de hoy. Sin esto el índice único
+    // bloquearía toda activación futura y la duración se mediría contra hoy.
+    const endIso = endOfArtDayIso(existing.startedDate)
+    await mutate(
+      `UPDATE productivity_hours
+          SET ended_at = ?, closed_reason = 'auto_stale', updated_at = ?
+        WHERE id = ?`,
+      [endIso, endIso, existing.id],
+    )
+  }
+
   await mutate(
     `INSERT INTO productivity_hours
        (id, person_id, started_date, started_at, ended_at, closed_reason, source,
         created_by_user_id, created_at, updated_at, voided_at)
      VALUES (?, ?, ?, ?, NULL, NULL, 'self', ?, ?, ?, NULL)`,
-    [randomUUID(), personId, artDateOf(now), now, input.actorUserId, now, now],
+    [randomUUID(), personId, today, now, input.actorUserId, now, now],
   )
   const created = await findOpenProductivityInterval(personId)
   if (!created) throw new Error("No se pudo abrir el modo de horas de productividad.")

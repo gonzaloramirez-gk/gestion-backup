@@ -140,6 +140,24 @@ describe("productivity hours repo — intervals", () => {
     assert.equal((await listOpenProductivityIntervals()).length, 2)
   })
 
+  it("closes a leftover open interval from a previous day and opens today's", async () => {
+    const day1 = await openProductivityInterval({ personId: "p-left", actorUserId: "u", now: NOW })
+    assert.equal(day1.interval.startedDate, "2026-11-18")
+
+    const day2 = await openProductivityInterval({ personId: "p-left", actorUserId: "u", now: NEXT_DAY })
+    assert.equal(day2.created, true)
+    assert.notEqual(day2.interval.id, day1.interval.id)
+    assert.equal(day2.interval.startedDate, "2026-11-19")
+
+    const all = await listProductivityIntervalsByDateRange("2026-11-18", "2026-11-19")
+    assert.equal(all.length, 2)
+    const stale = all.find((interval) => interval.id === day1.interval.id)
+    assert.ok(stale)
+    assert.equal(stale.closedReason, "auto_stale")
+    assert.equal(stale.endedAt, "2026-11-19T02:59:59.000Z")
+    assert.equal((await listOpenProductivityIntervals()).length, 1)
+  })
+
   it("closes yesterday's open interval at 23:59:59 ART with auto_stale", async () => {
     await mutate(
       `INSERT INTO productivity_hours

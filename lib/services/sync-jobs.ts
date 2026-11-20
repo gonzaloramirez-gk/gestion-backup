@@ -57,6 +57,7 @@ import { pruneCaptchaRaw, rollupCaptchaDays } from "./captcha-rollup"
 import { countRecomputeDates } from "../db/repos/task-recompute-queue-switch"
 import { drainIngestLaneFromJob, drainRecomputeQueue } from "./ingest-intake"
 import { isWorkDay, isWorkTime, toArgDate, toArgHour, toArgWeekday, todayISO } from "../domain/date"
+import { closeStaleProductivityIntervals } from "../db/repos/productivity-hours-switch"
 
 /** Tick de captcha (default 2 min): solo corre si hay token del día cargado. */
 const CAPTCHA_SYNC_INTERVAL_MS = captchaSyncIntervalMs(process.env.CAPTCHA_SYNC_MINUTES)
@@ -788,6 +789,27 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
         await runCaptchaRankingPostIfDue(ctx.now)
       } catch (error) {
         log("captcha-bot ranking ERROR:", error instanceof Error ? error.message : error)
+      }
+    },
+  },
+  {
+    // Red de seguridad del switch de horas de productividad (migración 124):
+    // cierra los intervalos que quedaron abiertos de un día anterior a las
+    // 23:59:59 ART de SU día, con `auto_stale` (visible para el supervisor).
+    // Sin esto una fila abierta bloquea la próxima activación por el índice
+    // único; el repo además lo resuelve al abrir, esto deja el estado limpio.
+    // Una vez por día: el primer tick hábil lo corre.
+    name: "productivity-stale",
+    isDue() {
+      return true
+    },
+    async run(ctx) {
+      try {
+        const today = toArgDate(ctx.now.toISOString())
+        const closed = await closeStaleProductivityIntervals(today)
+        if (closed.length > 0) log(`productivity-stale: ${closed.length} intervalo(s) cerrados`)
+      } catch (error) {
+        log("productivity-stale ERROR:", error instanceof Error ? error.message : error)
       }
     },
   },

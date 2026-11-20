@@ -259,15 +259,27 @@ export async function openProductivityInterval(
   if (!personId) throw new Error("Falta la persona.")
   if (!input.actorUserId.trim()) throw new Error("Falta el usuario que activa el modo.")
 
-  const existing = await findOpenProductivityInterval(personId)
-  if (existing) return { interval: existing, created: false }
-
   const now = isoNow(input.now)
+  const today = toArgDate(now)
   const db = getDrizzleDb()
+  const existing = await findOpenProductivityInterval(personId)
+  if (existing) {
+    // Same-day open interval = idempotent double click.
+    if (existing.startedDate === today) return { interval: existing, created: false }
+    // Leftover from a previous day: close it where it SHOULD have closed (not
+    // now) and open today's. Without this the partial unique index blocks every
+    // future activation and the duration would be measured against today.
+    const endIso = endOfArtDayIso(existing.startedDate)
+    await db
+      .update(productivityHours)
+      .set({ endedAt: endIso, closedReason: "auto_stale", updatedAt: endIso })
+      .where(eq(productivityHours.id, existing.id))
+  }
+
   await db.insert(productivityHours).values({
     id: randomUUID(),
     personId,
-    startedDate: toArgDate(now),
+    startedDate: today,
     startedAt: now,
     endedAt: null,
     closedReason: null,

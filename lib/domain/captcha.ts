@@ -651,6 +651,14 @@ export function captchaNotJoined(
 export type CaptchaSupervisorCandidate = { username: string; slackEmail?: string | null };
 
 /**
+ * Emails de supervisión SIN usuario en `users` (2026-11-23): `pm-plataforma`
+ * resuelve captchas pero no está ligada a ninguna persona, así que se
+ * hardcodea para que su trabajo caiga en el ranking de supervisores y no en el
+ * de célula. Comparación por email normalizado, como el resto del split.
+ */
+export const CAPTCHA_EXTRA_SUPERVISOR_EMAILS: readonly string[] = ["pm-plataforma@grupokelsoft.com"];
+
+/**
  * Sets de matching para sacar a los supervisores del ranking general: persona
  * canónica del username (supervisores con nombre) + emails corporativos
  * (username tipo email o `slack_email` del user — cubre usernames que no son
@@ -667,6 +675,10 @@ export function captchaSupervisorSets(
     if (entry.username.includes("@")) emails.add(entry.username.trim().toLowerCase());
     const slackEmail = entry.slackEmail?.trim().toLowerCase();
     if (slackEmail) emails.add(slackEmail);
+  }
+  for (const email of CAPTCHA_EXTRA_SUPERVISOR_EMAILS) {
+    const key = email.trim().toLowerCase();
+    if (key) emails.add(key);
   }
   return { personIds, emails };
 }

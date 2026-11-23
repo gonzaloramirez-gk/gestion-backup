@@ -323,6 +323,35 @@ describe("captcha domain", () => {
     assert.equal(split.supervisors[0].email, "gonzalo.ramirez@grupokelsoft.com");
   });
 
+  it("pm-plataforma sin usuario vinculado queda en el ranking de supervisores", () => {
+    // Cuenta de supervisión sin fila en `users` ni link manual: el email está
+    // hardcodeado en captchaSupervisorSets para que no caiga en "sin célula".
+    const sets = captchaSupervisorSets([]);
+    assert.ok(sets.emails.has("pm-plataforma@grupokelsoft.com"));
+    const split = splitCaptchaSupervisors(
+      [],
+      [
+        {
+          email: "pm-plataforma@grupokelsoft.com",
+          taken: 8,
+          completed: 6,
+          timedOut: 0,
+          banned: 2,
+          other: 0,
+          firstSeenIso: null,
+          avgWaitSeconds: null,
+          avgResolveSeconds: null,
+        },
+      ],
+      sets.personIds,
+      sets.emails,
+    );
+    assert.equal(split.unmappedRest.length, 0, "no queda para vincular a mano");
+    assert.equal(split.supervisors.length, 1);
+    assert.equal(split.supervisors[0].email, "pm-plataforma@grupokelsoft.com");
+    assert.equal(split.supervisors[0].completed + split.supervisors[0].banned, 8);
+  });
+
   it("chains sessions with 120s bridges and 10min gate", () => {
     const base = Date.UTC(2026, 9, 7, 12, 0, 0);
     const task = (startMin: number, durSec: number) => ({

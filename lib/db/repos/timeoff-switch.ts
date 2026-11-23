@@ -25,6 +25,14 @@ export async function listTimeOffByMember(...args: Parameters<typeof live.listTi
   return live.listTimeOffByMember(...args);
 }
 
+export async function listTimeOffCovering(...args: Parameters<typeof live.listTimeOffCovering>): ReturnType<typeof live.listTimeOffCovering> {
+  if (useSupabase()) {
+    const mod = await import("./timeoff-drizzle");
+    return mod.listTimeOffCoveringDrizzle(...args);
+  }
+  return live.listTimeOffCovering(...args);
+}
+
 export async function insertTimeOff(...args: Parameters<typeof live.insertTimeOff>): ReturnType<typeof live.insertTimeOff> {
   if (useSupabase()) {
     const mod = await import("./timeoff-drizzle");

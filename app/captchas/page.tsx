@@ -4,14 +4,16 @@ import { redirect } from "next/navigation";
 import { AppleCard } from "@/components/feature/card";
 import { PersonAvatar } from "@/components/feature/person-avatar";
 import { PageHeader } from "@/components/layout/page-header";
+import { Badge } from "@/components/ui/badge";
 import { requireAuth } from "@/lib/auth-guard";
 import { getCaptchaEmailLinksMap } from "@/lib/db/repos/captcha-links-switch";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
 import { listOfficialOnDate } from "@/lib/db/repos/peopleforce-switch";
+import { listTimeOffCovering } from "@/lib/db/repos/timeoff-switch";
 import { getUserById, listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch";
 import { ensurePeopleForceCached } from "@/lib/services/peopleforce";
 import { readCaptchaRangeSummaries } from "@/lib/services/captcha-rollup";
-import { isShortLeaveType } from "@/lib/domain/timeoff";
+import { TIME_OFF_TYPE_LABEL } from "@/lib/domain/timeoff";
 import {
   captchaNotJoined,
   captchaSupervisorSets,
@@ -114,10 +116,11 @@ export default async function CaptchasPage({
   // Compat: diálogos por día y chequeo de licencias usan el fin del rango.
   const fecha = hasta;
 
-  const [summaries, members, preloadedSupervisors] = await Promise.all([
+  const [summaries, members, preloadedSupervisors, manualLeaves] = await Promise.all([
     readCaptchaRangeSummaries(desde, hasta),
     listMembersGlobalWithPerson(),
     listGuardiasPreloadedUsers(),
+    listTimeOffCovering(fecha),
   ]);
 
   // Mismo shape que antes (CaptchaUserDayStats + histogramas): la página no
@@ -156,17 +159,34 @@ export default async function CaptchasPage({
   const banned = rankCaptchaFlagged(effectiveRanked, "banned", celula);
   const timedOut = rankCaptchaFlagged(effectiveRanked, "timed_out", celula);
   const activeEmails = new Set(stats.map((entry) => entry.email));
-  // Official non-short leaves are not expected on captcha: exclude them from
-  // missing (PM onLeave pattern, but short leaves stay listed). Lazy ensure
-  // closes the morning race, same as daily-tasks buildSummary.
+  // Licencias (2026-11-23): quien tiene ausencia cargada NO desaparece de la
+  // lista — se queda con un badge para que se lea "está de licencia" y no
+  // "no hizo ninguna". Fuentes: manual/vacaciones (time_off) + PeopleForce
+  // oficial. Lazy ensure cierra la carrera de la mañana.
   await ensurePeopleForceCached();
   const missingBase = captchaNotJoined(roster, activeEmails, celula);
   const missingPersonIds = missingBase.map((entry) => entry.personId).filter((id): id is string => !!id);
   const officialLeaves = missingPersonIds.length > 0 ? await listOfficialOnDate(missingPersonIds, fecha) : [];
-  const onLeavePersonIds = new Set(
-    officialLeaves.filter((row) => !isShortLeaveType(row.leaveType)).map((row) => row.personId),
-  );
-  const missing = captchaNotJoined(roster, activeEmails, celula, onLeavePersonIds);
+  // memberId → personId: una persona puede tener varias filas de member (una
+  // por célula/tenant) y la ausencia cuelga de UNA cualquiera de ellas.
+  const personByMemberId = new Map<string, string>();
+  for (const member of members) {
+    if (member.personId) personByMemberId.set(member.id, member.personId);
+  }
+  const leaveLabelByPerson = new Map<string, string>();
+  for (const leave of manualLeaves) {
+    const personId = personByMemberId.get(leave.memberId);
+    if (!personId || leaveLabelByPerson.has(personId)) continue;
+    leaveLabelByPerson.set(personId, TIME_OFF_TYPE_LABEL[leave.type]);
+  }
+  // PeopleForce pisa el manual: es la licencia oficial.
+  for (const leave of officialLeaves) {
+    leaveLabelByPerson.set(leave.personId, leave.leaveType?.trim() || "Licencia");
+  }
+  const missing = missingBase.map((entry) => ({
+    ...entry,
+    leaveLabel: entry.personId ? leaveLabelByPerson.get(entry.personId) ?? null : null,
+  }));
   const totals = {
     taken: stats.reduce((acc, entry) => acc + entry.taken, 0),
     completed: stats.reduce((acc, entry) => acc + entry.completed, 0),
@@ -350,10 +370,9 @@ export default async function CaptchasPage({
       </div>
 
       <AppleCard>
-        <h2 className="text-[15px] font-semibold">No ingresaron {isRange ? "en el rango" : "hoy"}{celula ? ` · ${celula}` : ""}</h2>
-        <p className="text-xs text-muted-foreground">
-          Roster sin ninguna tarea hasta el tick ({missing.length}).
-        </p>
+        <h2 className="text-[15px] font-semibold">
+          Sin marcar como completed o banned al menos 1 ({missing.length}){celula ? ` · ${celula}` : ""}
+        </h2>
         {missing.length === 0 ? (
           <p className="mt-2 text-sm text-muted-foreground">Entraron todos.</p>
         ) : (
@@ -362,6 +381,15 @@ export default async function CaptchasPage({
               <li key={`${entry.celula}-${entry.displayName}`} className="flex items-center gap-3 rounded-xl px-2 py-1.5">
                 <PersonAvatar name={entry.displayName ?? "?"} picture={entry.picture} className="size-7" />
                 <span className="min-w-0 flex-1 truncate text-sm">{entry.displayName}</span>
+                {entry.leaveLabel ? (
+                  <Badge
+                    variant="outline"
+                    className="shrink-0 border-transparent bg-timeoff-license/10 text-timeoff-license"
+                    title="Tiene una licencia cargada para la fecha"
+                  >
+                    {entry.leaveLabel}
+                  </Badge>
+                ) : null}
                 {entry.celula && !celula ? (
                   <span className="shrink-0 text-[11px] text-muted-foreground">{entry.celula}</span>
                 ) : null}

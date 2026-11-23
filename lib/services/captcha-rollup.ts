@@ -93,6 +93,10 @@ export async function rollupCaptchaDays(
   let rows = 0;
   for (const date of eachDateInRange(from, hasta)) {
     const raw = await listCaptchaTasksByDate(date);
+    // Día sin crudo pero con roll-up = día YA purgado: el roll-up es la única
+    // copia. Recalcularlo desde cero lo borraría (replace hace DELETE+INSERT),
+    // así que un script corrido después de la purga no puede pisarlo.
+    if (raw.length === 0 && (await listCaptchaRollupDays(date, date)).length > 0) continue;
     const fold = foldCaptchaUserDayRollup(raw, date);
     await replaceCaptchaDayStats(date, fold);
     rows += fold.length;

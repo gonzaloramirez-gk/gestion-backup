@@ -275,6 +275,24 @@ describe("rollupCaptchaDays + corte semanal", () => {
     const result = await rollupCaptchaDays("2026-11-17", { from: "2026-09-01" });
     assert.equal(result.from, "2026-10-07");
   });
+
+  it("no pisa un día ya purgado (sin crudo, con roll-up)", async () => {
+    await seedTask({ id: "d16", email: "ana@k.com", artDate: "2026-11-16", reason: "solved" });
+    await rollupCaptchaDays("2026-11-16", { from: "2026-11-16" });
+    const deleted = await pruneCaptchaTasks("2026-11-17");
+    assert.equal(deleted, 1, "el crudo del 16 se purga porque ya tiene roll-up");
+
+    // Sin crudo, recalcular el mismo día antes borraba el roll-up (DELETE +
+    // INSERT vacío). Ahora lo conserva: es la única copia del día.
+    await rollupCaptchaDays("2026-11-16", { from: "2026-11-16" });
+    const { rows } = await db.execute({
+      sql: "SELECT art_date, email, taken FROM captcha_user_day_stats",
+      args: [],
+    });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].art_date, "2026-11-16");
+    assert.equal(Number(rows[0].taken), 1);
+  });
 });
 
 describe("purge del crudo", () => {

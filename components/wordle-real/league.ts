@@ -9,4 +9,4 @@ export const formatPlayerName = (email: string): string =>
     .trim()
 
 // Ranking para ligas grandes (90+ personas): los helpers puros viven en el núcleo.
-export { RANKING_TOP, rankingRowsWithOwn } from "@/lib/wordle/league"
+export { RANKING_TOP, groupFinalPodium, rankingRowsWithOwn } from "@/lib/wordle/league"

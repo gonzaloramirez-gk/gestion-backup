@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Client } from "@libsql/client"
 
-import { isValidWordFormat, LEAGUE_START_DATE, addDays, computeStreak, isWeekend, type DailyEntry } from "./league"
+import { isValidWordFormat, LEAGUE_END_DATE, LEAGUE_START_DATE, addDays, computeStreak, finalStreakDate, getPlayDate, isWeekend, type DailyEntry } from "./league"
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -499,7 +499,10 @@ async function getWinDatesByEmail(client: Client): Promise<Map<string, string[]>
 
 function streakOf(dates: string[] | undefined): number {
   if (!dates) return 0
-  return computeStreak(new Set(dates))
+  // Liga cerrada (2026-11-24): la racha se congela en el último día jugado
+  // (2026-11-20). Calculada desde "hoy" daría 0 para todos el día del podio.
+  const from = getPlayDate() >= LEAGUE_END_DATE ? finalStreakDate() : undefined
+  return computeStreak(new Set(dates), from)
 }
 
 // --- Ranking diario (endpoint público) ---

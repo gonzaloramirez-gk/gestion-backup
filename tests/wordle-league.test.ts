@@ -11,7 +11,9 @@ import { describe, it } from "node:test"
 import {
   computeStreak,
   evaluateTiles,
+  finalStreakDate,
   getPlayDate,
+  groupFinalPodium,
   isValidWordFormat,
   laborableIndex,
   mergeKeyStatus,
@@ -244,4 +246,68 @@ describe("countdown a la próxima palabra (solo lunes a viernes)", () => {
       assert.equal(msUntilNextWord(Date.parse(iso)), expected)
     })
   }
+})
+
+describe("cierre de la liga (2026-11-24)", () => {
+  it("el lunes 23 es feriado (Soberanía trasladada)", () => {
+    assert.deepEqual(resolveWordForPlayDate("2026-11-23", null), {
+      word: null,
+      status: "paused_holiday",
+      index: -1,
+    })
+  })
+
+  it("el viernes 20 sigue jugable", () => {
+    assert.deepEqual(resolveWordForPlayDate("2026-11-20", { word: "PERRO", hint: "" }), {
+      word: "PERRO",
+      status: "ok",
+      index: -1,
+    })
+  })
+
+  it("el martes 24 está terminada aunque haya palabra cargada", () => {
+    assert.deepEqual(resolveWordForPlayDate("2026-11-24", { word: "PERRO", hint: "" }), {
+      word: null,
+      status: "finished",
+      index: -1,
+    })
+    assert.equal(wordForDate("2026-11-24", [{ word: "PERRO", hint: "" }]).status, "finished")
+  })
+
+  it("la racha final se congela en el último día jugado (20/11)", () => {
+    assert.equal(finalStreakDate(), "2026-11-20")
+    const won = new Set(["2026-11-18", "2026-11-19", "2026-11-20"])
+    assert.equal(computeStreak(won, finalStreakDate()), 3)
+    // Desde el martes 24 (sin jugar) daría 0: por eso el podio usa el 20.
+    assert.equal(computeStreak(won, "2026-11-24"), 0)
+  })
+})
+
+describe("podio final con empates", () => {
+  const row = (email: string, total: number) => ({ email, total })
+
+  it("dos con el mismo puntaje comparten puesto y el siguiente es 2º", () => {
+    const groups = groupFinalPodium([row("a", 20), row("b", 20), row("c", 18), row("d", 15)])
+    assert.deepEqual(
+      groups.map((g) => ({ rank: g.rank, players: g.players.map((p) => p.email) })),
+      [
+        { rank: 1, players: ["a", "b"] },
+        { rank: 2, players: ["c"] },
+        { rank: 3, players: ["d"] },
+      ],
+    )
+  })
+
+  it("tres empatados arriba van en el mismo grupo", () => {
+    const groups = groupFinalPodium([row("a", 10), row("b", 10), row("c", 10), row("d", 9)])
+    assert.equal(groups.length, 2)
+    assert.equal(groups[0].players.length, 3)
+    assert.equal(groups[1].rank, 2)
+  })
+
+  it("sin empates conserva el orden y los puestos", () => {
+    const groups = groupFinalPodium([row("a", 30), row("b", 20), row("c", 10)])
+    assert.deepEqual(groups.map((g) => g.rank), [1, 2, 3])
+    assert.deepEqual(groups.map((g) => g.players[0].email), ["a", "b", "c"])
+  })
 })

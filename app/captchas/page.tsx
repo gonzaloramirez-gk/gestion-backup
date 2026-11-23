@@ -387,7 +387,7 @@ export default async function CaptchasPage({
 
       <AppleCard>
         <h2 className="text-[15px] font-semibold">Ranking supervisores</h2>
-        <p className="text-xs text-muted-foreground">Todo lo matcheable con un supervisor, fuera de los rankings de célula.</p>
+        <p className="text-xs text-muted-foreground">Completed + banned de supervisores, fuera de los rankings de célula.</p>
         {supervisorRanked.length === 0 ? (
           <p className="mt-2 text-sm text-muted-foreground">Sin movimiento de supervisores.</p>
         ) : (
@@ -400,11 +400,11 @@ export default async function CaptchasPage({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{row.displayName}</span>
                       <span className="block text-xs text-muted-foreground">
-                        Hora de inicio {artHourMinute(row.firstSeenIso)}
+                        {row.completed} completed · {row.banned} banned · Hora de inicio {artHourMinute(row.firstSeenIso)}
                         {row.celula ? ` · ${row.celula}` : ""}
                       </span>
                     </span>
-                    <span className="text-sm font-semibold tabular-nums">{row.completed}</span>
+                    <span className="text-sm font-semibold tabular-nums">{row.completed + row.banned}</span>
                 </CaptchaUserDialog>
               </li>
             ))}

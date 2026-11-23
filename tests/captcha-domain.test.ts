@@ -256,6 +256,39 @@ describe("captcha domain", () => {
     assert.equal(split.supervisors[0].email, "sofia.lobello@grupokelsoft.com");
   });
 
+  it("ordena el ranking de supervisores por completed + banned", () => {
+    const row = (email: string, completed: number, banned: number) => ({
+      email,
+      taken: completed + banned,
+      completed,
+      timedOut: 0,
+      banned,
+      other: 0,
+      firstSeenIso: null,
+      avgWaitSeconds: null,
+      avgResolveSeconds: null,
+      displayName: email.split("@")[0],
+      picture: null,
+      personId: email.split("@")[0],
+      celula: "Celula 1",
+    });
+    const ranked = [
+      row("solo-completed@grupokelsoft.com", 3, 0),
+      row("con-baneos@grupokelsoft.com", 0, 5),
+    ];
+    const split = splitCaptchaSupervisors(
+      ranked,
+      [],
+      new Set(["solo-completed", "con-baneos"]),
+      new Set(),
+    );
+    assert.deepEqual(
+      split.supervisors.map((entry) => entry.email),
+      ["con-baneos@grupokelsoft.com", "solo-completed@grupokelsoft.com"],
+      "5 banned pesa más que 3 completed",
+    );
+  });
+
   it("classifies supervisors by slack_email even when the username is not an email", () => {
     const sets = captchaSupervisorSets([
       { username: "antonella.rossi@grupokelsoft.com" },

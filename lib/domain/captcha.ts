@@ -713,7 +713,13 @@ export function splitCaptchaSupervisors(
       unmappedRest.push(entry);
     }
   }
-  supervisors.sort((a, b) => b.completed - a.completed || a.displayName.localeCompare(b.displayName, "es"));
+  // Mismo criterio que el ranking general (2026-11-23): completed + banned,
+  // no solo completed. Un supervisor con baneos aporta al total igual que uno
+  // con tareas resueltas.
+  supervisors.sort(
+    (a, b) =>
+      b.completed + b.banned - (a.completed + a.banned) || a.displayName.localeCompare(b.displayName, "es"),
+  );
   return { workers, supervisors, unmappedRest };
 }
 

@@ -15,7 +15,7 @@ import { getAppUrl } from "@/lib/app-url";
 const appUrl = getAppUrl();
 
 export const metadata: Metadata = {
-  title: { default: "Tracker", template: "%s · Tracker" },
+  title: { default: "Gestión", template: "%s · Gestión" },
   description: "Gestión Matcheador - Grupo Kelsoft.",
   // Base para URLs absolutas (og:image y cía la necesitan para Slack/WhatsApp).
   // Sin APP_URL no se fija base: en local no hay unfurl de todos modos.
@@ -24,13 +24,13 @@ export const metadata: Metadata = {
   // public/og-image.png. Las dimensiones declaradas deben coincidir con el
   // archivo real. Sin ese archivo, el link sale sin imagen.
   openGraph: {
-    title: "Tracker · Grupo Kelsoft",
+    title: "Gestión · Grupo Kelsoft",
     description: "Gestión Matcheador - Grupo Kelsoft.",
-    images: [{ url: "/og-image.png", width: 1734, height: 907, alt: "Tracker · Grupo Kelsoft" }],
+    images: [{ url: "/og-image.png", width: 1734, height: 907, alt: "Gestión · Grupo Kelsoft" }],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Tracker · Grupo Kelsoft",
+    title: "Gestión · Grupo Kelsoft",
     description: "Gestión Matcheador - Grupo Kelsoft.",
     images: ["/og-image.png"],
   },

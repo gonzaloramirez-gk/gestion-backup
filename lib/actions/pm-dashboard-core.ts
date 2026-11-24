@@ -17,7 +17,7 @@ import { getInitiativeToleranceSeconds } from "@/lib/db/repos/initiatives-switch
 import { preloadRpcMatches } from "@/lib/services/seguimiento"
 import { loadExternalWorkByPersonByDate } from "@/lib/services/seguimiento"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
-import { buildNetGaps, collapseSameStartSessions, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
+import { buildNetGaps, dedupeDeliveries, msToArtDaySeconds, toInterval } from "@/lib/domain/seguimiento"
 import { artDateMidnightMs, parseSheetRangeMs, parseSheetTimestampMs, unionCoverage, unionCoverNames } from "@/lib/domain/seguimiento"
 import {
   gapExcessJustificationKey,
@@ -415,10 +415,11 @@ async function getSupabaseBacheWindows(
   const matches = await preloadRpcMatches(
     deliveries.map((d) => ({ rpcUsername: d.rpc_username, rpcFullName: d.rpc_full_name })),
   )
-  // Colapso de sesiones con el MISMO arranque derivado (2026-10-15): la
-  // plataforma puede emitir dos task_id para la misma sesión; sin colapso el
-  // self-bache de la franja se cuenta dos veces (caso ext_reynoale).
-  const own = collapseSameStartSessions(
+  // Dedupe canónico (2026-10-15 + 2026-11-20): intento por task_id + colapso
+  // de sesiones con el mismo arranque derivado Y de la misma ventana VISIBLE.
+  // Sin esto el self-bache de la franja se cuenta dos veces (ext_reynoale) o
+  // la misma ventana se pinta dos veces (Mayra Tabare, 17:03→21:00).
+  const own = dedupeDeliveries(
     deliveries.filter((d) => matches.get(d.rpc_username.trim().toLowerCase())?.personId === cleanPersonId),
   )
   const byDay = new Map<string, typeof own>()
@@ -556,7 +557,7 @@ async function getSupabaseBacheWindows(
         ...(hit.groupToMs !== undefined ? { groupToMs: hit.groupToMs } : null),
       })
     }
-    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy, toleranceSeconds))
+    excessGapsByDay.set(artDay, platformDayExcessGapRanges(intervals, busy, toleranceSeconds, coverage))
     for (const gap of net.counted) {
       built.push({
         window: {
@@ -663,36 +664,14 @@ async function getSupabaseBacheWindows(
   // Exceso de plataforma (modelo bache-overtime-in-tarea 2026-09-30, R9.1):
   // buckets por (fecha, período) con el piso M (`G <= M` transición, `M < G <
   // 600` cortito = `G` completo), el gate por hueco (R4.3) y la cobertura
-  // cross-schema (`coverByDay` = trabajo de la persona en OTROS schemas ese día:
-  // un hueco cubierto es un cambio, no tiempo muerto). MISMO acumulador que
-  // planilla, con la tolerancia PROPIA de la iniciativa (085, no la constante).
-  // Veredicto de cobertura del exceso (cubierto = cambio, no tiempo muerto):
-  // MISMO predicado para los buckets y para el audit "Ver cortitos".
-  const isExcessCovered = (_personKey: string, date: string, fromSec: number, toSec: number): boolean => {
-    const dayCover = coverByDay.get(date) ?? []
-    if (dayCover.length === 0) return false
-    const midnight = artDateMidnightMs(date)
-    if (midnight === null) return isCoveredByWindows(fromSec, toSec, dayCover)
-    return (
-      unionCoverNames(
-        midnight + fromSec * 1000,
-        midnight + toSec * 1000,
-        dayCover.map((cover) => ({
-          startMs: midnight + cover.startSec * 1000,
-          endMs: midnight + cover.endSec * 1000,
-          initiativeName: cover.name,
-        })),
-        ownMsByDay.get(date) ?? [],
-      ).length > 0
-    )
-  }
+  // cross-schema PRORRATEADA — la misma que aplica la timeline en
+  // `platformDayExcessGapRanges`. Antes acá se descartaba el hueco ENTERO si
+  // tocaba cobertura y el header (que prorratea) contaba minutos pendientes que
+  // ningún bucket listaba (caso Ferrioli 2026-11-20: 31 vs 25).
   const excessByDate =
     accumulateCortitoBucketsByMemberDate(
       new Map([[cleanPersonId, excessGapsByDay]]),
-      {
-        maxToleranceSeconds: toleranceSeconds,
-        isCovered: isExcessCovered,
-      },
+      { maxToleranceSeconds: toleranceSeconds },
     ).get(cleanPersonId) ?? new Map<string, ExcessBucket[]>()
   const hasExcess = excessByDate.size > 0
   // Cualquier supervisor justifica cualquier célula (2026-10-28): el alcance
@@ -763,7 +742,6 @@ async function getSupabaseBacheWindows(
       // remanente de 138 s con M=180 es cortito, no un micro ignorado).
       const netted = range.alreadyNetted === true
       if (!netted && floorSeconds !== null && range.netSeconds <= floorSeconds) continue
-      if (isExcessCovered(cleanPersonId, artDay, range.fromSec, range.toSec)) continue
       const parentFrom = toArgTime(new Date(midnight + range.fromSec * 1000))
       const parentTo = toArgTime(new Date(midnight + range.toSec * 1000))
       // Intra (remanente `net − M`): UNA fila con el SPAN COMPLETO de la tarea

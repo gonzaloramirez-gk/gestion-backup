@@ -21,6 +21,7 @@ import type { TaskWindow } from "./sheet"
 import {
   BACHE_MIN_SECONDS,
   BREAK_WINDOWS_SEC,
+  ENGINE_DAY_END_SEC,
   INTRA_OVERTIME_DEFAULT_TOLERANCE_SECONDS,
   breakReasonOfStartSec,
   netRangesAfterPausesSec,
@@ -175,6 +176,69 @@ export function collapseSameStartSessions<T extends DeliveryLike>(rows: T[]): T[
 }
 
 /**
+ * Colapso de la MISMA ventana VISIBLE (2026-11-20, caso Mayra Tabare): la
+ * plataforma puede emitir dos task_id de la misma sesión con arranques que
+ * difieren más que el épsilon de `collapseSameStartSessions` (±2 s) pero que
+ * truncan al MISMO minuto de display. Sin este colapso la card del bache se
+ * pinta DOS veces con la misma ventana y el total del día suma el mismo
+ * tramo dos veces (header 7 h 50 cuando el hecho es 3 h 55).
+ *
+ * Regla: filas de plataforma del mismo (schema, usuario) con el MISMO minuto
+ * de arranque y de fin (los que muestra la UI) son la misma sesión; sobrevive
+ * la de mayor `submitted_at` (la envolvente). Filas sin schema/usuario o con
+ * fechas ilegibles quedan intactas. Pura y estable: conserva el orden.
+ */
+export function collapseSameDisplayWindow<T extends DeliveryLike>(rows: T[]): T[] {
+  if (rows.length < 2) return rows
+  const keyOf = (row: T): string | null => {
+    const schema = typeof row.schema_id === "string" ? row.schema_id.trim() : ""
+    const user = typeof row.rpc_username === "string" ? normalizeDeliveryUsername(row.rpc_username) : ""
+    const submittedMs = new Date(row.submitted_at).getTime()
+    const duration = Number(row.duration_seconds)
+    if (
+      !schema ||
+      schema.startsWith(SHEETS_INITIATIVE_PREFIX) ||
+      !user ||
+      !Number.isFinite(submittedMs) ||
+      !Number.isFinite(duration)
+    ) {
+      return null
+    }
+    const startMin = Math.floor(msToArtDaySeconds(submittedMs - Math.max(0, duration) * 1000) / 60)
+    const endMin = Math.floor(msToArtDaySeconds(submittedMs) / 60)
+    return `${schema}\u0000${user}\u0000${startMin}\u0000${endMin}`
+  }
+  const seen = new Set<string>()
+  let collides = false
+  for (const row of rows) {
+    const key = keyOf(row)
+    if (key === null) continue
+    if (seen.has(key)) {
+      collides = true
+      break
+    }
+    seen.add(key)
+  }
+  if (!collides) return rows
+  // Colisión: un sobreviviente por clave visible (mayor submitted_at).
+  const winner = new Map<string, { index: number; submittedMs: number }>()
+  for (let index = 0; index < rows.length; index += 1) {
+    const key = keyOf(rows[index])
+    if (key === null) continue
+    const submittedMs = new Date(rows[index].submitted_at).getTime()
+    const current = winner.get(key)
+    if (!current || submittedMs > current.submittedMs) winner.set(key, { index, submittedMs })
+  }
+  const out: T[] = []
+  for (let index = 0; index < rows.length; index += 1) {
+    const key = keyOf(rows[index])
+    if (key !== null && winner.get(key)?.index !== index) continue
+    out.push(rows[index])
+  }
+  return out
+}
+
+/**
  * Clave de deduplicación: (schema_id, task_id) — el mismo task_id puede
  * existir en dos iniciativas (el event_id de la RPC es único POR iniciativa,
  * no global) y son trabajos distintos que NO deben colapsar entre sí. Las
@@ -218,7 +282,7 @@ export function dedupeDeliveries<T extends DeliveryLike>(
   // intento por (schema_id, task_id), la plataforma todavía puede traer DOS
   // task_id para la misma sesión (duraciones medidas desde el mismo arranque);
   // sin esto el self "En tarea" de esa franja se contaría dos veces.
-  return collapseSameStartSessions(winners)
+  return collapseSameDisplayWindow(collapseSameStartSessions(winners))
 }
 
 export type TaskInterval = {
@@ -258,6 +322,30 @@ export function toInterval(
     interval.sessionSubmitsMs = sessionSubmitsMs
   }
   return interval
+}
+
+/**
+ * Recorta un intervalo [startMs, endMs] al corte del motor (17:30 ART del día
+ * del inicio): nada posterior a las 17:30 cuenta. `null` cuando el intervalo
+ * arranca en/después del corte (no aporta nada al día).
+ *
+ * Se aplica ANTES de cualquier cuenta (inter, self, exceso, trabajo), así el
+ * mismo día da lo mismo en todas las superficies. Idempotente.
+ */
+export function clipIntervalToEngineDayMs<T extends { startMs: number; endMs: number }>(
+  interval: T,
+): T | null {
+  const fromSec = msToArtDaySeconds(interval.startMs)
+  const toSec = msToArtDaySeconds(interval.endMs)
+  if (!Number.isFinite(fromSec) || !Number.isFinite(toSec)) return null
+  if (fromSec >= ENGINE_DAY_END_SEC) return null
+  // Los intervalos de ancho CERO son marcas de submit válidas (el waterfill los
+  // usa para cerrar un hueco): no se descartan.
+  if (toSec <= fromSec) return interval
+  if (toSec <= ENGINE_DAY_END_SEC) return interval
+  const midnight = artDayUtcMidnightMs(interval.startMs)
+  if (midnight === null) return interval
+  return { ...interval, endMs: midnight + ENGINE_DAY_END_SEC * 1000 }
 }
 
 /**
@@ -1003,6 +1091,14 @@ export type NetGap = {
    * planilla (`DayTimelineGap.alreadyNetted`).
    */
   alreadyNetted?: boolean
+  /**
+   * Tramos REALMENTE no cubiertos del hueco (ms UTC), después del prorrateo de
+   * cobertura externa. `seconds` ya los suma, pero el modelo de exceso necesita
+   * los BORDES para armar sus `ranges` (antes usaba fromMs/toMs del tramo, que
+   * incluye la parte cubierta y sobrecontaba el exceso). Ausente = sin
+   * cobertura: el tramo entero es neto.
+   */
+  netRangesMs?: Array<{ fromMs: number; toMs: number; seconds: number }>
 }
 
 export type BuildNetGapsOptions = {
@@ -1498,9 +1594,6 @@ export function buildNetGaps(
   const excludedBusy = productivity && productivity.length > 0
     ? [...(busy ?? []), ...productivity]
     : busy
-  const externalCoverage = opts?.coverage && opts.coverage.length > 0
-    ? activeExternalWork(opts.coverage, sortedInput)
-    : []
   const empty: BuildNetGapsResult = {
     raw: [],
     counted: [],
@@ -1514,9 +1607,19 @@ export function buildNetGaps(
     intraExcess: [],
   }
   if (sortedInput.length === 0) return empty
+  // Corte duro de jornada (17:30 ART): todo lo posterior no cuenta. Se recorta
+  // ACÁ, antes de inter/self/exceso, así ninguna superficie puede contar la
+  // cola de una tarea dejada abierta (caso 17:03→21:00).
+  const clippedInput = sortedInput
+    .map((item) => clipIntervalToEngineDayMs(item))
+    .filter((item): item is NetGapInput => item !== null)
+  if (clippedInput.length === 0) return empty
+  const externalCoverage = opts?.coverage && opts.coverage.length > 0
+    ? activeExternalWork(opts.coverage, clippedInput)
+    : []
   // Envolventes primero: una fila abierta mientras el agente hacía otras tareas
   // no es un bloque continuo (ver `trimEnvelopeIntervals`). La unión no cambia.
-  const sorted = trimEnvelopeIntervals(expandSessionPieces(sortedInput)).sort(
+  const sorted = trimEnvelopeIntervals(expandSessionPieces(clippedInput)).sort(
     (a, b) => a.startMs - b.startMs,
   )
   const idle = new Set<number>()
@@ -1679,6 +1782,18 @@ export function buildNetGaps(
         justifiedSeconds,
         coveredBySwitch: covered,
         kind: "gap",
+        // Bordes REALES de los tramos no cubiertos (post-prorrateo): el modelo
+        // de exceso arma sus `ranges` con estos y no con el span completo, así
+        // no sobrecuenta la parte cubierta por otra iniciativa.
+        ...(split.uncovered.length > 0
+          ? {
+              netRangesMs: split.uncovered.map((part) => ({
+                fromMs: part.fromMs,
+                toMs: part.toMs,
+                seconds: part.seconds,
+              })),
+            }
+          : null),
         // Hueco padre (rework-baches F6.5): el gate por hueco del exceso de
         // plataforma agrupa por estos bordes (los tramos de un mismo gap).
         gapGroupFromMs: fromMs,
@@ -1944,9 +2059,10 @@ export type DayTimeline = {
    */
   productivityWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
   /**
-   * Cobertura DINÁMICA: [min inicio, max fin] de los intervalos. Los datos
-   * traen cualquier horario (turnos, trasnoches) — nunca jornada hardcodeada.
-   * Null sin entregas válidas.
+   * Cobertura DINÁMICA: [min inicio, max fin] de los intervalos YA recortados al
+   * corte del motor (17:30 ART, `ENGINE_DAY_END_SEC`). Los datos pueden traer
+   * cualquier horario, pero el motor cierra siempre a las 17:30 (regla del
+   * usuario 2026-11-20). Null sin entregas válidas.
    */
   coverage: { startIso: string; endIso: string } | null
   totals: {
@@ -2230,7 +2346,11 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     sessionSubmitsMs?: readonly number[]
   }> = []
   for (const row of unique) {
-    const interval = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
+    // Corte de jornada del motor (17:30 ART): la cola declarada después del
+    // corte no es trabajo ni bache (tarea dejada abierta hasta las 21:00).
+    const raw = toInterval(row.submitted_at, row.duration_seconds, row.session_submits_ms)
+    if (!raw) continue
+    const interval = clipIntervalToEngineDayMs(raw)
     if (!interval) continue
     withMs.push({
       row,
@@ -2260,7 +2380,8 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
         taskId: row.task_id,
         startIso: new Date(startMs).toISOString(),
         endIso: new Date(endMs).toISOString(),
-        durationSeconds: row.duration_seconds,
+        // Duración EFECTIVA del motor (ya recortada al corte de las 17:30).
+        durationSeconds: Math.max(0, Math.round((endMs - startMs) / 1000)),
         attemptNumber: row.attempt_number,
         schemaId: row.schema_id ?? null,
         initiativeName: row.initiative_name ?? null,
@@ -2442,7 +2563,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
       continue
     }
     if (intervals[i]?.isBache === true) continue
-    workSeconds += item.row.duration_seconds
+    workSeconds += Math.max(0, (item.endMs - item.startMs) / 1000)
   }
   // Cambio de iniciativa (2026-09-16): los gaps cubiertos por trabajo en OTRA
   // iniciativa no son inactividad — salen de gapSeconds y se reportan aparte

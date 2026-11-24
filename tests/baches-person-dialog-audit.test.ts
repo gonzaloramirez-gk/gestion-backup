@@ -351,6 +351,14 @@ describe("Fix PM 2026-10-11 — el modal de la PM arma los cortitos con las piez
     assert.match(core, /parentNetSeconds/, "gate R4.3 del padre (paridad con la timeline del supervisor)")
     assert.match(core, /intraBacheWindowsByMemberDate/, "gate R4 inter↔intra-bache padre")
     assert.match(core, /isSheetExcessCovered/, "mismo veredicto de cobertura que los buckets (planilla)")
-    assert.match(core, /isExcessCovered/, "mismo veredicto de cobertura que los buckets (plataforma)")
+    // Plataforma (2026-11-20): la cobertura ya NO descarta el hueco entero —
+    // viaja al canónico y se PRORRATEA, igual que la timeline. El audit lista
+    // exactamente los mismos tramos que el bucket.
+    assert.match(
+      core,
+      /platformDayExcessGapRanges\(intervals, busy, toleranceSeconds, coverage\)/,
+      "cobertura prorrateada en el canónico (paridad header ↔ buckets)",
+    )
+    assert.doesNotMatch(core, /isCovered: isExcessCovered/, "sin drop por hueco entero")
   })
 })

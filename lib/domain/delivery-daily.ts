@@ -350,13 +350,21 @@ export function platformGapPieces(netGaps: readonly NetGap[]): PlatformGapPiece[
   for (const gap of netGaps) {
     if (gap.kind !== "gap") continue
     if (typeof gap.gapGroupFromMs !== "number" || typeof gap.gapGroupToMs !== "number") continue
-    out.push({
-      gapGroupFromMs: gap.gapGroupFromMs,
-      gapGroupToMs: gap.gapGroupToMs,
-      fromMs: gap.fromMs,
-      toMs: gap.toMs,
-      seconds: gap.seconds,
-    })
+    // Tramos REALES no cubiertos (post-prorrateo). Sin `netRangesMs` el tramo
+    // entero es neto (comportamiento histórico).
+    const ranges =
+      gap.netRangesMs && gap.netRangesMs.length > 0
+        ? gap.netRangesMs
+        : [{ fromMs: gap.fromMs, toMs: gap.toMs, seconds: gap.seconds }]
+    for (const range of ranges) {
+      out.push({
+        gapGroupFromMs: gap.gapGroupFromMs,
+        gapGroupToMs: gap.gapGroupToMs,
+        fromMs: range.fromMs,
+        toMs: range.toMs,
+        seconds: range.seconds,
+      })
+    }
   }
   return out
 }
@@ -422,6 +430,14 @@ export function platformDayExcessGapRanges(
   intervals: ReadonlyArray<TaskInterval>,
   busy: readonly MeetingWindowMs[] = [],
   intraToleranceSeconds = 0,
+  /**
+   * Cobertura externa (trabajo de la misma persona en OTRA iniciativa/planilla).
+   * Se pasa al canónico para que el exceso se PRORRATEE igual que la timeline:
+   * solo el tramo realmente cubierto no aporta, el resto sí. Antes el caller
+   * descartaba el hueco ENTERO si tocaba cobertura, y el header (que prorratea)
+   * mostraba minutos pendientes que ningún bucket listaba.
+   */
+  coverage: ReadonlyArray<ExternalWorkInterval> = [],
   productivity: readonly MeetingWindowMs[] = [],
 ): ExcessGapRange[] {
   // Reunión y tramo declarado se excluyen como un solo bloque ocupado: el
@@ -431,6 +447,7 @@ export function platformDayExcessGapRanges(
     thresholdSeconds: BACHE_MIN_SECONDS,
     ...(intraToleranceSeconds > 0 ? { intraToleranceSeconds } : null),
     ...(busy.length > 0 ? { busy } : {}),
+    ...(coverage.length > 0 ? { coverage } : {}),
     ...(productivity.length > 0 ? { productivity } : {}),
   })
   // Los inter van por el acumulador crudo (piso M); el remanente intra ya

@@ -18,6 +18,7 @@ import {
   EXCESS_PERIOD_LABEL,
   excessPeriodOfSecondsOfDay,
   formatBacheMinutes,
+  formatSecondsExact,
   type ExcessPeriod,
 } from "@/lib/domain/baches";
 import { msToArtDaySeconds } from "@/lib/domain/seguimiento";
@@ -129,7 +130,7 @@ export function ExcessByPeriod({ excess }: { excess: readonly ExcessPeriodSlice[
           >
             <span className="min-w-0 truncate">{EXCESS_PERIOD_LABEL[bucket.period]}</span>
             <span className="shrink-0 font-medium text-foreground">
-              {formatBacheMinutes(bucket.seconds)} · {bucket.seconds} s
+              {formatBacheMinutes(bucket.seconds)} · {formatSecondsExact(bucket.seconds)}
             </span>
           </li>
         ))}
@@ -681,7 +682,7 @@ export function ExcessJustifyList({
           <p className="mt-1 text-xs text-muted-foreground tabular-nums">
             Total fuera de período:{" "}
             <span className="font-medium text-foreground">
-              {formatBacheMinutes(outsidePeriodSeconds)} · {outsidePeriodSeconds} s
+              {formatBacheMinutes(outsidePeriodSeconds)} · {formatSecondsExact(outsidePeriodSeconds)}
             </span>
           </p>
           <p className="mt-1 text-[11px] text-muted-foreground/80">

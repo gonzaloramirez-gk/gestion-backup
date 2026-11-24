@@ -2253,7 +2253,7 @@ async function buildSupabaseBaches(
       // intervalos y busy que el bache, extraídos con el canónico compartido
       // (`platformDayExcessGapRanges`). La agregación los convierte en buckets
       // con el gate por hueco (R4.3) y la cobertura cross-iniciativa.
-      const excessGaps = platformDayExcessGapRanges(intervals, busy, toleranceSeconds, productivity);
+      const excessGaps = platformDayExcessGapRanges(intervals, busy, toleranceSeconds, [], productivity);
       const baches = net.counted.map((gap): BacheItem => ({
         date: artDay,
         // toArgTime → "HH:MM" ART; la fecha ya viaja en `date`.

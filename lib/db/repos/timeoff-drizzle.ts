@@ -7,7 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
 import { members, timeOff } from "../drizzle-schema";
@@ -35,6 +35,24 @@ export async function listTimeOffByMemberDrizzle(userId: string, memberId: strin
     .from(timeOff)
     .where(and(eq(timeOff.userId, userId), eq(timeOff.memberId, memberId)))
     .orderBy(desc(timeOff.startDate));
+  return rows.map(toTimeOff);
+}
+
+/** Espejo Drizzle de `listTimeOffCovering`: ausencias manuales que cubren `date`. */
+export async function listTimeOffCoveringDrizzle(date: string): Promise<TimeOff[]> {
+  const db = getDrizzleDb();
+  const rows = await db
+    .select()
+    .from(timeOff)
+    .where(
+      and(
+        lte(timeOff.startDate, date),
+        gte(timeOff.endDate, date),
+        ne(timeOff.status, "rejected"),
+        ne(timeOff.type, "sanction"),
+      ),
+    )
+    .orderBy(asc(timeOff.startDate));
   return rows.map(toTimeOff);
 }
 

@@ -73,6 +73,16 @@ export function bacheMinutes(seconds: number): number {
 }
 
 /**
+ * Segundos para display exacto, SIN floats: 41.19999999999999 s → "41 s".
+ * El valor puede venir de restas de ms; se redondea acá y nunca se imprime el
+ * número crudo.
+ */
+export function formatSecondsExact(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) return "—"
+  return `${Math.max(0, Math.round(seconds))} s`
+}
+
+/**
  * Display canónico de baches: mismos minutos que `bacheMinutes`, formato
  * "X min" / "X h Y min" (round, no floor). Solo baches — otros formatos
  * (`formatDuration`) quedan intactos.
@@ -307,6 +317,32 @@ export const BREAK_WINDOWS_SEC: readonly DayWindowSec[] = [
 ]
 
 /**
+ * Corte de jornada del MOTOR (regla del usuario 2026-11-20): todo lo que pasa
+ * de las 17:30 ART no se cuenta — ni trabajo, ni bache, ni exceso. Una tarea
+ * dejada abierta hasta las 21:00 no inventa tres horas de inactividad: el
+ * motor recorta toda ventana contra este borde.
+ *
+ * Es un corte DURO y siempre igual para el motor (no es jornada por turno):
+ * la jornada se cierra a las 17:30 para todos. Fuente única — lo importan el
+ * dominio de seguimiento (plataforma) y los extractores de planilla.
+ */
+export const ENGINE_DAY_END_SEC = 17 * 3600 + 30 * 60
+
+/**
+ * Recorta [fromSec, toSec] (segundos del día ART) al corte del motor.
+ * Devuelve `null` cuando no queda ancho (arranca en/después del corte).
+ */
+export function clipToEngineDay(
+  fromSec: number,
+  toSec: number,
+): { fromSec: number; toSec: number } | null {
+  if (!Number.isFinite(fromSec) || !Number.isFinite(toSec)) return null
+  const from = Math.max(0, fromSec)
+  const to = Math.min(ENGINE_DAY_END_SEC, toSec)
+  return to > from ? { fromSec: from, toSec: to } : null
+}
+
+/**
  * Superposición (segundos) de [fromSec, toSec] con las ventanas de break.
  * Misma fórmula de overlap exacto que la gracia de almuerzo
  * (`max(0, min(to, FIN) − max(from, INICIO))` por ventana): tocarse en el
@@ -393,9 +429,16 @@ export function netSecondsOfWindowHM(windowFrom: string, windowTo: string): numb
   const fromSec = parseHMToSecondsOfDay(windowFrom)
   const toSec = parseHMToSecondsOfDay(windowTo)
   if (fromSec === null || toSec === null || toSec <= fromSec) return 0
-  const raw = toSec - fromSec
-  const lunchOverlap = Math.max(0, Math.min(toSec, LUNCH_GRACE_END_SEC) - Math.max(fromSec, LUNCH_GRACE_START_SEC))
-  return Math.max(0, raw - lunchOverlap - overlapWithBreaksSec(fromSec, toSec))
+  // Corte de jornada del motor (17:30 ART): una ventana que termina después
+  // no habilita justificar minutos que el motor ni cuenta.
+  const clipped = clipToEngineDay(fromSec, toSec)
+  if (!clipped) return 0
+  const raw = clipped.toSec - clipped.fromSec
+  const lunchOverlap = Math.max(
+    0,
+    Math.min(clipped.toSec, LUNCH_GRACE_END_SEC) - Math.max(clipped.fromSec, LUNCH_GRACE_START_SEC),
+  )
+  return Math.max(0, raw - lunchOverlap - overlapWithBreaksSec(clipped.fromSec, clipped.toSec))
 }
 
 /** Neto en minutos (redondeado) de una ventana HH:MM→HH:MM. */

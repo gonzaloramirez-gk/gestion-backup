@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm"
 
-import { isWorkTime, toArgDate } from "@/lib/domain/date"
+import { isWorkTime, toArgDate, toArgWeekday } from "@/lib/domain/date"
 import { getDrizzleDb } from "@/lib/db/drizzle"
 import { TRACKER_SCHEMA_SQL } from "@/lib/db/env"
 import { listSyncJobNames, runSyncJobByName } from "@/lib/services/sync-jobs"
@@ -133,6 +133,19 @@ async function runTick(): Promise<Record<string, unknown>> {
     const results: Array<Record<string, unknown>> = []
     for (const name of ["weekend-queue", "ingest"]) {
       if (validJobNames().includes(name)) results.push(await runOne(name, now))
+    }
+    // `captcha-rollup` corre FUERA de horario por diseño (viernes >= 19:00,
+    // después de la jornada). Sin este bloque el corte de arriba lo hacía
+    // inalcanzable: el job existía pero nunca corría (detectado 2026-11-23).
+    // El marker diario evita repetirlo en cada tick de la noche (el `isDue`
+    // da true todo el viernes después de las 19).
+    if (toArgWeekday(now) === 4 && validJobNames().includes("captcha-rollup")) {
+      const markers = await readMarkers()
+      if (markers.get("last_day:captcha-rollup")?.day !== today) {
+        const result = await runOne("captcha-rollup", now)
+        if (result.due === true) await setMarker("last_day:captcha-rollup", { day: today })
+        results.push(result)
+      }
     }
     return {
       ok: results.every((item) => item.ok !== false),

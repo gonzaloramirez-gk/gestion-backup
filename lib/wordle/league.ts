@@ -14,6 +14,13 @@
 
 export const LEAGUE_TIMEZONE = process.env.LEAGUE_TIMEZONE || "America/Argentina/Buenos_Aires"
 export const LEAGUE_START_DATE = process.env.LEAGUE_START_DATE || "2026-10-05"
+/**
+ * Cierre de la liga (2026-11-24): desde esta fecha de juego el estado es
+ * `finished` y la vista muestra el podio final. La última palabra fue el
+ * viernes 2026-11-20; el lunes 23 es feriado (Soberanía trasladada), por eso
+ * el cierre cae el martes 24.
+ */
+export const LEAGUE_END_DATE = process.env.LEAGUE_END_DATE || "2026-11-24"
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 /** Patrón de palabra de N letras A-Z (incluye Ñ), como en el juego original. */
@@ -72,6 +79,7 @@ export function isWeekend(ymd: string): boolean {
 export const WORDLE_HOLIDAYS: ReadonlySet<string> = new Set([
   "2026-11-09", // Visita del papa León XIV
   "2026-11-10", // Feriado
+  "2026-11-23", // Día de la Soberanía Nacional (trasladado del 20/11)
 ])
 
 export function isWordleHoliday(ymd: string): boolean {
@@ -119,6 +127,16 @@ export function prevLaborable(ymd: string): string {
   return cur
 }
 
+/**
+ * Última fecha de juego con palabra: el día laborable anterior al cierre.
+ * Con el cierre el martes 2026-11-24 (y el 23 feriado) devuelve 2026-11-20.
+ * La usa el ranking final para calcular la racha "congelada" del último día
+ * jugado en vez de la de hoy (que daría 0 para todos).
+ */
+export function finalStreakDate(): string {
+  return prevLaborable(LEAGUE_END_DATE)
+}
+
 export interface DailyEntry {
   word: string
   hint: string
@@ -138,6 +156,7 @@ export interface WordForDateResult {
  * estado es `ok`; el cliente nunca debe recibir la palabra de otro modo.
  */
 export function wordForDate(playDate: string, words: DailyEntry[]): WordForDateResult {
+  if (playDate >= LEAGUE_END_DATE) return { word: null, status: "finished", index: -1 }
   if (isWeekend(playDate)) return { word: null, status: "paused_weekend", index: -1 }
   if (isWordleHoliday(playDate)) return { word: null, status: "paused_holiday", index: -1 }
   const index = laborableIndex(playDate)
@@ -186,6 +205,34 @@ export function rankingRowsWithOwn<T extends { email: string }>(
   }
 }
 
+/** Grupo del podio final: mismo puntaje = mismo puesto. */
+export type FinalPodiumGroup<T> = {
+  /** Puesto 1-based con ranking denso (1, 1, 2, 3…). */
+  rank: number
+  players: T[]
+}
+
+/**
+ * Agrupa el ranking final por PUNTAJE (2026-11-20): los que tienen los mismos
+ * puntos comparten puesto y se muestran juntos; el grupo siguiente toma el
+ * puesto inmediato (ranking denso: 1, 1, 2, 3). Orden de entrada ya viene por
+ * total/wins desc; el sort por total es estable y conserva ese desempate.
+ */
+export function groupFinalPodium<T extends { total: number }>(
+  rows: readonly T[],
+): FinalPodiumGroup<T>[] {
+  const groups: FinalPodiumGroup<T>[] = []
+  for (const row of [...rows].sort((a, b) => b.total - a.total)) {
+    const last = groups[groups.length - 1]
+    if (last && last.players[0]!.total === row.total) {
+      last.players.push(row)
+      continue
+    }
+    groups.push({ rank: groups.length + 1, players: [row] })
+  }
+  return groups
+}
+
 /**
  * Resuelve la palabra del día POR FECHA (fuente: daily_words). Es lo que usa
  * el juego: si gonza guarda la palabra de hoy en /juridico, el juego de hoy
@@ -197,6 +244,7 @@ export function resolveWordForPlayDate(
   entry: DailyEntry | null,
   wordLength = 5,
 ): WordForDateResult {
+  if (playDate >= LEAGUE_END_DATE) return { word: null, status: "finished", index: -1 }
   if (isWeekend(playDate)) return { word: null, status: "paused_weekend", index: -1 }
   if (isWordleHoliday(playDate)) return { word: null, status: "paused_holiday", index: -1 }
   if (playDate < LEAGUE_START_DATE) return { word: null, status: "not_started", index: -1 }

@@ -28,6 +28,22 @@ export async function listTimeOffByMember(userId: string, memberId: string): Pro
   return rows.map(toTimeOff)
 }
 
+/**
+ * Ausencias MANUALES que cubren `date` (inclusive), de cualquier tenant: es la
+ * fuente del badge de licencias de /captchas (2026-11-23). Excluye sanciones
+ * (no son licencias) y pedidos rechazados; pending/approved cuentan porque la
+ * ausencia YA está cargada. Una sola query, sin pasar por el calendario PM.
+ */
+export async function listTimeOffCovering(date: string): Promise<TimeOff[]> {
+  const rows = await query<TimeOffRow>(
+    `SELECT * FROM time_off
+     WHERE start_date <= ? AND end_date >= ? AND status <> 'rejected' AND type <> 'sanction'
+     ORDER BY start_date`,
+    [date, date],
+  )
+  return rows.map(toTimeOff)
+}
+
 export async function insertTimeOff(userId: string, input: NewTimeOff): Promise<TimeOff> {
   const id = randomUUID()
   const createdAt = new Date().toISOString()

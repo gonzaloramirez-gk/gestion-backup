@@ -256,6 +256,39 @@ describe("captcha domain", () => {
     assert.equal(split.supervisors[0].email, "sofia.lobello@grupokelsoft.com");
   });
 
+  it("ordena el ranking de supervisores por completed + banned", () => {
+    const row = (email: string, completed: number, banned: number) => ({
+      email,
+      taken: completed + banned,
+      completed,
+      timedOut: 0,
+      banned,
+      other: 0,
+      firstSeenIso: null,
+      avgWaitSeconds: null,
+      avgResolveSeconds: null,
+      displayName: email.split("@")[0],
+      picture: null,
+      personId: email.split("@")[0],
+      celula: "Celula 1",
+    });
+    const ranked = [
+      row("solo-completed@grupokelsoft.com", 3, 0),
+      row("con-baneos@grupokelsoft.com", 0, 5),
+    ];
+    const split = splitCaptchaSupervisors(
+      ranked,
+      [],
+      new Set(["solo-completed", "con-baneos"]),
+      new Set(),
+    );
+    assert.deepEqual(
+      split.supervisors.map((entry) => entry.email),
+      ["con-baneos@grupokelsoft.com", "solo-completed@grupokelsoft.com"],
+      "5 banned pesa más que 3 completed",
+    );
+  });
+
   it("classifies supervisors by slack_email even when the username is not an email", () => {
     const sets = captchaSupervisorSets([
       { username: "antonella.rossi@grupokelsoft.com" },
@@ -288,6 +321,35 @@ describe("captcha domain", () => {
     assert.equal(split.workers.length, 0, "no queda en el ranking general");
     assert.equal(split.supervisors.length, 1, "aparece en el ranking de supervisores");
     assert.equal(split.supervisors[0].email, "gonzalo.ramirez@grupokelsoft.com");
+  });
+
+  it("pm-plataforma sin usuario vinculado queda en el ranking de supervisores", () => {
+    // Cuenta de supervisión sin fila en `users` ni link manual: el email está
+    // hardcodeado en captchaSupervisorSets para que no caiga en "sin célula".
+    const sets = captchaSupervisorSets([]);
+    assert.ok(sets.emails.has("pm-plataforma@grupokelsoft.com"));
+    const split = splitCaptchaSupervisors(
+      [],
+      [
+        {
+          email: "pm-plataforma@grupokelsoft.com",
+          taken: 8,
+          completed: 6,
+          timedOut: 0,
+          banned: 2,
+          other: 0,
+          firstSeenIso: null,
+          avgWaitSeconds: null,
+          avgResolveSeconds: null,
+        },
+      ],
+      sets.personIds,
+      sets.emails,
+    );
+    assert.equal(split.unmappedRest.length, 0, "no queda para vincular a mano");
+    assert.equal(split.supervisors.length, 1);
+    assert.equal(split.supervisors[0].email, "pm-plataforma@grupokelsoft.com");
+    assert.equal(split.supervisors[0].completed + split.supervisors[0].banned, 8);
   });
 
   it("chains sessions with 120s bridges and 10min gate", () => {

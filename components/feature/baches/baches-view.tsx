@@ -42,6 +42,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { BacheCelulaGroup, BacheItem, BachePeriodo } from "@/lib/services/baches-overview";
 import type { BacheInitiativeMetricGroup } from "@/lib/services/baches-metrics";
+import type { ProductivitySummaryByPerson } from "@/lib/services/productivity-hours-history";
 
 export type BachesViewProps = {
   eyebrow: string;
@@ -70,6 +71,12 @@ export type BachesViewProps = {
    * sección (degradación segura, M3.3).
    */
   initiativeMetrics?: BacheInitiativeMetricGroup[];
+  /**
+   * Horas de productividad declaradas (migración 124, S6) por personId: minutos
+   * del rango y tramos por día. Ausente/{} → sin chip (degradación segura, igual
+   * que el resto de las props opcionales).
+   */
+  productivity?: ProductivitySummaryByPerson;
 };
 
 /**
@@ -247,6 +254,7 @@ export function BachesView({
   celula = null,
   celulas,
   initiativeMetrics,
+  productivity,
 }: BachesViewProps) {
   const router = useRouter();
   // Diálogo de justificar/anular (supervisor) — MISMO BachePersonDialog del PM
@@ -602,6 +610,20 @@ export function BachesView({
                           <span className={cn(CHIP, "bg-foreground/5 text-muted-foreground")}>
                             {person.tasks.length} {person.tasks.length === 1 ? "tarea" : "tareas"}
                           </span>
+                          {productivity?.[person.key] ? (
+                            <span
+                              title={[
+                                "Horas de productividad declaradas: quitan bache, no suman trabajo efectivo.",
+                                ...productivity[person.key].days.map(
+                                  (day) =>
+                                    `${formatShortDate(day.date)} · ${formatBacheMinutes(day.seconds)}${day.ranges.length > 0 ? ` · ${day.ranges.join(", ")}` : ""}`,
+                                ),
+                              ].join("\n")}
+                              className={cn(CHIP, "bg-violet-500/10 text-violet-600 dark:text-violet-400")}
+                            >
+                              Productividad {formatBacheMinutes(productivity[person.key].seconds)}
+                            </span>
+                          ) : null}
                           {person.justifiedCount > 0 ? (
                             <span className={cn(CHIP, "bg-blue-500/10 text-blue-600 dark:text-blue-400")}>
                               {person.justifiedCount} {person.justifiedCount === 1 ? "justificado" : "justificados"}

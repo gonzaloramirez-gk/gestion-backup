@@ -10,6 +10,7 @@ import {
 import { collectInitiativeTasks, getBachesInitiativeMetrics } from "@/lib/services/baches-metrics";
 import { listCelulas } from "@/lib/db/repos/people-switch";
 import { BachesView } from "@/components/feature/baches/baches-view";
+import { getProductivitySummaryByPersonDay } from "@/lib/services/productivity-hours-history";
 
 export const metadata = {
   title: "Baches / Inactividad",
@@ -49,6 +50,11 @@ export default async function PmBachesPage({ searchParams }: Props) {
   // Promedios por iniciativa/usuario: filas persistidas (084), 0 agregación al
   // vuelo en render (M1.3). El drill-down es solo lectura para la PM.
   const initiativeMetrics = await getBachesInitiativeMetrics(collectInitiativeTasks(groups));
+  const productivity = await getProductivitySummaryByPersonDay(
+    groups.flatMap((group) => group.persons.map((person) => person.key)),
+    range.desde,
+    range.hasta,
+  );
 
   return (
     <BachesView
@@ -62,6 +68,7 @@ export default async function PmBachesPage({ searchParams }: Props) {
       hasScope
       showCelulaSections={celula !== null}
       groups={groups}
+      productivity={productivity}
       rangeError={range.rangeError}
       celula={celula}
       celulas={celulas}

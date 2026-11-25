@@ -219,6 +219,16 @@ export async function listOfficialOnDateDrizzle(
         inArray(peopleforceLeaves.personId, personIds),
         lte(peopleforceLeaves.startsOn, date),
         gte(peopleforceLeaves.endsOn, date),
+        // Desactivación manual (migration 107): mismo filtro que el repo
+        // libsql. Sin esto la baja se guardaba y el calendario la mostraba
+        // desactivada, pero daily-tasks/captchas/PM seguían viendo la licencia
+        // (badge "Licencia" y bloqueo de asignación) en producción.
+        notInArray(
+          peopleforceLeaves.id,
+          db
+            .select({ pfId: peopleforceLeaveCancellations.pfId })
+            .from(peopleforceLeaveCancellations),
+        ),
       ),
     )
     .orderBy(asc(peopleforceLeaves.startsOn));

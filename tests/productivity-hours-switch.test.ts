@@ -135,4 +135,22 @@ describe("productivity hours switch", () => {
     const state = await getProductivitySwitchState("person-x", NOW)
     assert.equal(state.enabled, false)
   })
+
+  it("still notifies the PM when the person has no member row (S15)", async () => {
+    // Persona en la lista que todavía no está vinculada a ningún member: no hay
+    // célula ni supervisor que resolver. Antes del fix, el aviso salía con cero
+    // destinatarios y el PM nunca se enteraba.
+    await mutate(
+      `INSERT INTO people (id, canonical_name, display_name, created_at, google_email)
+       VALUES (?, ?, ?, ?, ?)`,
+      ["person-z", "sin.member", "Sin Member", NOW.toISOString(), "sin.member@grupokelsoft.com"],
+    )
+    await addProductivityMember({ email: "sin.member@grupokelsoft.com", actorUserId: "user-admin", now: NOW })
+
+    assert.equal((await activateProductivityHours("person-z", NOW)).ok, true)
+    const rows = await notificationRows()
+    const keys = rows.map((row) => row.unique_key)
+    assert.equal(rows.length, 1, `one in-app notice, not zero — got ${JSON.stringify(keys)}`)
+    assert.match(rows[0].unique_key, /:role:pm$/, "the PM is always a target")
+  })
 })

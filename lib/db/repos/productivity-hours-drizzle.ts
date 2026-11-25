@@ -184,9 +184,20 @@ export async function revokeProductivityMember(
   if (!row) throw new Error("Esa persona no está habilitada.")
 
   let closedInterval: ProductivityInterval | null = null
-  if (row.personId) {
+  // S12: `person_id` can be NULL when the email was enabled before the person
+  // existed. Revoking must still close the open interval, so resolve by email.
+  let personId = row.personId
+  if (!personId) {
+    const matches = await db
+      .select({ id: people.id })
+      .from(people)
+      .where(sql`lower(${people.googleEmail}) = ${row.email.toLowerCase()}`)
+      .limit(1)
+    personId = matches[0]?.id ?? null
+  }
+  if (personId) {
     closedInterval = await closeProductivityInterval({
-      personId: row.personId,
+      personId,
       actorUserId: input.actorUserId,
       reason: "revoked",
       now: input.now,
@@ -194,7 +205,11 @@ export async function revokeProductivityMember(
   }
   await db
     .update(productivityHoursMembers)
-    .set({ revokedAt: now, revokedByUserId: input.actorUserId })
+    .set({
+      revokedAt: now,
+      revokedByUserId: input.actorUserId,
+      ...(personId && !row.personId ? { personId } : null),
+    })
     .where(eq(productivityHoursMembers.id, row.id))
 
   return {

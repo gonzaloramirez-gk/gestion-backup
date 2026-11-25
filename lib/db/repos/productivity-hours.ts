@@ -224,9 +224,20 @@ export async function revokeProductivityMember(
   if (!row) throw new Error("Esa persona no está habilitada.")
 
   let closedInterval: ProductivityInterval | null = null
-  if (row.person_id) {
+  // S12: a member added BEFORE the person existed has `person_id` NULL. Revoking
+  // must still close the open interval (otherwise the mode keeps suppressing
+  // baches after the permission is gone), so resolve the person by email here.
+  let personId = row.person_id
+  if (!personId) {
+    const person = await queryOne<{ id: string }>(
+      "SELECT id FROM people WHERE lower(google_email) = ? LIMIT 1",
+      [row.email.toLowerCase()],
+    )
+    personId = person?.id ?? null
+  }
+  if (personId) {
     closedInterval = await closeProductivityInterval({
-      personId: row.person_id,
+      personId,
       actorUserId: input.actorUserId,
       reason: "revoked",
       now: input.now,
@@ -234,9 +245,9 @@ export async function revokeProductivityMember(
   }
   await mutate(
     `UPDATE productivity_hours_members
-        SET revoked_at = ?, revoked_by_user_id = ?
+        SET revoked_at = ?, revoked_by_user_id = ?, person_id = COALESCE(person_id, ?)
       WHERE id = ?`,
-    [now, input.actorUserId, row.id],
+    [now, input.actorUserId, personId, row.id],
   )
   const revoked = { ...toMember(row), revokedAt: now, revokedByUserId: input.actorUserId, active: false }
   return { member: revoked, closedInterval }

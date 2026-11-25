@@ -100,7 +100,8 @@ export async function notifyProductivityToggle(
         supervisors.push({ userId: supervisor.id })
       }
     }
-    if (supervisors.length === 0) return { notified: 0, slackSent: 0 }
+    // S15: the PM is always a target (read-only in-app), even for a cell with
+    // no supervisors loaded: a signal nobody receives is not a signal.
     supervisors.push({ role: "pm" })
     targets = supervisors
   }

@@ -36,7 +36,7 @@ Branch: `dev/horasProdu` (creada desde `kelsoft/main` en `9746426`, local, sin p
 - [x] T8 — PM: sección de alta/baja de la lista con cierre por revocación y auditoría (S12) — inline · Risk: item 2 (otorga/revoca una capacidad) · Commit `e918552`
 - [x] T9 — PM dashboard: vista `/pm/horas-productividad` anclada en el rail con lista, KPIs, activaciones por día y hora, minutos por célula y últimas activaciones, reusando los gráficos del dashboard PM (S13) — inline · Commit `e918552`
 - [x] T10 — Cierre automático: corte 18:00 ART compartido por todas las superficies, job `productivity-stale` en el tick y barrido al abrir un intervalo huérfano (S8, S14) — inline · Commits `bf15025`, `ec5fcf9`
-- [x] T11 — Docs + verificación: `docs/architecture.md`, suite completa comparada contra `kelsoft/main` limpio y verificación independiente de las unidades con riesgo alto (T2, T2b/T8, resolución del merge) (S1..S15) — inline · Commits `0855a8d`, `PENDING_DOCS`
+- [x] T11 — Docs + verificación: `docs/architecture.md`, suite completa comparada contra `kelsoft/main` limpio y verificación independiente de las unidades con riesgo alto (T2, T2b/T8, resolución del merge) (S1..S15) — inline · Commits `0855a8d`, `6ebbe7f`
 
 ## Log
 

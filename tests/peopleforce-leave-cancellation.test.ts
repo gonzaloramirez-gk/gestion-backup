@@ -10,6 +10,8 @@
  */
 import { beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Client } from "@libsql/client"
 
 import { resetDb, testDb } from "./helpers/db"
@@ -219,5 +221,32 @@ describe("isDeactivatablePfLeaveType", () => {
     assert.equal(isDeactivatablePfLeaveType("Enfermedad"), true)
     assert.equal(isDeactivatablePfLeaveType("Licencia por estudio"), true)
     assert.equal(isDeactivatablePfLeaveType("Turno médico o trámite rápido"), true)
+  })
+})
+
+/**
+ * Regresión 2026-11-25: la desactivación se guardaba, pero el lector de
+ * Supabase (`listOfficialOnDateDrizzle`) no la excluía y el badge "Licencia"
+ * seguía apareciendo en producción. El test de arriba corre sobre libsql; este
+ * tripwire cuida el camino que no se puede ejecutar offline (necesita Postgres).
+ */
+describe("paridad del filtro de desactivadas entre libsql y Supabase", () => {
+  function functionBody(file: string, name: string): string {
+    const source = readFileSync(join(process.cwd(), file), "utf8")
+    const start = source.indexOf(`export async function ${name}`)
+    assert.ok(start >= 0, `${name} no existe en ${file}`)
+    const end = source.indexOf("\nexport ", start + 1)
+    return source.slice(start, end === -1 ? undefined : end)
+  }
+
+  it("el lector de Supabase excluye peopleforce_leave_cancellations", () => {
+    const body = functionBody("lib/db/repos/peopleforce-drizzle.ts", "listOfficialOnDateDrizzle")
+    assert.match(body, /peopleforceLeaveCancellations/, "debe referenciar la tabla de bajas")
+    assert.match(body, /notInArray/, "debe aplicar el NOT IN del repo libsql")
+  })
+
+  it("el lector libsql conserva el NOT IN (fuente de verdad)", () => {
+    const body = functionBody("lib/db/repos/peopleforce.ts", "listOfficialOnDate")
+    assert.match(body, /NOT IN \(SELECT pf_id FROM peopleforce_leave_cancellations\)/)
   })
 })

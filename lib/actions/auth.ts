@@ -3,7 +3,14 @@
 import { redirect } from "next/navigation"
 
 import { getUserById, getUserByUsername } from "@/lib/db/repos/users-switch"
-import { hashPassword, verifyPassword, createSession, destroySession, getCurrentUserId } from "@/lib/auth"
+import {
+  hashPassword,
+  verifyPassword,
+  createSession,
+  destroySession,
+  destroyPersonSession,
+  getCurrentUserId,
+} from "@/lib/auth"
 import { updatePassword } from "@/lib/db/repos/users-switch"
 
 export async function loginAction(username: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -12,11 +19,15 @@ export async function loginAction(username: string, password: string): Promise<{
     return { ok: false, error: "Usuario o contraseña incorrectos." }
   }
   await createSession(user.id)
+  // Una sola identidad activa por navegador: el login de staff invalida una
+  // person_session previa (el login por Google ya lo hace en el callback).
+  await destroyPersonSession()
   return { ok: true }
 }
 
 export async function signOutAction(): Promise<void> {
   await destroySession()
+  await destroyPersonSession()
   redirect("/login")
 }
 

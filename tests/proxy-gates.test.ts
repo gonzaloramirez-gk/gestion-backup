@@ -104,3 +104,30 @@ describe("proxy — el wordle atiende sesión de persona y de supervisor", () =>
     )
   })
 })
+
+/**
+ * Landing por rol (2026-11-26): con la sesión de persona, "/" y "/login" van
+ * a /mis-tareas; con la sesión de staff, "/" sigue al panel y "/login" vuelve
+ * a "/". Sin ninguna sesión, "/" cae a /login (pin existente).
+ */
+describe("proxy — landing por rol", () => {
+  it("/ con person_session va a /mis-tareas", () => {
+    assert.equal(redirectTarget(callWithCookie("/", "person_session=abc")), "/mis-tareas")
+  })
+
+  it("/login con person_session va a /mis-tareas", () => {
+    assert.equal(redirectTarget(callWithCookie("/login", "person_session=abc")), "/mis-tareas")
+  })
+
+  it("/ con session de staff pasa al panel", () => {
+    assert.equal(isPassThrough(callWithCookie("/", "session=abc")), true)
+  })
+
+  it("/login con session de staff vuelve a /", () => {
+    assert.equal(redirectTarget(callWithCookie("/login", "session=abc")), "/")
+  })
+
+  it("sin cookies / sigue yendo a /login", () => {
+    assert.equal(redirectTarget(call("/")), "/login")
+  })
+})

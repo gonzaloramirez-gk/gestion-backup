@@ -9,7 +9,7 @@ import { detectIpIntel, detectLocationChange, detectLoginSignals } from "@/lib/s
 import { geolocate } from "@/lib/services/geolocate"
 import { lookupIpIntel } from "@/lib/services/ip-intel"
 import { updateIpIntel, updateLocation } from "@/lib/db/repos/login-logs-switch"
-import { createPersonSession, PERSON_SESSION_COOKIE } from "@/lib/auth"
+import { createPersonSession, createSessionToken, PERSON_SESSION_COOKIE, SESSION_COOKIE_NAME } from "@/lib/auth"
 import { processEmployeeLogin } from "@/lib/services/employee-late-warnings"
 
 export const dynamic = "force-dynamic"
@@ -74,6 +74,24 @@ export async function GET(request: NextRequest): Promise<Response> {
       return new Response("OAuth request rejected.", { status: 400 })
     }
     throw error
+  }
+
+  // Staff (supervisor/PM): la sesión del tracker va en el cookie `session` y
+  // el landing depende del rol. No hay persona ni login_log, así que no se
+  // corren los efectos person-scoped (IP intel, tardanzas, Calendar).
+  if (result.staff) {
+    const target = result.staff.role === "pm" ? "/pm" : "/"
+    const staffResponse = NextResponse.redirect(new URL(target, request.url), 303)
+    staffResponse.cookies.set(SESSION_COOKIE_NAME, createSessionToken(result.staff.userId), {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+    })
+    // Un login de staff invalida una sesión de empleado previa.
+    staffResponse.cookies.delete(PERSON_SESSION_COOKIE)
+    return staffResponse
   }
 
   const session = await createPersonSession(result.personId, result.loginAt)

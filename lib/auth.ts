@@ -18,6 +18,17 @@ const SESSION_COOKIE = "session"
 export const PERSON_SESSION_COOKIE = "person_session"
 
 /**
+ * Cookie/token de la sesión de STAFF (supervisor/PM). El callback de Google
+ * arma la respuesta de redirect a mano, así que necesita el token y el nombre
+ * para setearlos en la respuesta (el store de cookies() puede perderse en ese
+ * camino — mismo bug que documenta el callback de person_session).
+ */
+export const SESSION_COOKIE_NAME = SESSION_COOKIE
+export function createSessionToken(userId: string): string {
+  return sign(userId)
+}
+
+/**
  * A hardcoded fallback secret would let anyone forge session cookies for any
  * user — including the cross-tenant PM account — so production fails fast
  * instead of silently trusting a public key. Lazy on purpose: `next build`

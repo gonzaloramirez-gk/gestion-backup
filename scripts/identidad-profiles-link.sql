@@ -46,6 +46,12 @@ update "Gestion_supervisores".users
 set role_override = 'pm'
 where lower(username) = 'ignacio.valerio@grupokelsoft.com';
 
+-- Gonza: supervisor del tracker; override defensivo por si profiles.role no
+-- es staff (su username legacy es "gonza", el email es el corporativo).
+update "Gestion_supervisores".users
+set role_override = 'supervisor'
+where lower(username) = 'gonza' and role_override is null;
+
 create unique index if not exists idx_users_profile_id
   on "Gestion_supervisores".users (profile_id);
 

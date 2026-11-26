@@ -107,6 +107,22 @@ describe("handleOAuthCallback", () => {
     assert.equal((logs.rows[0] as unknown as { email: string }).email, "juan.perez@grupokelsoft.com")
   })
 
+  it("staff se resuelve por profile y no crea persona ni login_log", async () => {
+    const result = await handleOAuthCallback(baseInput(), {
+      ...deps,
+      resolveStaff: async (email) => ({ userId: "user-sup", role: "supervisor" as const, email }),
+    })
+    assert.equal(result.personId, null)
+    assert.equal(result.logId, "")
+    assert.deepEqual(result.staff, {
+      userId: "user-sup",
+      role: "supervisor",
+      email: "juan.perez@grupokelsoft.com",
+    })
+    const logs = await db.execute({ sql: "SELECT COUNT(*) AS n FROM login_logs" })
+    assert.equal(Number((logs.rows[0] as unknown as { n: number }).n), 0)
+  })
+
   it("persists Google claims on the matched person (spec 1.x)", async () => {
     await seedPerson("juan.perez", "Juan Perez")
 

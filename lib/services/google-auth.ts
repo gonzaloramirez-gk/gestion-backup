@@ -20,8 +20,10 @@ import { CodeChallengeMethod, OAuth2Client } from "google-auth-library"
 
 import { safeEqual, sign, verify } from "@/lib/auth"
 import { normalizePersonName } from "@/lib/domain/person"
+import { getDbDriver } from "@/lib/db/driver"
 import { getPersonByCanonical, getPersonByEmail, setGoogleRefreshToken, upsertGoogleClaims } from "@/lib/db/repos/people-switch"
 import { insertLog } from "@/lib/db/repos/login-logs-switch"
+import { getUserByUsername } from "@/lib/db/repos/users-switch"
 
 // ---------------------------------------------------------------------------
 // Configuration (production fails fast, mirroring getSessionSecret)
@@ -230,6 +232,32 @@ export type OAuthCallbackResult = {
   loginAt: string
   /** login_logs row id — the route schedules geolocation on it. */
   logId: string
+  /**
+   * Staff (supervisor/PM) resolved from `auth_custom.profiles` (2026-11-26).
+   * When set, the caller creates the supervisor session and redirects by role;
+   * the person login/log path is skipped. Null for employees.
+   */
+  staff: StaffLogin | null
+}
+
+/** Sesión de staff resuelta desde la identidad de la plataforma. */
+export type StaffLogin = {
+  userId: string
+  role: "supervisor" | "pm"
+  email: string
+}
+
+/**
+ * Staff por email: solo en el driver Supabase, donde `users` ya está linkeado
+ * a `auth_custom.profiles`. En libsql/dev no existe la tabla y el login legacy
+ * con clave sigue vigente.
+ */
+async function defaultResolveStaff(email: string): Promise<StaffLogin | null> {
+  if (getDbDriver() !== "supabase") return null
+  const user = await getUserByUsername(email)
+  if (!user) return null
+  if (user.role !== "supervisor" && user.role !== "pm") return null
+  return { userId: user.id, role: user.role, email }
 }
 
 /**
@@ -239,7 +267,12 @@ export type OAuthCallbackResult = {
  */
 export async function handleOAuthCallback(
   input: OAuthCallbackInput,
-  deps: { exchange?: TokenExchanger; verifyToken?: TokenVerifier } = {},
+  deps: {
+    exchange?: TokenExchanger
+    verifyToken?: TokenVerifier
+    /** Override para tests; default = profiles (solo Supabase). */
+    resolveStaff?: (email: string) => Promise<StaffLogin | null>
+  } = {},
 ): Promise<OAuthCallbackResult> {
   const { hostedDomain } = getGoogleConfig()
 
@@ -257,6 +290,22 @@ export async function handleOAuthCallback(
   const verifyToken = deps.verifyToken ?? verifyGoogleIdToken
   const claims = await verifyToken(idToken)
   assertAllowedDomain(claims, hostedDomain)
+
+  // 3.5 Staff (supervisor/PM): la identidad manda desde profiles. No hay
+  // persona ni login_log: la sesión de staff se crea en el route.
+  const resolveStaff = deps.resolveStaff ?? defaultResolveStaff
+  const staff = claims.email ? await resolveStaff(claims.email) : null
+  if (staff) {
+    return {
+      personId: null,
+      email: claims.email ?? "",
+      matched: true,
+      matchMethod: "email",
+      loginAt: (input.now ?? new Date()).toISOString(),
+      logId: "",
+      staff,
+    }
+  }
 
   // 4. Match person (email → canonical name → unknown).
   const match = await matchPerson(claims)
@@ -292,5 +341,6 @@ export async function handleOAuthCallback(
     matchMethod: match.method,
     loginAt: log.loggedInAt,
     logId: log.id,
+    staff: null,
   }
 }

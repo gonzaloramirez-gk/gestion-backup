@@ -46,6 +46,7 @@ async function LiveCelula({ celula }: { celula: string }) {
 }
 
 import { requireAuth } from "@/lib/auth-guard"
+import { getCurrentUserId, getPersonSession } from "@/lib/auth"
 import { getUserById } from "@/lib/db/repos/users-switch"
 import { getDataVersion } from "@/lib/db/repos/tasks-switch"
 import { redirect } from "next/navigation"
@@ -55,7 +56,15 @@ export default async function DashboardPage({
 }: {
   searchParams: Promise<{ celula?: string }>
 }) {
-  const userId = await requireAuth()
+  // Landing por rol (2026-11-26): el empleado logueado con Google va a
+  // /mis-tareas; el staff sigue al panel. Sin ninguna sesión, requireAuth
+  // manda a /login.
+  const staffUserId = await getCurrentUserId()
+  if (!staffUserId) {
+    const personSession = await getPersonSession()
+    if (personSession) redirect("/mis-tareas")
+  }
+  const userId = staffUserId ?? (await requireAuth())
   const user = await getUserById(userId)
   // The PM lands on their supervisor list — the tenant panel is meaningless
   // for an account with no roster of its own.

@@ -77,6 +77,7 @@ export function proxy(request: NextRequest) {
   const session = request.cookies.get("session")?.value
   const personSession = request.cookies.get("person_session")?.value
   const isLogin = pathname === "/login"
+  const isRoot = pathname === "/"
   // Cron endpoints authenticate via CRON_SECRET header (the route itself
   // returns 401 when it's missing/wrong), not via session cookie.
   const isCron = pathname.startsWith("/api/cron/")
@@ -122,6 +123,13 @@ export function proxy(request: NextRequest) {
       return NextResponse.redirect(new URL("/mis-tareas/login", getAppUrl() ?? request.url))
     }
     return NextResponse.next()
+  }
+
+  // Landing por rol (2026-11-26): un empleado con person_session que entra a
+  // "/" va a /mis-tareas; un staff (session) sigue al panel. /login con
+  // person_session también lo manda a sus tareas.
+  if (!session && personSession && (isRoot || isLogin)) {
+    return NextResponse.redirect(new URL("/mis-tareas", getAppUrl() ?? request.url))
   }
 
   if (

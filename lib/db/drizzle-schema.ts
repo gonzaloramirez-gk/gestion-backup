@@ -87,6 +87,10 @@ export const users = tracker.table("users", {
   role: text("role").notNull().default("supervisor"),
   celula: text("celula"),
   slackEmail: text("slack_email"),
+  /** Identity in the platform's `auth_custom.profiles` (2026-11-26). */
+  profileId: uuid("profile_id"),
+  /** Transition override until the platform owns the role for everyone. */
+  roleOverride: text("role_override"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
 }, (t) => [
   // Parity with SQLite migration 013_pm_roles.sql.
@@ -97,6 +101,7 @@ export const users = tracker.table("users", {
   // functional indexes are the access path for the lower() queries.
   index("idx_users_username_lower").on(sql`lower(${t.username})`),
   index("idx_users_celula_lower").on(sql`lower(${t.celula})`),
+  uniqueIndex("idx_users_profile_id").on(t.profileId),
 ]);
 
 // people: global person identity, nullable Google identity (028) and
@@ -121,11 +126,14 @@ export const people = tracker.table(
       withTimezone: true,
       mode: "string",
     }),
+    /** Identity in the platform's `auth_custom.profiles` (2026-11-26). */
+    profileId: uuid("profile_id"),
   },
   (t) => [
     index("idx_people_canonical").on(t.canonicalName),
     uniqueIndex("idx_people_google_sub").on(t.googleSub),
     uniqueIndex("idx_people_google_email").on(t.googleEmail),
+    uniqueIndex("idx_people_profile_id").on(t.profileId),
     // COLLATE NOCASE parity: people.ts matches google_email NOCASE (the UNIQUE
     // above is case-sensitive and cannot serve lower()) and orders by
     // display_name NOCASE.

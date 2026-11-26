@@ -1,37 +1,67 @@
 /**
- * Users repository — Drizzle (Supabase Postgres) parallel.
+ * Users repository — Drizzle (Supabase Postgres).
  *
- * One-to-one mirror of lib/db/repos/users.ts (supervisors/tenants). Two
- * deliberate differences: no React `cache()` around getUserByIdDrizzle (this
- * module is also imported from one-off scripts where the render memo makes
- * no sense), and COLLATE NOCASE becomes LOWER() comparisons / ordering. The
- * libsql functions stay the live path — nothing here is called by production
- * code yet (see lib/db/driver.ts).
+ * Identity comes from the platform's `auth_custom.profiles` (joined by
+ * `users.profile_id`); the local row keeps only the tracker's own data:
+ * `celula`, `slack_email` (override), the password (transition) and
+ * `role_override`. The join is a LEFT JOIN with a local fallback so the code
+ * works before the backfill and for the local/libsql path (which never
+ * imports this module).
+ *
+ * The tracker never writes to `profiles`: alta/baja/rol are owned by the
+ * other platform. A soft-deleted profile (`deleted_at`) blocks login and is
+ * excluded from every list.
  */
-import { and, asc, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, isNull, or, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { members, users } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type { User } from "@/lib/domain";
 import { todayISO } from "@/lib/domain/date";
 import type { NewUser, SupervisorOverview } from "./users";
 
-function toUser(row: typeof users.$inferSelect): User {
+type ProfileRow = typeof profiles.$inferSelect;
+type UserJoinRow = { user: typeof users.$inferSelect; profile: ProfileRow | null };
+
+/** Una fila con profile borrado lógicamente no cuenta como identidad. */
+function identityOf(row: UserJoinRow): ProfileRow | null {
+  return row.profile && row.profile.deletedAt === null ? row.profile : null;
+}
+
+/** Rol efectivo: override local > profile > columna legacy. */
+function roleOf(row: UserJoinRow): string {
+  return row.user.roleOverride ?? identityOf(row)?.role ?? row.user.role;
+}
+
+function toUser(row: UserJoinRow): User {
+  const identity = identityOf(row);
   return normalizeRowTimestamps({
-    id: row.id,
-    username: row.username,
-    role: row.role as User["role"],
-    celula: row.celula,
-    slackEmail: row.slackEmail ?? null,
-    createdAt: row.createdAt,
+    id: row.user.id,
+    username: identity?.email ?? row.user.username,
+    role: roleOf(row) as User["role"],
+    celula: row.user.celula,
+    slackEmail: row.user.slackEmail ?? identity?.email ?? null,
+    createdAt: identity?.createdAt ?? row.user.createdAt,
   });
+}
+
+/** SELECT base con la identidad de la plataforma. */
+function userSelect(db: ReturnType<typeof getDrizzleDb>) {
+  return db
+    .select({ user: users, profile: profiles })
+    .from(users)
+    .leftJoin(profiles, eq(users.profileId, profiles.id));
 }
 
 export async function getUserByIdDrizzle(id: string): Promise<User | undefined> {
   const db = getDrizzleDb();
-  const rows = await db.select().from(users).where(eq(users.id, id));
-  return rows[0] ? toUser(rows[0]) : undefined;
+  const rows = await userSelect(db).where(eq(users.id, id));
+  const row = rows[0];
+  if (!row) return undefined;
+  if (row.profile && row.profile.deletedAt !== null) return undefined;
+  return toUser(row);
 }
 
 /** Full row including the password hash (auth only — never leak to UI). */
@@ -39,9 +69,27 @@ export async function getUserByUsernameDrizzle(
   username: string,
 ): Promise<(typeof users.$inferSelect & { passwordHash: string }) | undefined> {
   const db = getDrizzleDb();
-  const rows = await db.select().from(users).where(eq(users.username, username));
-  // The auth path reads created_at on the returned row; keep the libsql shape.
-  return rows[0] ? normalizeRowTimestamps(rows[0]) : undefined;
+  const rows = await userSelect(db).where(
+    or(
+      eq(users.username, username),
+      sql`lower(${profiles.email}) = lower(${username})`,
+      sql`lower(${profiles.username}) = lower(${username})`,
+    ),
+  );
+  const row = rows[0];
+  if (!row) return undefined;
+  if (row.profile && row.profile.deletedAt !== null) return undefined;
+  const identity = identityOf(row);
+  // The auth facade expects the legacy snake_case shape; keep it and expose
+  // the platform identity (email/role) so the login and password flows use
+  // the same keys as the UI.
+  return normalizeRowTimestamps({
+    ...row.user,
+    username: identity?.email ?? row.user.username,
+    role: roleOf(row),
+    slackEmail: row.user.slackEmail ?? identity?.email ?? null,
+    createdAt: identity?.createdAt ?? row.user.createdAt,
+  });
 }
 
 export async function insertUserDrizzle(input: NewUser): Promise<User> {
@@ -83,6 +131,16 @@ export async function updateSlackEmailDrizzle(id: string, email: string | null):
   return true;
 }
 
+/** Condición de rol efectivo (override > profile > legacy). */
+function effectiveRoleIs(role: "supervisor" | "pm") {
+  return sql`coalesce(${users.roleOverride}, ${profiles.role}, ${users.role}) = ${role}`;
+}
+
+/** Un profile soft-deleted no aparece; una fila sin profile (legacy) sí. */
+function activeIdentity() {
+  return or(isNull(profiles.id), isNull(profiles.deletedAt));
+}
+
 /**
  * Cross-tenant listing for the PM: every supervisor with cell name and
  * roster size. Intentionally NOT filtered by user_id — only callable behind
@@ -90,13 +148,12 @@ export async function updateSlackEmailDrizzle(id: string, email: string | null):
  */
 export async function listSupervisorsForPmDrizzle(): Promise<SupervisorOverview[]> {
   const db = getDrizzleDb();
-  const supervisors = await db
-    .select()
-    .from(users)
-    .where(eq(users.role, "supervisor"))
-    .orderBy(sql`lower(${users.username})`);
+  const rows = await userSelect(db)
+    .where(and(effectiveRoleIs("supervisor"), activeIdentity()))
+    .orderBy(sql`lower(coalesce(${profiles.email}, ${users.username}))`);
   const result: SupervisorOverview[] = [];
-  for (const supervisor of supervisors) {
+  for (const row of rows) {
+    const supervisor = toUser(row);
     const memberCount = await db
       .select({ n: count() })
       .from(members)
@@ -121,18 +178,18 @@ export async function listSupervisorsForPmDrizzle(): Promise<SupervisorOverview[
 export async function listSupervisorsByCelulaDrizzle(celula: string | null): Promise<User[]> {
   if (!celula) return [];
   const db = getDrizzleDb();
-  const rows = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.role, "supervisor"), eq(users.celula, celula)))
-    .orderBy(sql`lower(${users.username})`);
+  const rows = await userSelect(db)
+    .where(and(effectiveRoleIs("supervisor"), eq(users.celula, celula), activeIdentity()))
+    .orderBy(sql`lower(coalesce(${profiles.email}, ${users.username}))`);
   return rows.map(toUser);
 }
 
 /** Every user of a role (to apply prefs to role targets). */
 export async function listUsersByRoleDrizzle(role: "supervisor" | "pm"): Promise<User[]> {
   const db = getDrizzleDb();
-  const rows = await db.select().from(users).where(eq(users.role, role)).orderBy(asc(users.username));
+  const rows = await userSelect(db)
+    .where(and(effectiveRoleIs(role), activeIdentity()))
+    .orderBy(sql`lower(coalesce(${profiles.email}, ${users.username}))`);
   return rows.map(toUser);
 }
 

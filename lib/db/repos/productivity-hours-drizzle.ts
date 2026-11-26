@@ -13,6 +13,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm"
 import { toArgDate } from "@/lib/domain/date"
 import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { getDrizzleDb } from "../drizzle"
+import { profiles } from "../auth-custom-schema"
 import { people, productivityHours, productivityHoursMembers } from "../drizzle-schema"
 import type {
   AddProductivityMemberInput,
@@ -135,10 +136,13 @@ export async function addProductivityMember(input: AddProductivityMemberInput): 
 
   let personId = (input.personId ?? "").trim() || null
   if (!personId) {
+    // Identidad unificada: el email canonico es profiles.email; google_email
+    // queda como fallback para los historicos sin profile.
     const person = await db
       .select({ id: people.id })
       .from(people)
-      .where(sql`lower(${people.googleEmail}) = ${email}`)
+      .leftJoin(profiles, eq(people.profileId, profiles.id))
+      .where(sql`lower(coalesce(${profiles.email}, ${people.googleEmail})) = ${email}`)
       .limit(1)
     personId = person[0]?.id ?? null
   }
@@ -191,7 +195,8 @@ export async function revokeProductivityMember(
     const matches = await db
       .select({ id: people.id })
       .from(people)
-      .where(sql`lower(${people.googleEmail}) = ${row.email.toLowerCase()}`)
+      .leftJoin(profiles, eq(people.profileId, profiles.id))
+      .where(sql`lower(coalesce(${profiles.email}, ${people.googleEmail})) = ${row.email.toLowerCase()}`)
       .limit(1)
     personId = matches[0]?.id ?? null
   }

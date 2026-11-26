@@ -35,6 +35,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import {
   gapExcessBuckets,
   initiativeDeliveryDaily,
@@ -226,10 +227,16 @@ export async function preloadRpcMatchesDrizzle(
   const manualByKey = await getRpcPersonLinksMapDrizzle(entries.map(([key]) => key));
 
   const emails = entries.map(([, input]) => rpcEmailOf(input.rpcUsername).toLowerCase());
+  // Identidad unificada: el email canonico es profiles.email; google_email
+  // sigue como fallback para los historicos sin profile.
   const peopleByEmailRows = await db
-    .select({ id: people.id, googleEmail: people.googleEmail })
+    .select({
+      id: people.id,
+      googleEmail: sql<string | null>`coalesce(${profiles.email}, ${people.googleEmail})`,
+    })
     .from(people)
-    .where(inArray(sql`lower(${people.googleEmail})`, emails));
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
+    .where(inArray(sql`lower(coalesce(${profiles.email}, ${people.googleEmail}))`, emails));
   const personByEmail = new Map<string, string>();
   for (const row of peopleByEmailRows) {
     const lowered = (row.googleEmail ?? "").toLowerCase();

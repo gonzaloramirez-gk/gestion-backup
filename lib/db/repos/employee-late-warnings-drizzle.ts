@@ -35,6 +35,7 @@ import { and, asc, count, desc, eq, gte, lt, lte, ne, sql } from "drizzle-orm";
 import { EMPLOYEE_WARNING_START, arrivalPolicy, employeeWarningMessage } from "@/lib/domain/employee-late-warning";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import {
   employeeLateWarningLogs,
   employeeLoginDays,
@@ -289,8 +290,12 @@ export async function finalizeEmployeeArrivalDrizzle(
         );
       if (Number(counted[0]?.n ?? 0) === 3) {
         const person = await tx
-          .select({ displayName: people.displayName, googleEmail: people.googleEmail })
+          .select({
+            displayName: sql<string | null>`coalesce(${profiles.fullName}, ${people.displayName})`,
+            googleEmail: sql<string | null>`coalesce(${profiles.email}, ${people.googleEmail})`,
+          })
           .from(people)
+          .leftJoin(profiles, eq(people.profileId, profiles.id))
           .where(eq(people.id, day.person_id))
           .limit(1);
         const name = person[0]?.displayName ?? day.person_id;

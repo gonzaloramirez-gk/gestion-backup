@@ -15,6 +15,7 @@
 import { eq, inArray, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { captchaEmailLinks, people } from "../drizzle-schema";
 
 /** Normalized email key (trim + lowercase), same rule as the libsql repo. */
@@ -71,15 +72,19 @@ export async function listCaptchaEmailLinksDrizzle(): Promise<Array<{ email: str
   return rows.map((row) => ({ email: row.email, personId: row.personId }));
 }
 
-/** personId por email corporativo (people.google_email, case-insensitive). */
+/** personId por email corporativo (profiles.email, fallback people.google_email). */
 export async function getPersonIdsByEmailsDrizzle(emails: string[]): Promise<Map<string, string>> {
   const keys = [...new Set(emails.map(normalizeEmail).filter((key) => key.length > 0))];
   const result = new Map<string, string>();
   if (keys.length === 0) return result;
   const rows = await getDrizzleDb()
-    .select({ id: people.id, googleEmail: people.googleEmail })
+    .select({
+      id: people.id,
+      googleEmail: sql<string | null>`coalesce(${profiles.email}, ${people.googleEmail})`,
+    })
     .from(people)
-    .where(inArray(sql`lower(${people.googleEmail})`, keys));
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
+    .where(inArray(sql`lower(coalesce(${profiles.email}, ${people.googleEmail}))`, keys));
   for (const row of rows) {
     // NULL google_email never matches the IN list on either engine; the guard
     // is what keeps the Postgres `string | null` type honest, with the same

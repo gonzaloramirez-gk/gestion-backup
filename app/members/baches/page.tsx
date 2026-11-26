@@ -6,6 +6,7 @@ import {
   resolveBachesRange,
 } from "@/lib/services/baches-overview";
 import { BachesView } from "@/components/feature/baches/baches-view";
+import { getProductivitySummaryByPersonDay } from "@/lib/services/productivity-hours-history";
 
 export const metadata = {
   title: "Baches / Inactividad",
@@ -39,6 +40,11 @@ export default async function MembersBachesPage({ searchParams }: Props) {
   const userId = await requireAuth();
   const range = resolveBachesRange(await searchParams);
   const { celula, groups } = await getCachedSupervisorBachesOverview(userId, range.desde, range.hasta);
+  const productivity = await getProductivitySummaryByPersonDay(
+    groups.flatMap((group) => group.persons.map((person) => person.key)),
+    range.desde,
+    range.hasta,
+  );
 
   return (
     <BachesView
@@ -52,6 +58,7 @@ export default async function MembersBachesPage({ searchParams }: Props) {
       hasScope={celula !== null}
       showCelulaSections={false}
       groups={groups}
+      productivity={productivity}
       rangeError={range.rangeError}
     />
   );

@@ -18,6 +18,8 @@ import { todaysForPerson } from "@/lib/services/daily-tasks"
 import { getOfficialLeaveTypeForPerson } from "@/lib/services/peopleforce"
 import { isPersonSanctionedOn } from "@/lib/services/timeoff"
 import { markAttendanceForPerson } from "@/lib/services/attendance"
+import { getProductivitySwitchState } from "@/lib/services/productivity-hours"
+import { ProductivityHoursSwitch } from "@/components/feature/productivity-hours-switch"
 import { toArgDate } from "@/lib/domain/date"
 import type { AssignmentWithDetails } from "@/lib/db/repos/task-assignments-switch"
 
@@ -117,6 +119,8 @@ export default async function MisTareasPage() {
   // Badge de sanción: sanción manual que cubre hoy ([start, end] inclusive),
   // paralela a la licencia.
   const isSanctioned = session.personId ? await isPersonSanctionedOn(session.personId, today) : false
+  // Modo "Horas de productividad": solo para la lista que administra el PM.
+  const productivity = session.personId ? await getProductivitySwitchState(session.personId) : null
 
   return (
     <div className="space-y-8">
@@ -148,6 +152,8 @@ export default async function MisTareasPage() {
           </Button>
         </form>
       </header>
+
+      {productivity?.enabled ? <ProductivityHoursSwitch state={productivity} /> : null}
 
       {assignments.length === 0 ? (
         <AppleCard className="py-10">

@@ -13,6 +13,7 @@ import {
   CalendarDaysIcon,
   CheckSquareIcon,
   ChevronDownIcon,
+  ClockIcon,
   FingerprintIcon,
   LayoutDashboardIcon,
   LayoutGridIcon,
@@ -60,6 +61,7 @@ const NAV_ITEMS = [
 const PM_NAV_ITEMS = [
   { href: "/pm", label: "Dashboard", icon: LayoutDashboardIcon, exact: true },
   { href: "/pm/actividad", label: "Actividad", icon: ActivityIcon },
+  { href: "/pm/horas-productividad", label: "Horas de productividad", icon: ClockIcon },
   { href: "/pm/accesos", label: "Accesos", icon: FingerprintIcon },
   // /pm/seguimiento es la vista ÚNICA de iniciativas del PM: ahí están TODAS
   // (Sheets + plataforma) — /tasks queda fuera del nav del PM.

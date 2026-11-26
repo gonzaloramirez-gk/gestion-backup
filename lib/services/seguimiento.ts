@@ -98,6 +98,10 @@ import {
 } from "@/lib/services/notifications"
 import { NOTIFICATION_GAP_THRESHOLD_SECONDS } from "@/lib/domain/baches"
 import {
+  loadProductivityWindowsByPersonDay,
+  mergeBusyWindows,
+} from "@/lib/services/productivity-hours-windows"
+import {
   preloadRpcMatches,
   rpcEmailOf,
   SEGUIMIENTO_EMAIL_DOMAIN,
@@ -848,6 +852,20 @@ export async function buildDailyReport(
     busyByPerson.clear()
   }
 
+  // Horas de productividad del día (migración 124): mismo tratamiento que una
+  // reunión de Calendar. Se suman a `busy` para que TODA la matemática de este
+  // reporte (timeline, agregados y bache canónico) use la misma exclusión.
+  const productivityByPerson = new Map<string, MeetingWindowMs[]>()
+  try {
+    const windows = await loadProductivityWindowsByPersonDay([...rosterPersonIds], artDate, artDate)
+    for (const [key, list] of windows) {
+      const personId = key.slice(0, key.indexOf("|"))
+      if (personId) productivityByPerson.set(personId, list)
+    }
+  } catch {
+    productivityByPerson.clear()
+  }
+
   for (const member of members) {
     const rows = member.personId ? (matchedByPerson.get(member.personId) ?? []) : []
     const person = member.personId ? personById.get(member.personId) : undefined
@@ -859,7 +877,9 @@ export async function buildDailyReport(
     // Cobertura externa (2026-09-16): trabajo de la persona en OTRAS
     // iniciativas ese día — el hueco de ESTA iniciativa deja de ser rojo.
     const externalWork = member.personId ? externalByPerson.get(member.personId) : undefined
-    const busy = member.personId ? (busyByPerson.get(member.personId) ?? []) : []
+    const meetingBusy = member.personId ? (busyByPerson.get(member.personId) ?? []) : []
+    const productivity = member.personId ? (productivityByPerson.get(member.personId) ?? []) : []
+    const busy = mergeBusyWindows(meetingBusy, productivity)
     const rawStats = aggregateMemberDeliveries(
       rows,
       busy.length > 0 ? busy : undefined,
@@ -881,7 +901,8 @@ export async function buildDailyReport(
                 }
               : null),
             ...(externalWork && externalWork.length > 0 ? { externalWork } : null),
-            ...(busy.length > 0 ? { busy } : null),
+            ...(meetingBusy.length > 0 ? { busy: meetingBusy } : null),
+            ...(productivity.length > 0 ? { productivity } : null),
           })
     // --- Bache/exceso/total canónicos (WU5, R1/R6/C1) -----------------------
     // El bache y el exceso del día salen de la CAPA COMPARTIDA, con los MISMOS
@@ -2237,7 +2258,15 @@ export async function getMemberDayTimeline(
     } catch {
       busy = []
     }
+    let productivity: MeetingWindowMs[] = []
+    try {
+      productivity =
+        (await loadProductivityWindowsByPersonDay([personId], artDate, artDate)).get(`${personId}|${artDate}`) ?? []
+    } catch {
+      // Best-effort: sin horas declaradas, la timeline queda como antes.
+    }
     const withBusy = busy.length > 0 ? { busy } : null
+    const withProductivity = productivity.length > 0 ? { productivity } : null
     // Justificados (best-effort): si esta query falla, la timeline igual viaja
     // con cobertura+busy en vez de caerse al catch pelado de abajo.
     let actives: Array<GapJustification & { authorName: string | null }> = []
@@ -2247,7 +2276,12 @@ export async function getMemberDayTimeline(
       actives = []
     }
     if (actives.length === 0)
-      return buildDayTimeline(deliveries, { ...(withTolerance ?? {}), ...(withExternal ?? {}), ...(withBusy ?? {}) })
+      return buildDayTimeline(deliveries, {
+        ...(withTolerance ?? {}),
+        ...(withExternal ?? {}),
+        ...(withBusy ?? {}),
+        ...(withProductivity ?? {}),
+      })
     const keys = new Set<string>()
     const meta = new Map<string, { authorName: string | null }>()
     const minutes = new Map<string, number>()
@@ -2265,6 +2299,7 @@ export async function getMemberDayTimeline(
         ...(withTolerance ?? {}),
         ...(withExternal ?? {}),
         ...(withBusy ?? {}),
+        ...(withProductivity ?? {}),
       })
   } catch {
     return buildDayTimeline(deliveries, withTolerance ?? undefined)

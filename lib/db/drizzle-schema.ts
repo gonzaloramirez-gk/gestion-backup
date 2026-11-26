@@ -2143,6 +2143,72 @@ export const ausenciasMeta = tracker.table(
   ],
 );
 
+// productivity_hours_members: PM-managed allowlist for the "Horas de
+// productividad" switch (S1/S12). The corporate email is the operator-facing
+// key (the PM adds people by email); `person_id` is resolved at write time when
+// the person exists. Revoking never deletes: `revoked_at` closes the membership
+// and a partial unique index keeps one ACTIVE row per email, so history stays
+// auditable and re-adding is a new row.
+export const productivityHoursMembers = tracker.table(
+  "productivity_hours_members",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    personId: text("person_id"),
+    addedByUserId: text("added_by_user_id").notNull(),
+    addedAt: timestamp("added_at", { withTimezone: true, mode: "string" }).notNull(),
+    revokedByUserId: text("revoked_by_user_id"),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    uniqueIndex("uniq_productivity_hours_members_active_email")
+      .on(sql`lower(${t.email})`)
+      .where(sql`${t.revokedAt} IS NULL`),
+    index("idx_productivity_hours_members_person").on(t.personId),
+  ],
+);
+
+// productivity_hours: declared busy intervals (S2/S14). One activation = one
+// immutable row; `ended_at` NULL while open, closed by the person, by day end,
+// by a PM revoke, or by the stale safety net. A partial unique index allows at
+// most ONE open interval per person, so a double click or two tabs cannot
+// declare overlapping state. The interval never crosses midnight: it is closed
+// at 23:59:59 ART of `started_date`.
+export const productivityHours = tracker.table(
+  "productivity_hours",
+  {
+    id: text("id").primaryKey(),
+    personId: text("person_id").notNull(),
+    startedDate: date("started_date", { mode: "string" }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true, mode: "string" }),
+    closedReason: text("closed_reason"),
+    source: text("source").notNull().default("self"),
+    createdByUserId: text("created_by_user_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+    voidedAt: timestamp("voided_at", { withTimezone: true, mode: "string" }),
+  },
+  (t) => [
+    check(
+      "productivity_hours_closed_check",
+      sql`ended_at IS NULL OR ended_at > started_at`,
+    ),
+    check(
+      "productivity_hours_reason_check",
+      sql`closed_reason IS NULL OR closed_reason IN ('user', 'auto_day_end', 'revoked', 'auto_stale')`,
+    ),
+    check(
+      "productivity_hours_source_check",
+      sql`source IN ('self', 'supervisor', 'pm')`,
+    ),
+    uniqueIndex("uniq_productivity_hours_open_person")
+      .on(t.personId)
+      .where(sql`ended_at IS NULL AND voided_at IS NULL`),
+    index("idx_productivity_hours_person_date").on(t.personId, t.startedDate),
+  ],
+);
+
 // schema_migrations: applied .sql files (lib/db/migrate.ts).
 export const schemaMigrations = tracker.table("schema_migrations", {
   version: text("version").primaryKey(),
@@ -2263,4 +2329,6 @@ export const TABLE_NAMES = [
   "sync_state",
   "person_platform_links",
   "ausencias_meta",
+  "productivity_hours_members",
+  "productivity_hours",
 ] as const;

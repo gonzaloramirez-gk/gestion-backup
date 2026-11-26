@@ -5,6 +5,28 @@ Formato por entrada: qué se hizo, cómo, y las reglas de negocio que lo gobiern
 
 ---
 
+## Horas de productividad: estado declarado que suprime baches sin sumar trabajo (2026-11-24)
+
+**Qué**: un grupo de personas habilitadas por el PM ve en `mis-tareas` un switch **"Horas de productividad"**. Mientras está encendido, el tiempo declarado se comporta **exactamente como una reunión de Calendar**: quita baches (total o parcialmente) y **nunca suma tiempo efectivo**. El tramo se expone como categoría propia (`productivityWindows`) en timeline y reportes, y el PM tiene vista de uso y **historial auditable**.
+
+**Cómo**:
+- **Datos** (migration `124` libsql + espejo `drizzle/0016` + rollback): `productivity_hours` (una fila inmutable por activación: `person_id`, `started_date`, `started_at`, `ended_at`, `closed_reason`, `source`, `created_by_user_id`, `voided_at`) y `productivity_hours_members` (allowlist por email corporativo, baja lógica con `revoked_at`/`revoked_by_user_id`). Dos índices únicos parciales: un intervalo abierto por persona y una fila activa por email.
+- **Dominio** (`lib/domain/productivity-hours.ts`): un único supresor puro (`normalizeProductivityWindows`, `productivityOverlapMs`, `subtractProductivityWindows`, `declaredProductivitySeconds`). `buildNetGaps` recibe `productivity` y lo **une con `busy`**: un segundo cubierto por reunión y tramo declarado se resta una sola vez.
+- **Lectura**: `loadProductivityWindowsByPersonDay` (único loader, clave `personId|date`) alimenta el overview de plataforma, `buildDailyReport` (`/seguimiento` y `/pm/seguimiento`), el dashboard PM y `getMemberDayTimeline`. Planilla queda fuera por decisión del usuario: está deprecada y todas las iniciativas vienen de Supabase.
+- **Escritura**: server actions con sesión de persona (`activateProductivityHours`/`deactivateProductivityHours`); la allowlist se re-valida en el servidor y el `started_at` lo pone el servidor (**forward-only**, nunca cubre el pasado).
+- **Cortes** (S8/S14): el modo cierra a las **18:00 ART** (`PRODUCTIVITY_WINDOW_END_HOUR`), el mismo instante en lectura, cierre manual, cierre automático y barrido; un intervalo abierto vencido no se reporta activo. El job `productivity-stale` (tick diario) cierra abiertos de días anteriores con `auto_stale`, y abrir un intervalo cierra el huérfano anterior a las 23:59:59 de **su** día.
+- **Avisos**: activación y desactivación avisan in-app al supervisor de célula + PM y por DM de Slack solo a supervisores con email (`uniqueKey` separa `started`/`ended`, reintentos no duplican). El auto-cierre avisa **solo in-app**: un olvido es información, no urgencia.
+- **UI**: switch con aura líquida WebGL (`@paper-design/shaders-react`, versión pinneada) que se enciende **solo** con la interacción — F5 y primera visita quedan mudas; banda violeta (`#8b5cf6`) en el timeline; chip por persona en las dos vistas de baches; `/pm/horas-productividad` con grilla persona × día, KPIs, administración de la lista y pestaña **Historial** (activaciones, cierres, motivo, actor y cambios de lista).
+
+**Reglas**:
+- El tiempo declarado **no es trabajo efectivo**: quita inactividad, no infla productividad. No se muestra como bache justificado ni como entrega.
+- **Solo la persona enciende su modo** (el actor de un intervalo es la persona, guardado como `person:<id>`); el PM solo habilita o da de baja. Dar de baja cierra el intervalo abierto con `revoked` y **no borra historial**: los intervalos se anulan (`voided_at`), nunca se editan.
+- Un intervalo no cruza el día en que empezó y no se puede retrodatar: nadie "borra" un bache ya notificado activando el modo después.
+- Los avisos ya emitidos no se retractan; la supresión es de lectura, así que una ingesta tardía se corrige sola.
+- Los agregados persistidos y `/api/analytics/daily` **no** se tocan con esta feature (solo lectura de superficies).
+
+---
+
 ## Notificaciones de bache: Slack 15 min + acumulado de 40 min (2026-10-30)
 
 **Qué**: el DM de Slack al supervisor por un bache cerrado arranca a los **15 min** (antes 20) y se suma una alerta de **bache acumulado del día**: cuando la inactividad de una persona llega a **40 min** —el mismo número de `/members/baches?periodo=personalizado&desde=hoy&hasta=hoy`, todas las iniciativas— se avisa in-app (`bache-accumulated`) al supervisor de su célula + la PM, y por Slack DM al supervisor con el desglose por iniciativa.

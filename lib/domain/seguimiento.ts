@@ -1132,6 +1132,14 @@ export type BuildNetGapsOptions = {
    */
   busy?: ReadonlyArray<MeetingWindowMs> | null
   /**
+   * Horas de productividad declaradas (ms UTC, migración 124). Se restan junto
+   * con `busy` como un solo bloque ocupado: un tramo declarado no es trabajo
+   * efectivo, así que quita baches pero nunca suma neto. Si se solapa con una
+   * reunión, el mismo segundo se resta UNA vez (unión de exclusiones).
+   * null/ausente = sin horas de productividad (comportamiento intacto).
+   */
+  productivity?: ReadonlyArray<MeetingWindowMs> | null
+  /**
    * Cobertura externa (trabajo de la MISMA persona en OTRAS iniciativas) en ms
    * UTC. Se resta PRORRATEADA por solape real: el tramo cubierto sale de
    * `seconds`/`pieces` y viaja en `coverageHits`; el remanente sigue siendo
@@ -1180,6 +1188,12 @@ export type BuildNetGapsResult = {
    * No son baches: no suman a ningún total (orden lunch+breaks → meeting).
    */
   meetingWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
+  /**
+   * Tramos de horas de productividad restados (ms UTC, migración 124). Mismo
+   * contrato que `meetingWindows`: no suman a ningún total y explican qué
+   * segundos se quitaron del bache. Superponer con reunión no duplica.
+   */
+  productivityWindows: Array<{ fromMs: number; toMs: number; seconds: number }>
   /**
    * Tramos cubiertos por trabajo externo (prorrateo 2026-10-20): cada uno con
    * sus segundos reales y nombres display. No son baches; la UI los pinta como
@@ -1574,6 +1588,12 @@ export function buildNetGaps(
   const justifiedKeys = opts?.justifiedKeys ?? null
   const date = opts?.date ?? null
   const busy = opts?.busy ?? null
+  const productivity = opts?.productivity ?? null
+  // Unión de exclusiones (migración 124): reunión y tramo declarado pueden
+  // solaparse, y el mismo segundo no se resta dos veces.
+  const excludedBusy = productivity && productivity.length > 0
+    ? [...(busy ?? []), ...productivity]
+    : busy
   const empty: BuildNetGapsResult = {
     raw: [],
     counted: [],
@@ -1582,6 +1602,7 @@ export function buildNetGaps(
     lunchWindows: [],
     breakWindows: [],
     meetingWindows: [],
+    productivityWindows: [],
     coverageHits: [],
     intraExcess: [],
   }
@@ -1618,8 +1639,12 @@ export function buildNetGaps(
   const lunchWindows: BuildNetGapsResult["lunchWindows"] = []
   const breakWindows: BuildNetGapsResult["breakWindows"] = []
   const meetingWindows: BuildNetGapsResult["meetingWindows"] = []
+  const productivityWindows: BuildNetGapsResult["productivityWindows"] = []
   const trackMeeting = (fromMs: number, toMs: number, seconds: number): void => {
     if (seconds > 0 && toMs > fromMs) meetingWindows.push({ fromMs, toMs, seconds })
+  }
+  const trackProductivity = (fromMs: number, toMs: number, seconds: number): void => {
+    if (seconds > 0 && toMs > fromMs) productivityWindows.push({ fromMs, toMs, seconds })
   }
   const pushWindows = (
     lunch: { fromIso: string; toIso: string; seconds: number } | null,
@@ -1680,7 +1705,9 @@ export function buildNetGaps(
     covered: Array<{ fromMs: number; toMs: number; seconds: number; names: string[] }>
   } => {
     const busyOverlap = (from: number, to: number): number =>
-      busy && busy.length > 0 ? Math.min((to - from) / 1000, overlapMeetingMs(from, to, busy)) : 0
+      excludedBusy && excludedBusy.length > 0
+        ? Math.min((to - from) / 1000, overlapMeetingMs(from, to, excludedBusy))
+        : 0
     const split: Pick<CoverageSplit, "covered" | "uncovered"> = externalCoverage.length > 0
       ? splitRangeByCoverage(startMs, endMs, externalCoverage)
       : {
@@ -1717,6 +1744,12 @@ export function buildNetGaps(
     const prorated = pieces.map((piece) => {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
+      const productivitySec = productivity && productivity.length > 0
+        ? overlapMeetingMs(piece.startMs, piece.endMs, productivity)
+        : 0
+      if (productivitySec > 0) {
+        trackProductivity(piece.startMs, piece.endMs, Math.min(piece.seconds, productivitySec))
+      }
       const split = proratePiece(piece.startMs, piece.endMs)
       parentNetSeconds += split.uncovered.reduce((sum, part) => sum + part.seconds, 0)
       return { piece, split }
@@ -1830,6 +1863,12 @@ export function buildNetGaps(
     for (const piece of pieces) {
       const busySec = busy && busy.length > 0 ? overlapMeetingMs(piece.startMs, piece.endMs, busy) : 0
       if (busySec > 0) trackMeeting(piece.startMs, piece.endMs, Math.min(piece.seconds, busySec))
+      const productivitySec = productivity && productivity.length > 0
+        ? overlapMeetingMs(piece.startMs, piece.endMs, productivity)
+        : 0
+      if (productivitySec > 0) {
+        trackProductivity(piece.startMs, piece.endMs, Math.min(piece.seconds, productivitySec))
+      }
       const split = proratePiece(piece.startMs, piece.endMs)
       coveredParts.push(...split.covered)
       for (const part of split.uncovered) {
@@ -1986,6 +2025,7 @@ export function buildNetGaps(
     lunchWindows,
     breakWindows,
     meetingWindows,
+    productivityWindows,
     coverageHits,
     intraExcess,
   }
@@ -2012,6 +2052,12 @@ export type DayTimeline = {
    * busy o sin solape (shape compatible hacia atrás).
    */
   meetingWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
+  /**
+   * Horas de productividad declaradas que solaparon huecos (migración 124).
+   * Mismo contrato que `meetingWindows`: no suman a ningún total y explican qué
+   * tiempo se dejó de contar como bache. Distinta categoría para el render.
+   */
+  productivityWindows?: Array<{ fromIso: string; toIso: string; seconds: number }>
   /**
    * Cobertura DINÁMICA: [min inicio, max fin] de los intervalos YA recortados al
    * corte del motor (17:30 ART, `ENGINE_DAY_END_SEC`). Los datos pueden traer
@@ -2110,6 +2156,13 @@ export type TimelineOptions = TimelineJustifiedOptions & {
    * Ausente = sin reuniones (comportamiento histórico intacto).
    */
   busy?: ReadonlyArray<MeetingWindowMs> | null
+  /**
+   * Horas de productividad declaradas (migración 124), en ms UTC. Mismo
+   * tratamiento que `busy`: se restan del hueco, NO suman trabajo. Viajan
+   * aparte para que el render las pinte como categoría propia y no como
+   * reunión. Ausente = comportamiento histórico intacto.
+   */
+  productivity?: ReadonlyArray<MeetingWindowMs> | null
   /**
    * Tolerancia intra de la iniciativa (modelo planilla, 2026-11-13): el
    * remanente `net − M` viaja como gap/bache y los primeros M segundos de cada
@@ -2367,6 +2420,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
       ...(intraToleranceSeconds > 0 ? { intraToleranceSeconds } : null),
       ...(opts?.justifiedKeys && opts?.date ? { justifiedKeys: opts.justifiedKeys, date: opts.date } : null),
       ...(opts?.busy && opts.busy.length > 0 ? { busy: opts.busy } : null),
+      ...(opts?.productivity && opts.productivity.length > 0 ? { productivity: opts.productivity } : null),
       ...(opts?.externalWork && opts.externalWork.length > 0 ? { coverage: opts.externalWork } : null),
     },
   )
@@ -2471,6 +2525,20 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
           seconds: w.seconds,
         }))
       : undefined
+  // Horas de productividad (124): categoría propia para el render, mismo
+  // contrato que reuniones (no suman a ningún total). Se dibujan las ventanas
+  // DECLARADAS, no solo las que taparon un hueco: el modo tiene que verse aunque
+  // la persona haya estado trabajando todo el tramo.
+  const productivityWindows =
+    opts?.productivity && opts.productivity.length > 0
+      ? [...opts.productivity]
+          .sort((a, b) => a.fromMs - b.fromMs)
+          .map((w) => ({
+            fromIso: new Date(w.fromMs).toISOString(),
+            toIso: new Date(w.toMs).toISOString(),
+            seconds: Math.round((w.toMs - w.fromMs) / 1000),
+          }))
+      : undefined
 
   let minStart = withMs[0].startMs
   let maxEnd = withMs[0].endMs
@@ -2514,6 +2582,7 @@ export function buildDayTimeline<T extends DeliveryLike>(rows: T[], opts?: Timel
     lunchWindows,
     breakWindows,
     ...(meetingWindows ? { meetingWindows } : null),
+    ...(productivityWindows ? { productivityWindows } : null),
     coverage: { startIso: new Date(minStart).toISOString(), endIso: new Date(maxEnd).toISOString() },
     totals: {
       workSeconds,

@@ -360,7 +360,7 @@ type BarSegment = {
   width: number
   center: number
   tooltip: string
-  kind: "work" | "gap" | "lunch" | "break" | "meeting" | "auto"
+  kind: "work" | "gap" | "lunch" | "break" | "meeting" | "productivity" | "auto"
   /** Clave de hover sync barra ↔ cards (gaps). El almuerzo/break no tienen cards. */
   gapKey: string | null
   severity: DayTimelineSeverity | null
@@ -378,6 +378,8 @@ const LUNCH_BAR = "bg-muted-foreground/25"
 const BREAK_BAR = LUNCH_BAR
 /** Las reuniones de Calendar usan el MISMO gris que el break (spec del usuario). */
 const MEETING_BAR = BREAK_BAR
+/** Horas de productividad: color propio (primario) para distinguirlas de una reunión. */
+const PRODUCTIVITY_BAR = "bg-violet-500/70 dark:bg-violet-400/70"
 
 /**
  * Números canónicos del header cuando la superficie los tiene (planilla): el
@@ -619,6 +621,27 @@ export function MemberTimeline({
         center,
         tooltip: `En reunión (Calendar) · ${formatDuration(meet.seconds)}`,
         kind: "meeting",
+        gapKey: null,
+        severity: null,
+        seconds: null,
+        covered: false,
+        justified: false,
+      })
+    }
+    // Horas de productividad (migración 124): mismo tratamiento que una reunión
+    // (excluida del bache), pero con color propio para que se vea el modo.
+    for (const prod of timeline.productivityWindows ?? []) {
+      const fromMs = new Date(prod.fromIso).getTime()
+      const toMs = new Date(prod.toIso).getTime()
+      if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) continue
+      const { left, width, center } = place(fromMs, toMs)
+      if (width <= 0.5) continue
+      result.push({
+        left,
+        width,
+        center,
+        tooltip: `Horas de productividad · ${formatArgTime(prod.fromIso)} → ${formatArgTime(prod.toIso)} · ${formatDuration(prod.seconds)}`,
+        kind: "productivity",
         gapKey: null,
         severity: null,
         seconds: null,
@@ -878,6 +901,27 @@ export function MemberTimeline({
                   />
                 </span>
               ))}
+            {segments
+              .filter((s) => s.kind === "productivity")
+              .map((s, i) => (
+                <span
+                  key={`productivity-${i}`}
+                  className="absolute inset-y-0"
+                  style={{ left: `${s.left}%`, width: `${s.width}%` }}
+                  title={s.tooltip}
+                  aria-label={s.tooltip}
+                  role="img"
+                  onMouseEnter={() => setTip({ text: s.tooltip, leftPct: s.center })}
+                  onMouseLeave={() => setTip(null)}
+                >
+                  <span
+                    className={cn(
+                      "absolute top-1/2 h-3 w-full -translate-y-1/2 rounded-full",
+                      PRODUCTIVITY_BAR,
+                    )}
+                  />
+                </span>
+              ))}
             {switchMarks.map((mark) => (
               <span
                 key={mark.key}
@@ -914,6 +958,14 @@ export function MemberTimeline({
                 title="Reunión agendada en Google Calendar (no cuenta como bache)"
               >
                 <span className="size-2 rounded-full bg-muted-foreground/25" /> Reunión (Calendar)
+              </span>
+            ) : null}
+            {timeline.productivityWindows && timeline.productivityWindows.length > 0 ? (
+              <span
+                className="inline-flex items-center gap-1"
+                title="Horas de productividad declaradas por la persona (no cuentan como bache)"
+              >
+                <span className="size-2 rounded-full bg-violet-500/70 dark:bg-violet-400/70" /> Horas de productividad
               </span>
             ) : null}
           </div>

@@ -32,6 +32,7 @@ import {
 } from "@/lib/db/repos/gap-justifications-switch"
 import { normalizeGapHM } from "@/lib/domain/gap-justification-keys"
 import { buildBusyIndex, buildGapDetails, buildIntraBacheDetails, buildIntraExcessRanges, gapBetweenRows, intraBacheWindowsByMemberDate, isCoveredByWindows, loadSheetCoverageForMembers, resolveIntraToleranceSeconds, secondsOfDay, type BusyInterval } from "@/lib/services/task-sheets"
+import { loadProductivityWindowsByPersonDay } from "@/lib/services/productivity-hours-windows"
 import { computeSheetExcessBuckets } from "@/lib/services/gap-excess"
 
 
@@ -501,6 +502,19 @@ async function getSupabaseBacheWindows(
     }
   }
 
+  // Horas de productividad declaradas (migración 124): misma exclusión que una
+  // reunión de Calendar en el motor de este dashboard.
+  const productivityByDay = new Map<string, MeetingWindowMs[]>()
+  try {
+    const windows = await loadProductivityWindowsByPersonDay([cleanPersonId], desde, hasta)
+    for (const [key, list] of windows) {
+      const date = key.slice(cleanPersonId.length + 1)
+      if (date) productivityByDay.set(date, list)
+    }
+  } catch {
+    productivityByDay.clear()
+  }
+
   for (const [artDay, rows] of byDay) {
     if (artDay < desde || artDay > hasta) continue
     const intervals = rows
@@ -516,7 +530,7 @@ async function getSupabaseBacheWindows(
     // Contexto del día para `unionCoverNames` (idle-filter): los intervalos
     // PROPIOS de la persona, en ms, tal cual (sin dedupe).
     ownMsByDay.set(artDay, intervals.map((iv) => ({ startMs: iv.startMs, endMs: iv.endMs })))
-    const busy = busyByDay.get(artDay) ?? []
+    const busy = [...(busyByDay.get(artDay) ?? []), ...(productivityByDay.get(artDay) ?? [])]
     const midnight = artDateMidnightMs(artDay)
     const dayCover = coverByDay.get(artDay) ?? []
     const coverage = midnight === null || dayCover.length === 0

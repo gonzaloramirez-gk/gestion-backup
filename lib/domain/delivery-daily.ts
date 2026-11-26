@@ -438,17 +438,22 @@ export function platformDayExcessGapRanges(
    * mostraba minutos pendientes que ningún bucket listaba.
    */
   coverage: ReadonlyArray<ExternalWorkInterval> = [],
+  productivity: readonly MeetingWindowMs[] = [],
 ): ExcessGapRange[] {
+  // Reunión y tramo declarado se excluyen como un solo bloque ocupado: el
+  // segundo que cae en ambos no se resta dos veces (migración 124).
+  const excluded = productivity.length > 0 ? [...busy, ...productivity] : busy
   const net = buildNetGaps(intervals, {
     thresholdSeconds: BACHE_MIN_SECONDS,
     ...(intraToleranceSeconds > 0 ? { intraToleranceSeconds } : null),
     ...(busy.length > 0 ? { busy } : {}),
     ...(coverage.length > 0 ? { coverage } : {}),
+    ...(productivity.length > 0 ? { productivity } : {}),
   })
   // Los inter van por el acumulador crudo (piso M); el remanente intra ya
   // viene neto (`alreadyNetted`) y no se le vuelve a aplicar la tolerancia.
   return [
-    ...platformExcessGapRanges(platformGapPieces(net.raw), busy),
+    ...platformExcessGapRanges(platformGapPieces(net.raw), excluded),
     ...net.intraExcess,
   ]
 }

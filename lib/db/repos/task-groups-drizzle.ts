@@ -10,8 +10,10 @@
 import { randomUUID } from "node:crypto";
 
 import { and, eq, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { members, people, taskGroupMembers, taskGroups, users } from "../drizzle-schema";
 import type { GroupWithMembers } from "./task-groups";
 
@@ -54,21 +56,25 @@ function toGroups(rows: GroupMemberRow[]): GroupWithMembers[] {
 
 async function selectGroups(where?: SQL): Promise<GroupWithMembers[]> {
   const db = getDrizzleDb();
+  const ownerProfile = alias(profiles, "owner_profile");
+  const memberProfile = alias(profiles, "member_profile");
   const base = db
     .select({
       id: taskGroups.id,
       name: taskGroups.name,
       ownerUserId: taskGroups.ownerUserId,
-      ownerUsername: users.username,
+      ownerUsername: sql<string | null>`coalesce(${ownerProfile.email}, ${users.username})`,
       personId: people.id,
-      displayName: people.displayName,
+      displayName: sql<string | null>`coalesce(${memberProfile.fullName}, ${people.displayName})`,
       canonicalName: people.canonicalName,
-      email: people.googleEmail,
+      email: sql<string | null>`coalesce(${memberProfile.email}, ${people.googleEmail})`,
     })
     .from(taskGroups)
     .leftJoin(users, eq(users.id, taskGroups.ownerUserId))
+    .leftJoin(ownerProfile, eq(users.profileId, ownerProfile.id))
     .leftJoin(taskGroupMembers, eq(taskGroupMembers.groupId, taskGroups.id))
     .leftJoin(people, eq(people.id, taskGroupMembers.personId))
+    .leftJoin(memberProfile, eq(people.profileId, memberProfile.id))
     .orderBy(sql`lower(${taskGroups.name})`);
   const rows = where ? await base.where(where) : await base;
   return toGroups(rows);

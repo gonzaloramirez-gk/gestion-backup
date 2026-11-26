@@ -52,12 +52,18 @@ export type SplitRanking<T extends RankingRowLike> = {
  */
 export async function staffLeagueEmails(): Promise<Set<string>> {
   const { query } = await import("@/lib/db/query-switch")
-  const rows = await query<{ role: string; slack_email: string | null; username: string | null }>(
-    `SELECT role, slack_email, username FROM users WHERE role IN ('supervisor', 'pm')`,
-  )
+  const rows = await query<{ email: string | null }>({
+    libsql: `SELECT coalesce(slack_email, username) AS email
+             FROM users
+             WHERE role IN ('supervisor', 'pm')`,
+    supabase: `SELECT coalesce(p.email, u.slack_email, u.username) AS email
+               FROM users u
+               LEFT JOIN auth_custom.profiles p ON p.id = u.profile_id
+               WHERE coalesce(u.role_override, p.role, u.role) IN ('supervisor', 'pm')`,
+  })
   const emails = new Set<string>()
   for (const row of rows) {
-    const email = (row.slack_email ?? row.username ?? "").trim().toLowerCase()
+    const email = (row.email ?? "").trim().toLowerCase()
     if (email.length > 0) emails.add(email)
   }
   return emails

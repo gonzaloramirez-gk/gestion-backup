@@ -307,15 +307,16 @@ export async function queryFirstLogins(bounds: [string, string]): Promise<FirstL
        AND l.logged_in_at >= ? AND l.logged_in_at < ?
      GROUP BY l.person_id, artDay`,
       supabase: `SELECT l.person_id AS "personId",
-            p.display_name AS "personName",
-            p.picture AS "picture",
+            coalesce(pf.full_name, p.display_name) AS "personName",
+            coalesce(pf.avatar_url, p.picture) AS "picture",
             to_char((l.logged_in_at - interval '11 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "artDay",
             MIN(l.logged_in_at) AS "firstLogin"
      FROM login_logs l
      LEFT JOIN people p ON p.id = l.person_id
+     LEFT JOIN auth_custom.profiles pf ON pf.id = p.profile_id
      WHERE l.matched = 1 AND l.person_id IS NOT NULL
        AND l.logged_in_at >= ? AND l.logged_in_at < ?
-     GROUP BY l.person_id, p.display_name, p.picture, "artDay"`,
+     GROUP BY l.person_id, p.display_name, p.picture, pf.full_name, pf.avatar_url, "artDay"`,
     },
     bounds,
   )
@@ -352,10 +353,12 @@ async function queryLocationWindow(): Promise<WindowRow[]> {
      WHERE rn <= ?`,
       supabase: `SELECT person_id AS "personId", logged_in_at AS "loggedInAt", location, display_name AS "personName", rn
      FROM (
-       SELECT l.person_id, l.logged_in_at, l.location, p.display_name,
+       SELECT l.person_id, l.logged_in_at, l.location,
+              coalesce(pf.full_name, p.display_name) AS display_name,
               ROW_NUMBER() OVER (PARTITION BY l.person_id ORDER BY l.logged_in_at DESC)::int AS rn
        FROM login_logs l
        LEFT JOIN people p ON p.id = l.person_id
+       LEFT JOIN auth_custom.profiles pf ON pf.id = p.profile_id
        WHERE l.matched = 1 AND l.person_id IS NOT NULL
      ) AS ranked
      WHERE rn <= ?`,
@@ -395,7 +398,8 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     ip_request_id: string | null
     ip_risk: string | null
   }>(
-    `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
+    {
+      libsql: `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
             l.ip_country, l.ip_asn, l.ip_org, l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
             l.ip_confidence, l.ip_signals, l.ip_request_id, l.ip_risk,
             p.display_name AS person_name, p.picture AS person_picture
@@ -404,6 +408,18 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
      WHERE l.matched = 1 AND l.logged_in_at >= ? AND l.logged_in_at < ?
      ORDER BY l.logged_in_at ASC
      LIMIT ${ACCESS_ROWS_LIMIT}`,
+      supabase: `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
+            l.ip_country, l.ip_asn, l.ip_org, l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
+            l.ip_confidence, l.ip_signals, l.ip_request_id, l.ip_risk,
+            coalesce(pf.full_name, p.display_name) AS person_name,
+            coalesce(pf.avatar_url, p.picture) AS person_picture
+     FROM login_logs l
+     LEFT JOIN people p ON p.id = l.person_id
+     LEFT JOIN auth_custom.profiles pf ON pf.id = p.profile_id
+     WHERE l.matched = 1 AND l.logged_in_at >= ? AND l.logged_in_at < ?
+     ORDER BY l.logged_in_at ASC
+     LIMIT ${ACCESS_ROWS_LIMIT}`,
+    },
     bounds,
   )
   return rows.map((r) => ({

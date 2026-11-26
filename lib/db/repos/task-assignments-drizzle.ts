@@ -13,8 +13,10 @@
 import { randomUUID } from "node:crypto";
 
 import { and, asc, eq, gte, lte, max, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { people, taskAssignments, taskBank, taskOpenEvents, users } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type {
@@ -115,6 +117,8 @@ export async function assignManyDrizzle(inputs: AssignmentInput[]): Promise<Assi
 /** Assignments in [desde, hasta] with bank + person + assigner (PM activity view). */
 export async function listByRangeDrizzle(desde: string, hasta: string): Promise<AssignmentActivityRow[]> {
   const db = getDrizzleDb();
+  const personProfile = alias(profiles, "person_profile");
+  const assignerProfile = alias(profiles, "assigner_profile");
   const rows = await db
     .select({
       id: taskAssignments.id,
@@ -129,15 +133,17 @@ export async function listByRangeDrizzle(desde: string, hasta: string): Promise<
       taskLink: taskBank.link,
       taskDescription: taskBank.description,
       taskScope: taskBank.scope,
-      personDisplayName: people.displayName,
+      personDisplayName: sql<string>`coalesce(${personProfile.fullName}, ${people.displayName})`,
       personName: people.canonicalName,
-      assignedByUsername: users.username,
+      assignedByUsername: sql<string | null>`coalesce(${assignerProfile.email}, ${users.username})`,
       assignedByCelula: users.celula,
     })
     .from(taskAssignments)
     .innerJoin(taskBank, eq(taskBank.id, taskAssignments.taskId))
     .innerJoin(people, eq(people.id, taskAssignments.personId))
+    .leftJoin(personProfile, eq(people.profileId, personProfile.id))
     .leftJoin(users, eq(users.id, taskAssignments.assignedBy))
+    .leftJoin(assignerProfile, eq(users.profileId, assignerProfile.id))
     .where(and(gte(taskAssignments.assignDate, desde), lte(taskAssignments.assignDate, hasta)))
     .orderBy(
       asc(taskAssignments.assignDate),
@@ -150,6 +156,8 @@ export async function listByRangeDrizzle(desde: string, hasta: string): Promise<
 /** Every assignment of a date, with bank + person details (supervisor summary). */
 export async function listByDateDrizzle(assignDate: string): Promise<AssignmentWithDetails[]> {
   const db = getDrizzleDb();
+  const personProfile = alias(profiles, "person_profile");
+  const assignerProfile = alias(profiles, "assigner_profile");
   const rows = await db
     .select({
       id: taskAssignments.id,
@@ -164,17 +172,19 @@ export async function listByDateDrizzle(assignDate: string): Promise<AssignmentW
       taskLink: taskBank.link,
       taskDescription: taskBank.description,
       taskScope: taskBank.scope,
-      personDisplayName: people.displayName,
+      personDisplayName: sql<string>`coalesce(${personProfile.fullName}, ${people.displayName})`,
       personName: people.canonicalName,
-      assignedByUsername: users.username,
+      assignedByUsername: sql<string | null>`coalesce(${assignerProfile.email}, ${users.username})`,
     })
     .from(taskAssignments)
     .innerJoin(taskBank, eq(taskBank.id, taskAssignments.taskId))
     .innerJoin(people, eq(people.id, taskAssignments.personId))
+    .leftJoin(personProfile, eq(people.profileId, personProfile.id))
     .leftJoin(users, eq(users.id, taskAssignments.assignedBy))
+    .leftJoin(assignerProfile, eq(users.profileId, assignerProfile.id))
     .where(eq(taskAssignments.assignDate, assignDate))
     .orderBy(
-      sql`lower(${people.displayName})`,
+      sql`lower(coalesce(${personProfile.fullName}, ${people.displayName}))`,
       asc(taskAssignments.position),
       sql`lower(${taskBank.title})`,
     );
@@ -200,6 +210,7 @@ export async function listForPersonOnDateDrizzle(
   assignDate: string,
 ): Promise<AssignmentWithDetails[]> {
   const db = getDrizzleDb();
+  const personProfile = alias(profiles, "person_profile");
   const rows = await db
     .select({
       id: taskAssignments.id,
@@ -214,12 +225,13 @@ export async function listForPersonOnDateDrizzle(
       taskLink: taskBank.link,
       taskDescription: taskBank.description,
       taskScope: taskBank.scope,
-      personDisplayName: people.displayName,
+      personDisplayName: sql<string>`coalesce(${personProfile.fullName}, ${people.displayName})`,
       personName: people.canonicalName,
     })
     .from(taskAssignments)
     .innerJoin(taskBank, eq(taskBank.id, taskAssignments.taskId))
     .innerJoin(people, eq(people.id, taskAssignments.personId))
+    .leftJoin(personProfile, eq(people.profileId, personProfile.id))
     .where(and(eq(taskAssignments.personId, personId), eq(taskAssignments.assignDate, assignDate)))
     .orderBy(
       asc(taskAssignments.position),

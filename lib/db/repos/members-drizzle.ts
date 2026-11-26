@@ -13,12 +13,16 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { members, people, users } from "../drizzle-schema";
 import type { MemberStatus } from "@/lib/domain";
 import { normalizePersonName } from "@/lib/domain/person";
 import type { GlobalMember, MemberInput, StoredMember } from "./members";
 
 type MemberWithPicture = typeof members.$inferSelect & { picture: string | null };
+
+/** Foto visible: profiles.avatar_url manda, people.picture es el fallback. */
+const memberAvatarSql = sql<string | null>`coalesce(${profiles.avatarUrl}, ${people.picture})`;
 
 /**
  * Date-only bridge. SQLite stored `joined_at`/`next_checkin_at` as TEXT
@@ -54,9 +58,10 @@ function toMember(row: MemberWithPicture): StoredMember {
 export async function listMembersDrizzle(userId: string): Promise<StoredMember[]> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ member: members, picture: people.picture })
+    .select({ member: members, picture: memberAvatarSql })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(eq(members.userId, userId))
     .orderBy(asc(members.joinedAt));
   return rows.map((row) => toMember({ ...row.member, picture: row.picture }));
@@ -65,9 +70,10 @@ export async function listMembersDrizzle(userId: string): Promise<StoredMember[]
 export async function getMemberByIdDrizzle(userId: string, id: string): Promise<StoredMember | undefined> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ member: members, picture: people.picture })
+    .select({ member: members, picture: memberAvatarSql })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(and(eq(members.userId, userId), eq(members.id, id)));
   const row = rows[0];
   return row ? toMember({ ...row.member, picture: row.picture }) : undefined;
@@ -126,9 +132,10 @@ export async function searchMembersDrizzle(userId: string, queryText: string): P
   const db = getDrizzleDb();
   const pattern = `%${queryText}%`;
   const rows = await db
-    .select({ member: members, picture: people.picture })
+    .select({ member: members, picture: memberAvatarSql })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(and(eq(members.userId, userId), or(ilike(members.name, pattern), ilike(members.role, pattern))))
     .orderBy(asc(members.joinedAt));
   return rows.map((row) => toMember({ ...row.member, picture: row.picture }));
@@ -145,14 +152,15 @@ export async function listMembersGlobalWithPersonDrizzle(): Promise<GlobalMember
       id: members.id,
       name: members.name,
       personId: members.personId,
-      displayName: people.displayName,
+      displayName: sql<string | null>`coalesce(${profiles.fullName}, ${people.displayName})`,
       userId: members.userId,
       celula: users.celula,
-      picture: people.picture,
-      email: people.googleEmail,
+      picture: memberAvatarSql,
+      email: sql<string | null>`coalesce(${profiles.email}, ${people.googleEmail})`,
     })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .leftJoin(users, eq(users.id, members.userId))
     .orderBy(sql`lower(${members.name})`);
   return rows;
@@ -165,9 +173,10 @@ export async function getMemberByPersonInCelulaDrizzle(
 ): Promise<StoredMember | undefined> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ member: members, picture: people.picture })
+    .select({ member: members, picture: memberAvatarSql })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(and(eq(members.personId, personId), eq(members.userId, userId)));
   const row = rows[0];
   return row ? toMember({ ...row.member, picture: row.picture }) : undefined;
@@ -180,9 +189,10 @@ export async function getMemberByPersonInCelulaDrizzle(
 export async function getMemberByPersonGlobalDrizzle(personId: string): Promise<StoredMember | undefined> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ member: members, picture: people.picture })
+    .select({ member: members, picture: memberAvatarSql })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(eq(members.personId, personId));
   if (rows.length !== 1 || !rows[0]) return undefined;
   return toMember({ ...rows[0].member, picture: rows[0].picture });
@@ -193,9 +203,10 @@ export async function listMembersByPersonIdsDrizzle(personIds: string[]): Promis
   if (personIds.length === 0) return [];
   const db = getDrizzleDb();
   const rows = await db
-    .select({ member: members, picture: people.picture })
+    .select({ member: members, picture: memberAvatarSql })
     .from(members)
     .leftJoin(people, eq(people.id, members.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(inArray(members.personId, personIds));
   return rows.map((row) => toMember({ ...row.member, picture: row.picture }));
 }

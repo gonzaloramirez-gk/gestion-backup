@@ -16,9 +16,10 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { reprimands, users } from "../drizzle-schema";
 import { normalizeRowTimestamps } from "./normalize-row";
 import type { Reprimand } from "@/lib/domain";
@@ -69,7 +70,7 @@ const SELECT_REPRIMANDS = {
   date: reprimands.date,
   note: reprimands.note,
   createdBy: reprimands.createdBy,
-  createdByName: users.username,
+  createdByName: sql<string | null>`coalesce(${profiles.email}, ${users.username})`,
   createdAt: reprimands.createdAt,
   updatedAt: reprimands.updatedAt,
   deletedAt: reprimands.deletedAt,
@@ -80,7 +81,8 @@ function baseQuery() {
   return getDrizzleDb()
     .select(SELECT_REPRIMANDS)
     .from(reprimands)
-    .leftJoin(users, eq(users.id, reprimands.createdBy));
+    .leftJoin(users, eq(users.id, reprimands.createdBy))
+    .leftJoin(profiles, eq(users.profileId, profiles.id));
 }
 
 export async function insertReprimandDrizzle(input: NewReprimand): Promise<Reprimand> {

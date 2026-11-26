@@ -133,7 +133,8 @@ export async function matchRpcUser(rpcUsername: string, rpcFullName: string | nu
       // functional index idx_users_username_lower. ILIKE is avoided because
       // emails may contain "_", which ILIKE would treat as a wildcard.
       libsql: "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
-      supabase: "SELECT * FROM users WHERE lower(username) = lower(?)",
+      supabase:
+        "SELECT u.* FROM users u LEFT JOIN auth_custom.profiles p ON p.id = u.profile_id WHERE lower(coalesce(p.email, u.username)) = lower(?)",
     },
     [email],
   )
@@ -279,7 +280,16 @@ async function getPeopleBasicMap(
   const map = new Map<string, { displayName: string; googleEmail: string | null; picture: string | null }>()
   if (ids.length === 0) return map
   const rows = await query<{ id: string; display_name: string; google_email: string | null; picture: string | null }>(
-    `SELECT id, display_name, google_email, picture FROM people WHERE id IN (${ids.map(() => "?").join(", ")})`,
+    {
+      libsql: `SELECT id, display_name, google_email, picture FROM people WHERE id IN (${ids.map(() => "?").join(", ")})`,
+      supabase: `SELECT p.id,
+                        coalesce(pf.full_name, p.display_name) AS display_name,
+                        coalesce(pf.email, p.google_email) AS google_email,
+                        coalesce(pf.avatar_url, p.picture) AS picture
+                 FROM people p
+                 LEFT JOIN auth_custom.profiles pf ON pf.id = p.profile_id
+                 WHERE p.id IN (${ids.map(() => "?").join(", ")})`,
+    },
     ids,
   )
   for (const row of rows) {

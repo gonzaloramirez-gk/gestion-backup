@@ -9,9 +9,10 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, desc, eq, gte, lt, ne } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { loginLogs, people } from "../drizzle-schema";
 import { captureEmployeeArrivalDrizzle } from "./employee-late-warnings-drizzle";
 import { normalizeRowTimestamps } from "./normalize-row";
@@ -202,9 +203,14 @@ export async function listAccessLogsDrizzle(
   const { date, limit = 2000 } = options;
   const db = getDrizzleDb();
   const base = db
-    .select({ log: loginLogs, personName: people.displayName, personPicture: people.picture })
+    .select({
+      log: loginLogs,
+      personName: sql<string | null>`coalesce(${profiles.fullName}, ${people.displayName})`,
+      personPicture: sql<string | null>`coalesce(${profiles.avatarUrl}, ${people.picture})`,
+    })
     .from(loginLogs)
     .leftJoin(people, eq(people.id, loginLogs.personId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .orderBy(asc(loginLogs.loggedInAt))
     .limit(limit);
   const rows = date

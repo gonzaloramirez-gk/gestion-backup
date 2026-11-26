@@ -108,7 +108,13 @@ export async function assertNoneSanctioned(personIds: string[], date: string): P
     const missing = coveredIds.filter((id) => !displayByPerson.has(id))
     if (missing.length > 0) {
       const people = await query<{ id: string; display_name: string }>(
-        `SELECT id, display_name FROM people WHERE id IN (${missing.map(() => "?").join(",")})`,
+        {
+          libsql: `SELECT id, display_name FROM people WHERE id IN (${missing.map(() => "?").join(",")})`,
+          supabase: `SELECT p.id, coalesce(pf.full_name, p.display_name) AS display_name
+                     FROM people p
+                     LEFT JOIN auth_custom.profiles pf ON pf.id = p.profile_id
+                     WHERE p.id IN (${missing.map(() => "?").join(",")})`,
+        },
         missing,
       )
       for (const row of people) {

@@ -655,7 +655,13 @@ async function finalizeInitiativeAnalytics(
   const displayNameById = new Map<string, string>()
   if (personIds.length > 0) {
     const people = await query<{ id: string; display_name: string }>(
-      `SELECT id, display_name FROM people WHERE id IN (${personIds.map(() => "?").join(", ")})`,
+      {
+        libsql: `SELECT id, display_name FROM people WHERE id IN (${personIds.map(() => "?").join(", ")})`,
+        supabase: `SELECT p.id, coalesce(pf.full_name, p.display_name) AS display_name
+                   FROM people p
+                   LEFT JOIN auth_custom.profiles pf ON pf.id = p.profile_id
+                   WHERE p.id IN (${personIds.map(() => "?").join(", ")})`,
+      },
       personIds,
     )
     for (const person of people) displayNameById.set(person.id, person.display_name)

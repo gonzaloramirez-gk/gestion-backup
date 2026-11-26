@@ -25,6 +25,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNotNull, isNull, max, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import {
   initiativeDeliveryDaily,
   initiativeUserTimeDays,
@@ -69,9 +70,13 @@ function toTask(row: TaskWithCreator): Task {
 export async function listTasksDrizzle(): Promise<Task[]> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ task: tasks, createdByUsername: users.username })
+    .select({
+      task: tasks,
+      createdByUsername: sql<string | null>`coalesce(${profiles.email}, ${users.username})`,
+    })
     .from(tasks)
     .leftJoin(users, eq(users.id, tasks.createdBy))
+    .leftJoin(profiles, eq(users.profileId, profiles.id))
     .orderBy(asc(tasks.createdAt), asc(tasks.id));
   return rows.map((row) => toTask({ ...row.task, createdByUsername: row.createdByUsername }));
 }
@@ -80,9 +85,13 @@ export async function listTasksDrizzle(): Promise<Task[]> {
 export async function listAllTasksWithSheetUrlDrizzle(): Promise<Task[]> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ task: tasks, createdByUsername: users.username })
+    .select({
+      task: tasks,
+      createdByUsername: sql<string | null>`coalesce(${profiles.email}, ${users.username})`,
+    })
     .from(tasks)
     .leftJoin(users, eq(users.id, tasks.createdBy))
+    .leftJoin(profiles, eq(users.profileId, profiles.id))
     .where(and(isNotNull(tasks.sheetUrl), isNull(tasks.archivedAt)))
     .orderBy(asc(tasks.createdAt), asc(tasks.id));
   return rows.map((row) => toTask({ ...row.task, createdByUsername: row.createdByUsername }));
@@ -92,9 +101,13 @@ export async function listAllTasksWithSheetUrlDrizzle(): Promise<Task[]> {
 export async function listArchivedTasksWithSheetUrlDrizzle(): Promise<Task[]> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ task: tasks, createdByUsername: users.username })
+    .select({
+      task: tasks,
+      createdByUsername: sql<string | null>`coalesce(${profiles.email}, ${users.username})`,
+    })
     .from(tasks)
     .leftJoin(users, eq(users.id, tasks.createdBy))
+    .leftJoin(profiles, eq(users.profileId, profiles.id))
     .where(and(isNotNull(tasks.sheetUrl), isNotNull(tasks.archivedAt)))
     .orderBy(asc(tasks.createdAt), asc(tasks.id));
   return rows.map((row) => toTask({ ...row.task, createdByUsername: row.createdByUsername }));
@@ -119,9 +132,13 @@ export async function listCompletedTasksInRangeDrizzle(
 export async function getTaskByIdDrizzle(id: string): Promise<Task | undefined> {
   const db = getDrizzleDb();
   const rows = await db
-    .select({ task: tasks, createdByUsername: users.username })
+    .select({
+      task: tasks,
+      createdByUsername: sql<string | null>`coalesce(${profiles.email}, ${users.username})`,
+    })
     .from(tasks)
     .leftJoin(users, eq(users.id, tasks.createdBy))
+    .leftJoin(profiles, eq(users.profileId, profiles.id))
     .where(eq(tasks.id, id));
   const row = rows[0];
   return row ? toTask({ ...row.task, createdByUsername: row.createdByUsername }) : undefined;

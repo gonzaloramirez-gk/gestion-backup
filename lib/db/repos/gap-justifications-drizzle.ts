@@ -311,7 +311,10 @@ async function listForTaskAnchorDrizzle(
       ? and(gte(gapJustifications.excessDate, desde), lte(gapJustifications.excessDate, hasta))
       : and(gte(gapJustifications.gapDate, desde), lte(gapJustifications.gapDate, hasta));
   const rows = await db
-    .select({ justification: gapJustifications, authorName: users.username })
+    .select({
+      justification: gapJustifications,
+      authorName: sql<string | null>`coalesce((select p.email from auth_custom.profiles p where p.id = ${users.profileId}), ${users.username})`,
+    })
     .from(gapJustifications)
     .leftJoin(users, eq(users.id, gapJustifications.authorUserId))
     .where(
@@ -392,7 +395,10 @@ export async function listActiveForSupabaseTaskDrizzle(
     : and(gte(gapJustifications.gapDate, desde), lte(gapJustifications.gapDate, hasta));
   const db = getDrizzleDb();
   const rows = await db
-    .select({ justification: gapJustifications, authorName: users.username })
+    .select({
+      justification: gapJustifications,
+      authorName: sql<string | null>`coalesce((select p.email from auth_custom.profiles p where p.id = ${users.profileId}), ${users.username})`,
+    })
     .from(gapJustifications)
     .leftJoin(users, eq(users.id, gapJustifications.authorUserId))
     .where(
@@ -447,10 +453,10 @@ export async function listHistoryGroupedDrizzle(
       taskTitle: tasks.title,
       initiativeName: initiatives.name,
       memberName: members.name,
-      personName: memberPeople.displayName,
-      directPersonName: directPeople.displayName,
+      personName: sql<string | null>`coalesce((select p.full_name from auth_custom.profiles p where p.id = ${memberPeople.profileId}), ${memberPeople.displayName})`,
+      directPersonName: sql<string | null>`coalesce((select p.full_name from auth_custom.profiles p where p.id = ${directPeople.profileId}), ${directPeople.displayName})`,
       memberCelula: memberUsers.celula,
-      authorName: authorUsers.username,
+      authorName: sql<string | null>`coalesce((select p.email from auth_custom.profiles p where p.id = ${authorUsers.profileId}), ${authorUsers.username})`,
     })
     .from(gapJustifications)
     .leftJoin(tasks, eq(tasks.id, gapJustifications.taskId))
@@ -465,7 +471,7 @@ export async function listHistoryGroupedDrizzle(
     .leftJoin(authorUsers, eq(authorUsers.id, gapJustifications.authorUserId))
     .where(and(gte(gapJustifications.gapDate, desde), lte(gapJustifications.gapDate, hasta)))
     .orderBy(
-      sql`lower(${authorUsers.username})`,
+      sql`lower(coalesce((select p.email from auth_custom.profiles p where p.id = ${authorUsers.profileId}), ${authorUsers.username}))`,
       sql`lower(${members.name})`,
       desc(gapJustifications.gapDate),
       asc(gapJustifications.windowFrom),

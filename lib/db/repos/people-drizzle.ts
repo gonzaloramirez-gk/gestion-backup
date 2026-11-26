@@ -1,14 +1,19 @@
 /**
- * People repository — Drizzle (Supabase Postgres) parallel.
+ * People repository — Drizzle (Supabase Postgres).
  *
- * One-to-one mirror of lib/db/repos/people.ts: global person identity +
- * Google claims + encrypted Calendar refresh token. COLLATE NOCASE becomes
- * LOWER() comparisons / ordering. The libsql functions stay the live path —
- * nothing here is called by production code yet (see lib/db/driver.ts).
+ * `people` keeps only tracker-specific data (canonical name, Google claims,
+ * Calendar token). The visible identity — name, email, avatar — comes from
+ * `auth_custom.profiles` via `people.profile_id` (LEFT JOIN with a local
+ * fallback for historical rows without a profile: 11 at the 2026-11-26
+ * backfill).
+ *
+ * The tracker never writes to `profiles`. A soft-deleted profile blocks the
+ * Google login but does not erase the historical person row.
  */
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 
 import { getDrizzleDb } from "../drizzle";
+import { profiles } from "../auth-custom-schema";
 import { members, people, users } from "../drizzle-schema";
 import { decryptSecret, encryptSecret } from "../../auth/encrypt";
 import { normalizeRowTimestamps } from "./normalize-row";
@@ -16,43 +21,68 @@ import type { CelulaPerson, Person } from "./people";
 
 export { type CelulaPerson, type Person } from "./people";
 
-function toPerson(row: typeof people.$inferSelect): Person {
+type ProfileRow = typeof profiles.$inferSelect;
+type PersonJoinRow = { person: typeof people.$inferSelect; profile: ProfileRow | null };
+
+/** Identidad activa: un profile soft-deleted no pisa los datos locales. */
+function identityOf(row: PersonJoinRow): ProfileRow | null {
+  return row.profile && row.profile.deletedAt === null ? row.profile : null;
+}
+
+function toPerson(row: PersonJoinRow): Person {
+  const person = row.person;
+  const identity = identityOf(row);
   return normalizeRowTimestamps({
-    id: row.id,
-    canonicalName: row.canonicalName,
-    displayName: row.displayName,
-    createdAt: row.createdAt,
-    googleSub: row.googleSub,
-    googleEmail: row.googleEmail,
-    emailVerified: row.emailVerified,
-    givenName: row.givenName,
-    familyName: row.familyName,
-    picture: row.picture,
-    hd: row.hd,
-    locale: row.locale,
+    id: person.id,
+    canonicalName: person.canonicalName,
+    displayName: identity?.fullName ?? person.displayName,
+    createdAt: identity?.createdAt ?? person.createdAt,
+    googleSub: person.googleSub,
+    googleEmail: identity?.email ?? person.googleEmail,
+    emailVerified: person.emailVerified,
+    givenName: person.givenName,
+    familyName: person.familyName,
+    picture: identity?.avatarUrl ?? person.picture,
+    hd: person.hd,
+    locale: person.locale,
   });
 }
 
-/** Exact email match against persisted Google emails (case-insensitive). */
+function personSelect(db: ReturnType<typeof getDrizzleDb>) {
+  return db
+    .select({ person: people, profile: profiles })
+    .from(people)
+    .leftJoin(profiles, eq(people.profileId, profiles.id));
+}
+
+/** Exact email match against profiles.email or the persisted Google email. */
 export async function getPersonByEmailDrizzle(email: string): Promise<Person | undefined> {
   const db = getDrizzleDb();
-  const rows = await db
-    .select()
-    .from(people)
-    .where(sql`lower(${people.googleEmail}) = lower(${email})`);
-  return rows[0] ? toPerson(rows[0]) : undefined;
+  const rows = await personSelect(db).where(
+    or(
+      sql`lower(${people.googleEmail}) = lower(${email})`,
+      sql`lower(${profiles.email}) = lower(${email})`,
+    ),
+  );
+  const row = rows[0];
+  if (!row) return undefined;
+  if (row.profile && row.profile.deletedAt !== null) return undefined;
+  return toPerson(row);
 }
 
 /** Canonical-name match (normalizePersonName output == people.canonical_name). */
 export async function getPersonByCanonicalDrizzle(canonicalName: string): Promise<Person | undefined> {
   const db = getDrizzleDb();
-  const rows = await db.select().from(people).where(eq(people.canonicalName, canonicalName));
-  return rows[0] ? toPerson(rows[0]) : undefined;
+  const rows = await personSelect(db).where(eq(people.canonicalName, canonicalName));
+  const row = rows[0];
+  if (!row) return undefined;
+  if (row.profile && row.profile.deletedAt !== null) return undefined;
+  return toPerson(row);
 }
 
 export async function getPersonByIdDrizzle(id: string): Promise<Person | undefined> {
   const db = getDrizzleDb();
-  const rows = await db.select().from(people).where(eq(people.id, id));
+  const rows = await personSelect(db).where(eq(people.id, id));
   return rows[0] ? toPerson(rows[0]) : undefined;
 }
 
@@ -60,14 +90,16 @@ export async function getPersonByIdDrizzle(id: string): Promise<Person | undefin
 export async function getPersonsByIdsDrizzle(ids: string[]): Promise<Person[]> {
   if (ids.length === 0) return [];
   const db = getDrizzleDb();
-  const rows = await db.select().from(people).where(inArray(people.id, ids));
+  const rows = await personSelect(db).where(inArray(people.id, ids));
   return rows.map(toPerson);
 }
 
-/** Every person row, ordered by display name (dev-login discoverability). */
+/** Every person row, ordered by the visible display name. */
 export async function listPeopleDrizzle(): Promise<Person[]> {
   const db = getDrizzleDb();
-  const rows = await db.select().from(people).orderBy(sql`lower(${people.displayName})`);
+  const rows = await personSelect(db).orderBy(
+    sql`lower(coalesce(${profiles.fullName}, ${people.displayName}))`,
+  );
   return rows.map(toPerson);
 }
 
@@ -136,17 +168,27 @@ export async function listPersonsByCelulaDrizzle(celulaName: string): Promise<Ce
   const rows = await db
     .select({
       personId: people.id,
-      displayName: people.displayName,
+      displayName: sql<string>`coalesce(${profiles.fullName}, ${people.displayName})`,
       canonicalName: people.canonicalName,
-      email: people.googleEmail,
-      picture: people.picture,
+      email: sql<string | null>`coalesce(${profiles.email}, ${people.googleEmail})`,
+      picture: sql<string | null>`coalesce(${profiles.avatarUrl}, ${people.picture})`,
     })
     .from(members)
     .innerJoin(people, eq(people.id, members.personId))
     .innerJoin(users, eq(users.id, members.userId))
+    .leftJoin(profiles, eq(people.profileId, profiles.id))
     .where(and(eq(users.celula, celulaName), eq(members.status, "active")))
-    .groupBy(people.id, people.displayName, people.canonicalName, people.googleEmail, people.picture)
-    .orderBy(sql`lower(${people.displayName})`);
+    .groupBy(
+      people.id,
+      people.displayName,
+      people.canonicalName,
+      people.googleEmail,
+      people.picture,
+      profiles.fullName,
+      profiles.email,
+      profiles.avatarUrl,
+    )
+    .orderBy(sql`lower(coalesce(${profiles.fullName}, ${people.displayName}))`);
   return rows.map((row) => ({
     personId: row.personId,
     displayName: row.displayName,

@@ -71,7 +71,10 @@ export async function getUserByUsernameDrizzle(
   const db = getDrizzleDb();
   const rows = await userSelect(db).where(
     or(
-      eq(users.username, username),
+      // Fallback legacy SOLO para filas sin profile: cuando hay identidad de
+      // plataforma, el username local no es un identificador alternativo.
+      // LOWER() mantiene la paridad NOCASE del camino libsql.
+      and(isNull(users.profileId), sql`lower(${users.username}) = lower(${username})`),
       sql`lower(${profiles.email}) = lower(${username})`,
       sql`lower(${profiles.username}) = lower(${username})`,
     ),

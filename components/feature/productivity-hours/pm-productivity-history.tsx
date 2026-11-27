@@ -98,7 +98,7 @@ export function PmProductivityHistoryView({ data }: { data: PmProductivityHistor
                       {shortDate(interval.date)}
                     </td>
                     <td className="px-2 py-2 text-muted-foreground tabular-nums">
-                      {timeOf(interval.startedAt)}–{interval.endedAt ? timeOf(interval.endedAt) : "ahora"}
+                      {timeOf(interval.startedAt)}–{interval.effectiveEndedAt ? timeOf(interval.effectiveEndedAt) : "ahora"}
                     </td>
                     <td className="px-2 py-2 text-right font-semibold text-foreground tabular-nums">
                       {formatMinutes(interval.seconds)}

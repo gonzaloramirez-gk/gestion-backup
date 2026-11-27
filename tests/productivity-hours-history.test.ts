@@ -79,6 +79,10 @@ describe("productivity audit history (S7)", () => {
     assert.equal(history.intervals.length, 2)
     assert.equal(history.intervals[0].id, "ph-late")
     assert.equal(history.intervals[0].seconds, 60 * 60)
+    // El fin visible tambien se clampea al corte de las 18:00 ART: la fila
+    // no puede decir 19:30 y mostrar 60 minutos.
+    assert.equal(history.intervals[0].endedAt, "2026-11-18T21:00:00.000Z")
+    assert.equal(history.intervals[0].effectiveEndedAt, "2026-11-18T21:00:00.000Z")
     assert.equal(history.intervals[0].closedReason, "user")
     assert.equal(history.intervals[0].actorName, "Gonzalo Ramirez")
     assert.equal(history.intervals[1].seconds, 30 * 60)
@@ -93,11 +97,14 @@ describe("productivity audit history (S7)", () => {
     const live = await getPmProductivityHistory("2026-11-18", "2026-11-18", NOW)
     assert.equal(live.intervals[0].open, true)
     assert.equal(live.intervals[0].expired, false)
+    assert.equal(live.intervals[0].effectiveEndedAt, null)
     assert.equal(live.intervals[0].seconds, 20 * 60)
 
     const after = await getPmProductivityHistory("2026-11-18", "2026-11-18", new Date("2026-11-18T22:00:00.000Z"))
     assert.equal(after.intervals[0].open, true)
     assert.equal(after.intervals[0].expired, true)
+    assert.equal(after.intervals[0].endedAt, null)
+    assert.equal(after.intervals[0].effectiveEndedAt, "2026-11-18T21:00:00.000Z")
     assert.equal(after.intervals[0].seconds, 30 * 60)
   })
 

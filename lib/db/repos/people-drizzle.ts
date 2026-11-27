@@ -34,6 +34,7 @@ function toPerson(row: PersonJoinRow): Person {
   const identity = identityOf(row);
   return normalizeRowTimestamps({
     id: person.id,
+    profileId: person.profileId,
     canonicalName: person.canonicalName,
     displayName: identity?.fullName ?? person.displayName,
     createdAt: identity?.createdAt ?? person.createdAt,

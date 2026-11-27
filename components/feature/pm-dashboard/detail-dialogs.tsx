@@ -31,12 +31,13 @@ import {
   type ExcessBucketAuditGap,
   type ExcessJustifyReconcile,
 } from "@/components/feature/baches/excess-by-period"
-import { getBacheWindowsAction, type BacheAuditGapPiece, type BacheExcessWindow, type BacheSwitchWindow, type JustifiedBacheWindow, type OrphanBacheJustification } from "@/lib/actions/pm-dashboard"
+import { getBacheWindowsAction, type BacheAuditGapPiece, type BacheExcessWindow, type BacheMeetingWindow, type BacheSwitchWindow, type JustifiedBacheWindow, type OrphanBacheJustification } from "@/lib/actions/pm-dashboard"
 import {
   createGapJustificationAction,
   voidGapJustificationAction,
 } from "@/lib/actions/gap-justifications"
 import { bacheMinutes, formatBacheMinutes, LONG_BACHE_MINUTES, pauseCutHeaderLabel, pauseCutPieceLabel } from "@/lib/domain/baches"
+import { toArgTime } from "@/lib/domain/date"
 
 // Re-export de compatibilidad: la clave y el default del slider de exceso viven
 // ahora en el componente COMPARTIDO (`excess-by-period.tsx`, D7); este módulo
@@ -276,6 +277,9 @@ export function BachePersonDialog({
   reconcile,
 }: BachePersonDialogProps) {
   const [windows, setWindows] = useState<JustifiedBacheWindow[] | null>(null)
+  // Horas de productividad (misma exclusión que Calendar): se muestran como
+  // nota para explicar por qué el bache del período es menor o no aparece.
+  const [productivity, setProductivity] = useState<BacheMeetingWindow[]>([])
   // Huecos cubiertos por otra iniciativa (cambios de iniciativa): no son
   // baches y no totalizan — se listan aparte para explicar por qué no cuentan.
   const [switches, setSwitches] = useState<BacheSwitchWindow[]>([])
@@ -317,6 +321,7 @@ export function BachePersonDialog({
       if (result.ok) {
         setWindows(result.data.windows)
         setSwitches(result.data.switches)
+        setProductivity(result.data.productivity ?? [])
         setOrphanJustifications(result.data.orphanJustifications)
         setExcess(result.data.excess)
         setThresholdMinutes(result.data.thresholdMinutes)
@@ -341,6 +346,7 @@ export function BachePersonDialog({
         if (result.ok) {
           setWindows(result.data.windows)
           setSwitches(result.data.switches)
+          setProductivity(result.data.productivity ?? [])
           setOrphanJustifications(result.data.orphanJustifications)
           setExcess(result.data.excess)
           setThresholdMinutes(result.data.thresholdMinutes)
@@ -383,6 +389,7 @@ export function BachePersonDialog({
     if (!next) {
       setWindows(null)
       setSwitches([])
+      setProductivity([])
       setOrphanJustifications([])
       setExcess([])
       setServerAudit(null)
@@ -461,6 +468,19 @@ export function BachePersonDialog({
             Tarea ≥10′ o espera ≥10′ · sin almuerzo
           </DialogDescription>
         </DialogHeader>
+
+        {productivity.length > 0 ? (
+          <div className="rounded-xl border border-violet-500/20 bg-violet-500/10 px-3 py-2 text-xs text-violet-700 dark:text-violet-300">
+            <span className="font-medium">Horas de productividad:</span>{" "}
+            {productivity
+              .map(
+                (window) =>
+                  `${window.date} ${toArgTime(new Date(window.fromMs))}–${toArgTime(new Date(window.toMs))}`,
+              )
+              .join(" · ")}
+            . Se excluyen del bache, igual que una reunión.
+          </div>
+        ) : null}
 
         {error ? (
           <p className="py-6 text-center text-sm text-destructive">{error}</p>

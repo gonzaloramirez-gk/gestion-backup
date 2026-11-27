@@ -38,17 +38,21 @@ const COLOR_OPTIONS = [
 type MemberFormProps = {
   mode: "create" | "edit"
   member?: Member
-  /** Corporate email (google_email of the linked person), for edit. */
+  /** Corporate email (profiles.email or legacy google_email), for edit. */
   email?: string | null
+  /** true = la persona tiene profile: el email se muestra pero no se edita. */
+  emailLocked?: boolean
   onDone?: () => void
 }
 
 /**
  * Member create/edit form (member CRUD). Create mode shows a collapsed card
  * with an "Agregar miembro" toggle; edit mode renders the fields directly.
- * The corporate email is persisted on the linked person (OAuth match).
+ * The corporate email is persisted on the linked person only for legacy rows
+ * without profile; con profile se muestra read-only (lo administra la
+ * plataforma).
  */
-export function MemberForm({ mode, member, email = null, onDone }: MemberFormProps) {
+export function MemberForm({ mode, member, email = null, emailLocked = false, onDone }: MemberFormProps) {
   const [open, setOpen] = useState(mode === "edit")
   const [isPending, startTransition] = useTransition()
   const formRef = useRef<HTMLFormElement>(null)
@@ -133,7 +137,15 @@ export function MemberForm({ mode, member, email = null, onDone }: MemberFormPro
           defaultValue={email ?? ""}
           placeholder="nombre.apellido@grupokelsoft.com"
           autoComplete="off"
+          readOnly={emailLocked}
+          aria-readonly={emailLocked || undefined}
+          className={emailLocked ? "bg-muted/50 text-muted-foreground" : undefined}
         />
+        {emailLocked ? (
+          <p className="text-xs text-muted-foreground">
+            Se gestiona en la plataforma; el tracker solo lo muestra.
+          </p>
+        ) : null}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

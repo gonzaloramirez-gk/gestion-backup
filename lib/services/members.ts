@@ -5,7 +5,7 @@ import type { Member, MemberStatus } from "@/lib/domain"
 import { todayISO } from "@/lib/domain/date"
 import { getMemberById as getMemberByIdRepo, insertMember, listMembers, searchMembers, updateMember } from "@/lib/db/repos/members-switch"
 import type { StoredMember } from "@/lib/db/repos/members-switch"
-import { setPersonEmail } from "@/lib/db/repos/people-switch"
+import { getPersonById, setPersonEmail } from "@/lib/db/repos/people-switch"
 
 const memoList = cache((userId: string) => listMembers(userId))
 const memoById = cache((userId: string, id: string) => getMemberByIdRepo(userId, id))
@@ -36,17 +36,20 @@ export async function editMember(userId: string, id: string, patch: UpdateMember
 }
 
 /**
- * Persist the corporate email on the person linked to this member (the
- * auto-match/backfill links members to people by normalized name). When the
- * member has no person yet (homonym NULL), the email is skipped silently —
- * it will apply once the person gets linked.
+ * Persist the legacy matching email on the person linked to this member.
+ *
+ * Con identidad de plataforma (profileId no nulo) el email es de `profiles`:
+ * el tracker no lo escribe ni lo pisa. El link manual queda solo para los
+ * históricos sin profile, que siguen necesitando `people.google_email` para
+ * el match de Google/planilla.
  */
 async function applyEmail(userId: string, memberId: string, email: string | null | undefined): Promise<void> {
   if (email === undefined) return
   const member = await getMemberByIdRepo(userId, memberId)
-  if (member?.personId) {
-    await setPersonEmail(member.personId, email?.trim() || null)
-  }
+  if (!member?.personId) return
+  const person = await getPersonById(member.personId)
+  if (!person || person.profileId) return
+  await setPersonEmail(member.personId, email?.trim() || null)
 }
 
 export async function searchMembersByQuery(userId: string, query: string): Promise<Member[]> {

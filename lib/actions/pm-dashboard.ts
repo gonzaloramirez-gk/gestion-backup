@@ -17,6 +17,7 @@ export type {
   BacheWindow,
   JustifiedBacheWindow,
   BacheViewer,
+  BacheMeetingWindow,
   BacheSwitchWindow,
   BacheExcessWindow,
   BacheExcessJustification,

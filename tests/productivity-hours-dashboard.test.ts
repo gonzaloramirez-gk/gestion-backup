@@ -116,5 +116,25 @@ describe("PM productivity dashboard", () => {
     assert.equal(data.people[0].active, true)
     assert.equal(data.totals.declaredSeconds, 20 * 60)
   })
+
+  it("an expired open interval paints the 18:00 cutoff, not 'ahora'", async () => {
+    await seedPersonAndMember()
+    await mutate(
+      `INSERT INTO productivity_hours
+         (id, person_id, started_date, started_at, ended_at, closed_reason, source,
+          created_by_user_id, created_at, updated_at, voided_at)
+       VALUES ('ph-open-late', 'person-g', '2026-11-18', '2026-11-18T20:30:00.000Z', NULL, NULL, 'self',
+               'person:person-g', '2026-11-18T20:30:00.000Z', '2026-11-18T20:30:00.000Z', NULL)`,
+    )
+    const data = await getPmProductivityDashboard(
+      "2026-11-18",
+      "2026-11-18",
+      new Date("2026-11-18T22:00:00.000Z"),
+    )
+    const block = data.people[0].days[0].blocks[0]
+    assert.equal(block.label, "17:30–18:00")
+    assert.equal(block.open, false)
+    assert.equal(data.people[0].active, false)
+  })
 })
 

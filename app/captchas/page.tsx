@@ -91,6 +91,9 @@ export default async function CaptchasPage({
   const userId = await requireAuth();
   const user = await getUserById(userId);
   if (!user || (user.role !== "supervisor" && user.role !== "pm")) redirect("/");
+  // El vínculo manual email→persona es supervisor-only en el server. El PM
+  // puede ver la lista, pero no el formulario que terminaría en "No autorizado".
+  const canLinkCaptcha = user.role === "supervisor";
 
   const params = await searchParams;
   const today = toArgDate(new Date().toISOString());
@@ -399,14 +402,24 @@ export default async function CaptchasPage({
         )}
         {unmappedRest.length > 0 ? (
           <div className="mt-4 space-y-3 border-t border-foreground/10 pt-3">
-            <h3 className="text-sm font-semibold">Sin célula: {unmappedRest.length} para vincular</h3>
+            <h3 className="text-sm font-semibold">
+              {canLinkCaptcha
+                ? `Sin célula: ${unmappedRest.length} para vincular`
+                : `Sin célula: ${unmappedRest.length}`}
+            </h3>
             {unmappedRest.slice(0, 20).map((entry) => (
               <div key={entry.email} className="space-y-1 rounded-xl bg-foreground/5 p-3">
                 <p className="truncate text-sm font-medium">{entry.email}</p>
                 <p className="text-xs text-muted-foreground tabular-nums">
                   tomadas {entry.taken} · completed {entry.completed} · primera {artHourMinute(entry.firstSeenIso)}
                 </p>
-                <CaptchaLinkForm email={entry.email} targets={linkTargets} />
+                {canLinkCaptcha ? (
+                  <CaptchaLinkForm email={entry.email} targets={linkTargets} />
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Solo un supervisor puede vincular este email.
+                  </p>
+                )}
               </div>
             ))}
           </div>

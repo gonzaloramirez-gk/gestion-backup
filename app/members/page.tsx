@@ -31,12 +31,17 @@ export default async function MembersPage() {
   const summaries = await getMemberTrackingSummaries(userId, members)
 
   // Corporate email per member (from the linked person) for the edit form.
+  // Con profile, el email es de la plataforma y el form lo muestra read-only:
+  // el tracker no escribe `profiles`.
   const globalMembers = await listMembersGlobalWithPerson()
-  const emailsByMember: Record<string, string | null> = {}
+  const emailMetaByMember: Record<string, { email: string | null; locked: boolean }> = {}
   for (const gm of globalMembers) {
     if (gm.userId === userId && gm.personId) {
       const person = await getPersonById(gm.personId)
-      emailsByMember[gm.id] = person?.googleEmail ?? null
+      emailMetaByMember[gm.id] = {
+        email: person?.googleEmail ?? null,
+        locked: Boolean(person?.profileId),
+      }
     }
   }
 
@@ -73,7 +78,7 @@ export default async function MembersPage() {
               </EmptyContent>
             </Empty>
           ) : (
-            <MemberList summaries={summaries} emailsByMember={emailsByMember} />
+            <MemberList summaries={summaries} emailMetaByMember={emailMetaByMember} />
           )}
         </AppleCard>
       </section>

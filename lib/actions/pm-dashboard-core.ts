@@ -258,6 +258,12 @@ export type BacheWindowsResult =
          * un bache con reunión no cuenta). Ausente/`[]` = sin reuniones.
          */
         meetings?: BacheMeetingWindow[]
+        /**
+         * Horas de productividad declaradas (misma exclusión que una reunión).
+         * El diálogo las muestra como nota para que un bache ausente no parezca
+         * un error de cálculo.
+         */
+        productivity?: BacheMeetingWindow[]
         totalMinutes: number
         thresholdMinutes: number
       }
@@ -934,6 +940,9 @@ async function getSupabaseBacheWindows(
       // que el header/timeline (un bache con reunión no cuenta). Ya estaban
       // leídas arriba para estas ventanas → 0 queries nuevas.
       meetings: [...busyByDay.entries()]
+        .filter(([date]) => date >= desde && date <= hasta)
+        .flatMap(([date, windows]) => windows.map((window) => ({ date, fromMs: window.fromMs, toMs: window.toMs }))),
+      productivity: [...productivityByDay.entries()]
         .filter(([date]) => date >= desde && date <= hasta)
         .flatMap(([date, windows]) => windows.map((window) => ({ date, fromMs: window.fromMs, toMs: window.toMs }))),
       totalMinutes: bacheMinutes(totalSeconds),

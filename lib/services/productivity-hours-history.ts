@@ -35,6 +35,11 @@ export type ProductivityHistoryInterval = {
   date: string
   startedAt: string
   endedAt: string | null
+  /**
+   * Fin visible para el tramo: el cierre clampeado a 18:00 ART, o el corte
+   * cuando quedó abierto y ya venció. null = abierto y todavía en curso.
+   */
+  effectiveEndedAt: string | null
   seconds: number
   /** Row still open (no `ended_at`). */
   open: boolean
@@ -175,6 +180,16 @@ export async function getPmProductivityHistory(
       const entry = rosterByPerson.get(interval.personId)
       const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
       const open = interval.endedAt === null
+      // El historial muestra el fin EFECTIVO (18:00 ART), no el timestamp del
+      // barrido `auto_stale` (23:59:59). Si no, la fila contradice la duración
+      // que ya calcula `intervalSeconds` con el mismo clamp.
+      const rawEnd = interval.endedAt ? Date.parse(interval.endedAt) : null
+      const effectiveEnd =
+        rawEnd !== null && Number.isFinite(rawEnd)
+          ? Math.min(rawEnd, cutoff)
+          : Number.isFinite(cutoff) && nowMs >= cutoff
+            ? cutoff
+            : null
       return {
         id: interval.id,
         personId: interval.personId,
@@ -182,7 +197,14 @@ export async function getPmProductivityHistory(
         celula: entry?.celula ?? null,
         date: interval.startedDate,
         startedAt: interval.startedAt,
-        endedAt: interval.endedAt,
+        endedAt:
+          rawEnd !== null && Number.isFinite(rawEnd)
+            ? new Date(Math.min(rawEnd, cutoff)).toISOString()
+            : null,
+        effectiveEndedAt:
+          effectiveEnd !== null && Number.isFinite(effectiveEnd)
+            ? new Date(effectiveEnd).toISOString()
+            : null,
         seconds: intervalSeconds(interval, nowMs),
         open,
         expired: open && Number.isFinite(cutoff) && nowMs >= cutoff,

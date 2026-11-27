@@ -135,15 +135,18 @@ function blockOf(interval: ProductivityInterval, nowMs: number): PmProductivityB
     : Math.min(nowMs, endLimit)
   if (!Number.isFinite(to) || to <= from) return null
   const dayMs = 24 * 60 * 60 * 1000
+  // Abierto Y todavía dentro de la ventana: "ahora". Abierto pero vencido:
+  // el bloque termina en el corte de las 18:00, no en "ahora".
+  const live = interval.endedAt === null && nowMs < endLimit
   return {
     id: interval.id,
     startMs: from,
     endMs: to,
     seconds: Math.round((to - from) / 1000),
-    open: interval.endedAt === null,
+    open: live,
     leftPct: Math.max(0, Math.min(100, ((from - dayStartMs) / dayMs) * 100)),
     widthPct: Math.max(0.6, Math.min(100, ((to - from) / dayMs) * 100)),
-    label: `${toArgTime(new Date(from))}–${interval.endedAt ? toArgTime(new Date(to)) : "ahora"}`,
+    label: `${toArgTime(new Date(from))}–${live ? "ahora" : toArgTime(new Date(to))}`,
   }
 }
 

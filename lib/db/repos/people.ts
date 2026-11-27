@@ -9,6 +9,8 @@ import { decryptSecret, encryptSecret } from "../../auth/encrypt"
 
 export type Person = {
   id: string
+  /** Vínculo con auth_custom.profiles; null en libsql y en históricos. */
+  profileId: string | null
   canonicalName: string
   displayName: string
   createdAt: string
@@ -25,6 +27,7 @@ export type Person = {
 export function toPerson(row: PersonRow): Person {
   return {
     id: row.id,
+    profileId: null,
     canonicalName: row.canonical_name,
     displayName: row.display_name,
     createdAt: row.created_at,

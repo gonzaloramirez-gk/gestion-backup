@@ -12,8 +12,8 @@ import type { MemberTrackingSummary } from "@/lib/services/tracking"
 
 type MemberListProps = {
   summaries: MemberTrackingSummary[]
-  /** Corporate email per member id (from the linked person). */
-  emailsByMember?: Record<string, string | null>
+  /** Corporate email + lock per member id (from the linked person). */
+  emailMetaByMember?: Record<string, { email: string | null; locked: boolean }>
 }
 
 /**
@@ -21,7 +21,7 @@ type MemberListProps = {
  * the whole row for the form (block layout) so it never squishes inside
  * the flex row.
  */
-export function MemberList({ summaries, emailsByMember = {} }: MemberListProps) {
+export function MemberList({ summaries, emailMetaByMember = {} }: MemberListProps) {
   const [query, setQuery] = useState("")
   const [editingId, setEditingId] = useState<string | null>(null)
 
@@ -61,7 +61,8 @@ export function MemberList({ summaries, emailsByMember = {} }: MemberListProps) 
                 <MemberForm
                   mode="edit"
                   member={member}
-                  email={emailsByMember[member.id] ?? null}
+                  email={emailMetaByMember[member.id]?.email ?? null}
+                  emailLocked={emailMetaByMember[member.id]?.locked ?? false}
                   onDone={() => setEditingId(null)}
                 />
               </li>

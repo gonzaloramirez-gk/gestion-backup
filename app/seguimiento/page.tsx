@@ -28,8 +28,8 @@ import {
 } from "@/components/ui/empty"
 import { AppleCard, AppleCardTitle } from "@/components/feature/card"
 import { Skeleton } from "@/components/ui/skeleton"
-import { requireAuth } from "@/lib/auth-guard"
-import { getUserById, listUsersByRole } from "@/lib/db/repos/users-switch"
+import { getCurrentUser } from "@/lib/auth-guard"
+import { listUsersByRole } from "@/lib/db/repos/users-switch"
 import { getSeguimientoPrefs } from "@/lib/db/repos/seguimiento-prefs-switch"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import { getInitiativeToleranceSeconds, listDeliveriesByRange, listInitiatives } from "@/lib/db/repos/initiatives-switch"
@@ -44,7 +44,7 @@ import { getDataVersion } from "@/lib/db/repos/tasks-switch"
 import { withReadOnlyRequest, captureReadOnlyRequest, type ReadOnlyRequestContext } from "@/lib/db/read-request"
 import { resolveDateRange } from "@/lib/domain/date"
 import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
-import type { Task } from "@/lib/domain"
+import type { Task, User } from "@/lib/domain"
 import {
   getCelulaRangeReport,
   getSupervisorRangeReport,
@@ -591,9 +591,9 @@ async function SupabaseRowSection({
  * ?fecha=?celula= compat kept (?q= eliminado: ya no hay búsqueda).
  */
 export default async function SeguimientoPage({ searchParams }: Props) {
-  const userId = await requireAuth()
-  const user = await getUserById(userId)
+  const user = await getCurrentUser()
   if (!user || user.role !== "supervisor") redirect("/")
+  const userId = user.id
 
   return withReadOnlyRequest(() => SeguimientoPageContent({ searchParams, userId, user }))
 }
@@ -601,7 +601,7 @@ export default async function SeguimientoPage({ searchParams }: Props) {
 async function SeguimientoPageContent({ searchParams, userId, user }: {
   searchParams: Props["searchParams"]
   userId: string
-  user: NonNullable<Awaited<ReturnType<typeof getUserById>>>
+  user: User
 }) {
   // React renders Suspense children later: pass an explicit captured scope.
   const readRequest = captureReadOnlyRequest()

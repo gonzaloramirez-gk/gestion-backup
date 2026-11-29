@@ -28,6 +28,7 @@ import { listCelulas } from "@/lib/db/repos/people-switch"
 import { getLiveCellStatusUnified } from "@/lib/services/seguimiento"
 import { todayISO } from "@/lib/domain/date"
 import { Suspense } from "react"
+import { unstable_cache } from "next/cache"
 
 export const metadata = {
   title: "Panel",
@@ -37,16 +38,45 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 /**
+ * El strip en vivo comparte célula y fecha entre supervisores. 60 s evita
+ * recalcular la timeline completa en cada re-render/reload; el próximo
+ * refresh del SyncWatcher (10 min) ya trae datos nuevos.
+ */
+const getCachedLiveCellStatus = unstable_cache(
+  (celula: string, artDate: string) => getLiveCellStatusUnified(celula, artDate),
+  ["dashboard-live-cell"],
+  { revalidate: 60 },
+)
+
+/**
+ * Roster + métricas + resúmenes del panel. Son cálculos por supervisor que se
+ * repiten al volver a la página o al abrir otra pestaña; el cache es por
+ * userId (nunca cruza cuentas) y expira antes del próximo refresh de 10 min.
+ */
+const getCachedDashboardPeople = unstable_cache(
+  async (userId: string) => {
+    const members = await getMembers(userId)
+    const [metrics, allSheetGoals, summaries] = await Promise.all([
+      getTrackingMetrics(userId),
+      listTaskGoals(userId),
+      getMemberTrackingSummaries(userId, members),
+    ])
+    return { members, metrics, allSheetGoals, summaries }
+  },
+  ["dashboard-people"],
+  { revalidate: 60 },
+)
+
+/**
  * Strip en vivo unificado de la célula (server-first, bajo Suspense): el
  * skeleton pinta mientras se resuelve la timeline del día.
  */
 async function LiveCelula({ celula }: { celula: string }) {
-  const status = await getLiveCellStatusUnified(celula, todayISO())
+  const status = await getCachedLiveCellStatus(celula, todayISO())
   return <CelulaLive status={status} />
 }
 
-import { requireAuth } from "@/lib/auth-guard"
-import { getUserById } from "@/lib/db/repos/users-switch"
+import { getCurrentUser } from "@/lib/auth-guard"
 import { getDataVersion } from "@/lib/db/repos/tasks-switch"
 import { redirect } from "next/navigation"
 
@@ -55,19 +85,17 @@ export default async function DashboardPage({
 }: {
   searchParams: Promise<{ celula?: string }>
 }) {
-  const userId = await requireAuth()
-  const user = await getUserById(userId)
+  const user = await getCurrentUser()
+  if (!user) redirect("/login")
+  const userId = user.id
   // The PM lands on their supervisor list — the tenant panel is meaningless
   // for an account with no roster of its own.
-  if (user?.role === "pm") redirect("/pm")
+  if (user.role === "pm") redirect("/pm")
   const params = await searchParams
-  const [members, metrics, allSheetGoals, dataVersion] = await Promise.all([
-    getMembers(userId),
-    getTrackingMetrics(userId),
-    listTaskGoals(userId),
+  const [{ members, metrics, allSheetGoals, summaries }, dataVersion] = await Promise.all([
+    getCachedDashboardPeople(userId),
     getDataVersion(),
   ])
-  const summaries = await getMemberTrackingSummaries(userId, members)
   const presentToday = await getPresentToday(userId, members)
   const justifiedToday = await getJustifiedToday(members.map((member) => member.id), "absence")
   const lateJustifiedToday = await getJustifiedToday(members.map((member) => member.id), "late")

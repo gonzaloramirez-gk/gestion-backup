@@ -8,8 +8,8 @@ import "@excalidraw/excalidraw/index.css";
 import { AppNav } from "@/components/layout/app-nav";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
-import { getCurrentUserId } from "@/lib/auth";
-import { getUserById, listSupervisorsForPm } from "@/lib/db/repos/users-switch";
+import { getCurrentUser } from "@/lib/auth-guard";
+import { listSupervisorsForPm } from "@/lib/db/repos/users-switch";
 import { getAppUrl } from "@/lib/app-url";
 
 const appUrl = getAppUrl();
@@ -49,7 +49,7 @@ export const metadata: Metadata = {
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const userId = await getCurrentUserId()
+  const user = await getCurrentUser()
   // Person area (/mis-tareas) has its own full shell — the supervisor main
   // container (max-w-5xl + AppNav) must NOT wrap it.
   const personSession = (await cookies()).get("person_session")?.value
@@ -59,14 +59,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // Células del PM para el navbar (drilldown /pm/[userId] desde cualquier página).
   let pmCelulas: { userId: string; username: string; celula: string | null }[] = []
 
-  if (userId) {
-    const user = await getUserById(userId)
-    username = user?.username ?? "Usuario"
-    role = user?.role ?? "supervisor"
+  if (user) {
+    username = user.username
+    role = user.role
     // Palette data (members + tasks) lazy-loads on first ⌘K open via a
     // server action — the layout never preloads it (two heavy queries saved
     // on every supervisor render).
-    if (user?.role === "pm") {
+    if (user.role === "pm") {
       const supervisors = await listSupervisorsForPm()
       pmCelulas = supervisors.map((s) => ({ userId: s.id, username: s.username, celula: s.celula }))
     }
@@ -82,7 +81,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <>{children}</>
           ) : (
             <>
-              {userId ? (
+              {user ? (
                 <>
                   <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:ring-2 focus:ring-ring">
                     Saltar al contenido principal

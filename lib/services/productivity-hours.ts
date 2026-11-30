@@ -8,7 +8,11 @@
  * - turning it off closes the interval, never deletes it (S2).
  */
 import { toArgDate } from "@/lib/domain/date"
-import { declaredProductivitySeconds, endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
+import {
+  declaredProductivitySeconds,
+  endOfProductivityDayIso,
+  PRODUCTIVITY_WINDOW_END_LABEL,
+} from "@/lib/domain/productivity-hours"
 import { getPersonById } from "@/lib/db/repos/people-switch"
 import {
   closeProductivityInterval,
@@ -27,7 +31,7 @@ export type ProductivitySwitchState = {
   startedAt: string | null
   /** Declared seconds today (union, open interval clamped to now). */
   todaySeconds: number
-  /** False after the 18:00 ART cutoff: the switch cannot be turned on. */
+  /** False after the 17:35 ART cutoff: the switch cannot be turned on. */
   available: boolean
 }
 
@@ -84,12 +88,12 @@ export async function activateProductivityHours(
   if (!enabled) {
     return { ok: false, error: "No estás habilitado para Horas de productividad." }
   }
-  // Hard window: the mode closes at 18:00 ART, so it cannot be turned on after
+  // Hard window: the mode closes at 17:35 ART, so it cannot be turned on after
   // that. Without this guard a late activation would be clamped to zero minutes
   // and look like a bug instead of a rule.
   const today = toArgDate(now.toISOString())
   if (now.getTime() >= Date.parse(endOfProductivityDayIso(today))) {
-    return { ok: false, error: "Las horas de productividad se cierran a las 18:00." }
+    return { ok: false, error: `Las horas de productividad se cierran a las ${PRODUCTIVITY_WINDOW_END_LABEL}.` }
   }
   const { interval, created } = await openProductivityInterval({
     personId,

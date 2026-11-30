@@ -12,7 +12,7 @@
  *
  * Time rules (S8): `started_at` comes from the server, never the client. The
  * interval belongs to the ART day it started and never crosses midnight: the
- * stale/day-end sweep closes it at 23:59:59 ART of `started_date`.
+ * stale/day-end sweep closes it at 17:35 ART of `started_date`.
  */
 import { randomUUID } from "node:crypto"
 
@@ -345,7 +345,7 @@ export async function closeProductivityInterval(
   if (!open) return null
   const nowDate = input.now ?? new Date()
   const now = nowDate.toISOString()
-  // Corte duro 18:00 ART: un cierre pedido después de la ventana termina en el
+  // Corte duro 17:35 ART: un cierre pedido después de la ventana termina en el
   // corte, no en la hora del click (si no, el tramo inventaría minutos de noche).
   const cutoffMs = Date.parse(endOfProductivityDayIso(open.startedDate))
   const startMs = Date.parse(open.startedAt)
@@ -364,7 +364,7 @@ export async function closeProductivityInterval(
 }
 
 /**
- * Safety net: closes every interval left open on a previous ART day at 23:59:59
+ * Safety net: closes every interval left open on a previous ART day at 17:35
  * of its own start date. `auto_stale` is visible to supervisors on purpose — a
  * forgotten switch is information, not noise to hide.
  */

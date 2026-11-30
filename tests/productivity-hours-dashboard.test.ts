@@ -87,19 +87,19 @@ describe("PM productivity dashboard", () => {
     assert.equal(data.recent[0].id, "ph-2")
   })
 
-  it("clamps a legacy closed interval to the 18:00 cutoff", async () => {
+  it("clamps a legacy closed interval to the 17:35 cutoff", async () => {
     await seedPersonAndMember()
-    // 17:00 → 19:00 ART closed at 22:00Z: the mode ended at the 18:00 cutoff.
+    // 17:00 → 19:00 ART closed at 22:00Z: the mode ended at the 17:35 cutoff.
     await seedInterval("ph-late", "2026-11-18", "2026-11-18T20:00:00.000Z", "2026-11-18T22:00:00.000Z")
     const data = await getPmProductivityDashboard(
       "2026-11-18",
       "2026-11-18",
       new Date("2026-11-18T23:00:00.000Z"),
     )
-    assert.equal(data.totals.declaredSeconds, 60 * 60)
+    assert.equal(data.totals.declaredSeconds, 35 * 60)
     const block = data.people[0].days[0].blocks[0]
-    assert.equal(block.label, "17:00–18:00")
-    assert.equal(block.seconds, 60 * 60)
+    assert.equal(block.label, "17:00–17:35")
+    assert.equal(block.seconds, 35 * 60)
   })
 
   it("counts an open interval up to now and marks the person active", async () => {
@@ -108,16 +108,20 @@ describe("PM productivity dashboard", () => {
       `INSERT INTO productivity_hours
          (id, person_id, started_date, started_at, ended_at, closed_reason, source,
           created_by_user_id, created_at, updated_at, voided_at)
-       VALUES ('ph-open', 'person-g', '2026-11-18', '2026-11-18T20:30:00.000Z', NULL, NULL, 'self',
-               'person:person-g', '2026-11-18T20:30:00.000Z', '2026-11-18T20:30:00.000Z', NULL)`,
+       VALUES ('ph-open', 'person-g', '2026-11-18', '2026-11-18T20:00:00.000Z', NULL, NULL, 'self',
+               'person:person-g', '2026-11-18T20:00:00.000Z', '2026-11-18T20:00:00.000Z', NULL)`,
     )
-    const data = await getPmProductivityDashboard("2026-11-18", "2026-11-18", NOW)
+    const data = await getPmProductivityDashboard(
+      "2026-11-18",
+      "2026-11-18",
+      new Date("2026-11-18T20:20:00.000Z"),
+    )
     assert.equal(data.totals.activeNow, 1)
     assert.equal(data.people[0].active, true)
     assert.equal(data.totals.declaredSeconds, 20 * 60)
   })
 
-  it("an expired open interval paints the 18:00 cutoff, not 'ahora'", async () => {
+  it("an expired open interval paints the 17:35 cutoff, not 'ahora'", async () => {
     await seedPersonAndMember()
     await mutate(
       `INSERT INTO productivity_hours
@@ -132,7 +136,8 @@ describe("PM productivity dashboard", () => {
       new Date("2026-11-18T22:00:00.000Z"),
     )
     const block = data.people[0].days[0].blocks[0]
-    assert.equal(block.label, "17:30–18:00")
+    assert.equal(block.label, "17:30–17:35")
+    assert.equal(block.seconds, 5 * 60)
     assert.equal(block.open, false)
     assert.equal(data.people[0].active, false)
   })

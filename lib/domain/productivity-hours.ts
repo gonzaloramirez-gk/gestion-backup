@@ -102,20 +102,25 @@ export function declaredProductivitySeconds(
 }
 
 /**
- * Corte duro del modo: 18:00 ART.
+ * Corte duro del modo: 17:35 ART.
  *
  * Decisión de producto: las horas de productividad son una ventana de la tarde.
- * Si alguien deja el switch abierto, el tramo se corta a las 18:00 y NUNCA se
+ * Si alguien deja el switch abierto, el tramo se corta a las 17:35 y NUNCA se
  * extiende hasta la noche: un intervalo olvidado no puede inventar horas. El
  * mismo instante se usa para el corte automático, el barrido diario y el clamp
  * de lectura, así los números no dependen de cuándo corre el job.
  */
-export const PRODUCTIVITY_WINDOW_END_HOUR = 18
+export const PRODUCTIVITY_WINDOW_END_HOUR = 17
+export const PRODUCTIVITY_WINDOW_END_MINUTE = 35
 
-/** 18:00:00 ART del día indicado, como timestamp ISO UTC. */
+/** "17:35" — etiqueta única para la UI y los mensajes de error. */
+export const PRODUCTIVITY_WINDOW_END_LABEL = `${String(PRODUCTIVITY_WINDOW_END_HOUR).padStart(2, "0")}:${String(PRODUCTIVITY_WINDOW_END_MINUTE).padStart(2, "0")}`
+
+/** 17:35:00 ART del día indicado, como timestamp ISO UTC. */
 export function endOfProductivityDayIso(date: string): string {
   const hour = String(PRODUCTIVITY_WINDOW_END_HOUR).padStart(2, "0")
-  const ms = argWallClockToEpochMs(`${date} ${hour}:00:00`)
+  const minute = String(PRODUCTIVITY_WINDOW_END_MINUTE).padStart(2, "0")
+  const ms = argWallClockToEpochMs(`${date} ${hour}:${minute}:00`)
   if (ms === null) throw new Error("Fecha inválida para el cierre del día.")
   return new Date(ms).toISOString()
 }

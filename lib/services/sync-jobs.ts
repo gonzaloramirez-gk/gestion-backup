@@ -796,7 +796,7 @@ export const SYNC_TIMER_JOBS: readonly SyncJob[] = [
   {
     // Red de seguridad del switch de horas de productividad (migración 124):
     // cierra los intervalos que quedaron abiertos de un día anterior a las
-    // 23:59:59 ART de SU día, con `auto_stale` (visible para el supervisor).
+    // 17:35 ART de SU día, con `auto_stale` (visible para el supervisor).
     // Sin esto una fila abierta bloquea la próxima activación por el índice
     // único; el repo además lo resuelve al abrir, esto deja el estado limpio.
     // Una vez por día: el primer tick hábil lo corre.

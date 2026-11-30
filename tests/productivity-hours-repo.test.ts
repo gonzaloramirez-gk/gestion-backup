@@ -31,7 +31,7 @@ beforeEach(async () => {
 })
 
 const NOW = new Date("2026-11-18T20:00:00.000Z") // 17:00 ART
-const LATER = new Date("2026-11-18T20:40:00.000Z")
+const LATER = new Date("2026-11-18T20:30:00.000Z") // 17:30 ART
 const NEXT_DAY = new Date("2026-11-19T13:00:00.000Z") // 10:00 ART
 
 async function seedPerson(id: string, email: string): Promise<void> {
@@ -155,11 +155,11 @@ describe("productivity hours repo — intervals", () => {
     const stale = all.find((interval) => interval.id === day1.interval.id)
     assert.ok(stale)
     assert.equal(stale.closedReason, "auto_stale")
-    assert.equal(stale.endedAt, "2026-11-18T21:00:00.000Z")
+    assert.equal(stale.endedAt, "2026-11-18T20:35:00.000Z")
     assert.equal((await listOpenProductivityIntervals()).length, 1)
   })
 
-  it("closes yesterday's open interval at 23:59:59 ART with auto_stale", async () => {
+  it("closes yesterday's open interval at 17:35 ART with auto_stale", async () => {
     await mutate(
       `INSERT INTO productivity_hours
          (id, person_id, started_date, started_at, ended_at, closed_reason, source,
@@ -170,15 +170,15 @@ describe("productivity hours repo — intervals", () => {
     const closed = await closeStaleProductivityIntervals("2026-11-18")
     assert.equal(closed.length, 1)
     assert.equal(closed[0].closedReason, "auto_stale")
-    assert.equal(closed[0].endedAt, "2026-11-17T21:00:00.000Z")
+    assert.equal(closed[0].endedAt, "2026-11-17T20:35:00.000Z")
     assert.equal((await listOpenProductivityIntervals()).length, 0)
   })
 })
 
 describe("productivity cutoff", () => {
-  it("is 21:00 UTC of the same day (18:00 ART, no DST)", () => {
-    assert.equal(endOfProductivityDayIso("2026-11-18"), "2026-11-18T21:00:00.000Z")
-    assert.equal(endOfProductivityDayIso("2026-12-31"), "2026-12-31T21:00:00.000Z")
+  it("is 20:35 UTC of the same day (17:35 ART, no DST)", () => {
+    assert.equal(endOfProductivityDayIso("2026-11-18"), "2026-11-18T20:35:00.000Z")
+    assert.equal(endOfProductivityDayIso("2026-12-31"), "2026-12-31T20:35:00.000Z")
   })
 })
 

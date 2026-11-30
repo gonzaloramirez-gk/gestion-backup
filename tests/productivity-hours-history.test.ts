@@ -1,7 +1,7 @@
 /**
  * Productividad: historial auditable (S7) y resumen por persona/día (S6).
  *
- * Pinned: the audit shows the same seconds the engine counts (18:00 ART clamp),
+ * Pinned: the audit shows the same seconds the engine counts (17:35 ART clamp),
  * the close reason travels, the actor of a self-activation is the person while
  * allowlist changes keep the PM username, and the per-person/day summary only
  * contains days with declared time (no invented rows, no `member:` keys).
@@ -71,30 +71,30 @@ describe("productivity audit history (S7)", () => {
   it("lists activations and closures with duration, reason and actor", async () => {
     await seedRoster()
     await seedInterval("ph-1", "2026-11-17", "2026-11-17T20:00:00.000Z", "2026-11-17T20:30:00.000Z", "user")
-    // 17:00 → 19:30 ART closed late: the audit must clamp at the 18:00 cutoff.
+    // 17:00 → 19:30 ART closed late: the audit must clamp at the 17:35 cutoff.
     await seedInterval("ph-late", "2026-11-18", "2026-11-18T20:00:00.000Z", "2026-11-18T22:30:00.000Z", "user")
 
     const history = await getPmProductivityHistory("2026-11-17", "2026-11-18", NOW)
 
     assert.equal(history.intervals.length, 2)
     assert.equal(history.intervals[0].id, "ph-late")
-    assert.equal(history.intervals[0].seconds, 60 * 60)
-    // El fin visible tambien se clampea al corte de las 18:00 ART: la fila
-    // no puede decir 19:30 y mostrar 60 minutos.
-    assert.equal(history.intervals[0].endedAt, "2026-11-18T21:00:00.000Z")
-    assert.equal(history.intervals[0].effectiveEndedAt, "2026-11-18T21:00:00.000Z")
+    assert.equal(history.intervals[0].seconds, 35 * 60)
+    // El fin visible tambien se clampea al corte de las 17:35 ART: la fila
+    // no puede decir 19:30 y mostrar 35 minutos.
+    assert.equal(history.intervals[0].endedAt, "2026-11-18T20:35:00.000Z")
+    assert.equal(history.intervals[0].effectiveEndedAt, "2026-11-18T20:35:00.000Z")
     assert.equal(history.intervals[0].closedReason, "user")
     assert.equal(history.intervals[0].actorName, "Gonzalo Ramirez")
     assert.equal(history.intervals[1].seconds, 30 * 60)
-    assert.equal(history.totals.declaredSeconds, 90 * 60)
+    assert.equal(history.totals.declaredSeconds, 65 * 60)
     assert.equal(history.totals.activations, 2)
   })
 
   it("counts an open interval up to now and flags expiry only past the cutoff", async () => {
     await seedRoster()
-    await seedInterval("ph-open", "2026-11-18", "2026-11-18T20:30:00.000Z", null, null)
+    await seedInterval("ph-open", "2026-11-18", "2026-11-18T20:00:00.000Z", null, null)
 
-    const live = await getPmProductivityHistory("2026-11-18", "2026-11-18", NOW)
+    const live = await getPmProductivityHistory("2026-11-18", "2026-11-18", new Date("2026-11-18T20:20:00.000Z"))
     assert.equal(live.intervals[0].open, true)
     assert.equal(live.intervals[0].expired, false)
     assert.equal(live.intervals[0].effectiveEndedAt, null)
@@ -104,8 +104,8 @@ describe("productivity audit history (S7)", () => {
     assert.equal(after.intervals[0].open, true)
     assert.equal(after.intervals[0].expired, true)
     assert.equal(after.intervals[0].endedAt, null)
-    assert.equal(after.intervals[0].effectiveEndedAt, "2026-11-18T21:00:00.000Z")
-    assert.equal(after.intervals[0].seconds, 30 * 60)
+    assert.equal(after.intervals[0].effectiveEndedAt, "2026-11-18T20:35:00.000Z")
+    assert.equal(after.intervals[0].seconds, 35 * 60)
   })
 
   it("records allowlist add and revoke with the acting PM", async () => {
@@ -145,7 +145,7 @@ describe("productivity summary by person/day (S6)", () => {
   it("aggregates declared minutes per ART day and ignores member-only keys", async () => {
     await seedRoster()
     await seedInterval("ph-1", "2026-11-17", "2026-11-17T20:00:00.000Z", "2026-11-17T20:30:00.000Z", "user")
-    await seedInterval("ph-2", "2026-11-17", "2026-11-17T20:40:00.000Z", "2026-11-17T20:55:00.000Z", "user")
+    await seedInterval("ph-2", "2026-11-17", "2026-11-17T20:10:00.000Z", "2026-11-17T20:25:00.000Z", "user")
     await seedInterval("ph-3", "2026-11-18", "2026-11-18T20:00:00.000Z", "2026-11-18T20:20:00.000Z", "user")
 
     const summary = await getProductivitySummaryByPersonDay(
@@ -161,7 +161,7 @@ describe("productivity summary by person/day (S6)", () => {
     assert.deepEqual(
       summary["person-g"].days.map((day) => ({ date: day.date, minutes: day.seconds / 60, ranges: day.ranges })),
       [
-        { date: "2026-11-17", minutes: 45, ranges: ["17:00–17:30", "17:40–17:55"] },
+        { date: "2026-11-17", minutes: 45, ranges: ["17:00–17:30", "17:10–17:25"] },
         { date: "2026-11-18", minutes: 20, ranges: ["17:00–17:20"] },
       ],
     )

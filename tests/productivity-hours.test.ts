@@ -17,8 +17,8 @@ import {
 } from "@/lib/domain/productivity-hours"
 
 const MIN = 60_000
-/** Arbitrary UTC anchor: 2026-11-18 18:00 ART (21:00 UTC). */
-const BASE = Date.UTC(2026, 10, 18, 21, 0, 0)
+/** Arbitrary UTC anchor: 2026-11-18 17:35 ART (20:35 UTC). */
+const BASE = Date.UTC(2026, 10, 18, 20, 35, 0)
 
 describe("normalizeProductivityWindows", () => {
   it("orders, merges overlapping and adjacent windows", () => {

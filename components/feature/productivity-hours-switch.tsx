@@ -20,6 +20,7 @@ import { toast } from "sonner"
 
 import { Switch } from "@/components/ui/switch"
 import { toArgTime } from "@/lib/domain/date"
+import { PRODUCTIVITY_WINDOW_END_LABEL } from "@/lib/domain/productivity-hours"
 import { toggleProductivityHoursAction } from "@/lib/actions/productivity-hours"
 import type { ProductivitySwitchState } from "@/lib/services/productivity-hours"
 
@@ -143,7 +144,7 @@ export function ProductivityHoursSwitch({ state }: { state: ProductivitySwitchSt
           <div className="min-w-0">
             <p className="text-sm font-medium text-foreground">Horas de productividad</p>
             {!state.available && !active ? (
-              <p className="text-[11px] text-muted-foreground">Se cierra a las 18:00</p>
+              <p className="text-[11px] text-muted-foreground">Se cierra a las {PRODUCTIVITY_WINDOW_END_LABEL}</p>
             ) : null}
           </div>
           <div className="flex items-center gap-3">

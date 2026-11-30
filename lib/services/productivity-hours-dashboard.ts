@@ -98,7 +98,7 @@ function secondsOf(interval: ProductivityInterval, nowMs: number): number {
   if (!Number.isFinite(from)) return 0
   const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
   const endLimit = Number.isFinite(cutoff) ? cutoff : nowMs
-  // Closed intervals are clamped to the 18:00 cutoff too (legacy rows).
+  // Closed intervals are clamped to the 17:35 cutoff too (legacy rows).
   const to = interval.endedAt
     ? Math.min(Date.parse(interval.endedAt), endLimit)
     : Math.min(nowMs, endLimit)
@@ -131,7 +131,7 @@ function blockOf(interval: ProductivityInterval, nowMs: number): PmProductivityB
   const from = Date.parse(interval.startedAt)
   const dayStartMs = argWallClockToEpochMs(`${interval.startedDate} 00:00:00`)
   if (!Number.isFinite(from) || dayStartMs === null) return null
-  // 18:00 ART cutoff, applied to open AND closed intervals: a legacy row that
+  // 17:35 ART cutoff, applied to open AND closed intervals: a legacy row that
   // ended at 22:00 must not paint (or count) evening minutes.
   const cutoffMs = Date.parse(endOfProductivityDayIso(interval.startedDate))
   const endLimit = Number.isFinite(cutoffMs) ? cutoffMs : nowMs
@@ -141,7 +141,7 @@ function blockOf(interval: ProductivityInterval, nowMs: number): PmProductivityB
   if (!Number.isFinite(to) || to <= from) return null
   const dayMs = 24 * 60 * 60 * 1000
   // Abierto Y todavía dentro de la ventana: "ahora". Abierto pero vencido:
-  // el bloque termina en el corte de las 18:00, no en "ahora".
+  // el bloque termina en el corte de las 17:35, no en "ahora".
   const live = interval.endedAt === null && nowMs < endLimit
   return {
     id: interval.id,
@@ -179,7 +179,7 @@ export async function getPmProductivityDashboard(
   const scopedOpen = open.filter((interval) => intervalInProductivityCell(interval, scope))
 
   const activeMembers = scopedMembers.filter((member) => member.active)
-  // An interval left open past the 18:00 ART cutoff is expired: it must not
+  // An interval left open past the 17:35 ART cutoff is expired: it must not
   // count as "active now" even before the daily job closes the row.
   const liveOpen = scopedOpen.filter((interval) => nowMs < Date.parse(endOfProductivityDayIso(interval.startedDate)))
   const openPersonIds = new Set(liveOpen.map((interval) => interval.personId))

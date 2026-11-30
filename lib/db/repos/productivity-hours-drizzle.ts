@@ -323,7 +323,7 @@ export async function closeProductivityInterval(
   if (!open) return null
   const nowDate = input.now ?? new Date()
   const now = nowDate.toISOString()
-  // Hard 18:00 ART cutoff: a close requested after the window ends at the
+  // Hard 17:35 ART cutoff: a close requested after the window ends at the
   // cutoff, never at the click time (no invented evening minutes).
   const cutoffMs = Date.parse(endOfProductivityDayIso(open.startedDate))
   const startMs = Date.parse(open.startedAt)

@@ -1,6 +1,6 @@
 /**
  * Verifier probes for the T11 independent verification: union subtraction,
- * positional arguments after the merge with `kelsoft/main`, the 18:00 cutoff and
+ * positional arguments after the merge with `kelsoft/main`, the 17:35 cutoff and
  * server-side revalidation.
  *
  * The positional case is the regression guard for the merge: `coverage` is the
@@ -94,8 +94,8 @@ describe("repo + switch (S8/S10/S12)", () => {
     assert.equal((await getProductivitySwitchState("p9", new Date(at("10:30")))).enabled, false)
   })
 
-  it("18:00 ART cutoff: a close after it lands on the cutoff with auto_day_end", async () => {
-    assert.equal(endOfProductivityDayIso("2026-11-18"), "2026-11-18T21:00:00.000Z")
+  it("17:35 ART cutoff: a close after it lands on the cutoff with auto_day_end", async () => {
+    assert.equal(endOfProductivityDayIso("2026-11-18"), "2026-11-18T20:35:00.000Z")
     await seedPerson("p3", "p3@x.com")
     await addProductivityMember({ email: "p3@x.com", actorUserId: "user-pm", now: new Date(at("10:00")) })
     await openProductivityInterval({ personId: "p3", actorUserId: "person:p3", now: new Date(at("17:30")) })
@@ -106,6 +106,6 @@ describe("repo + switch (S8/S10/S12)", () => {
       now: new Date(at("19:30")),
     })
     assert.equal(closed?.closedReason, "auto_day_end")
-    assert.equal(closed?.endedAt, "2026-11-18T21:00:00.000Z")
+    assert.equal(closed?.endedAt, "2026-11-18T20:35:00.000Z")
   })
 })

@@ -1,7 +1,7 @@
 /**
  * Daily safety net for the productivity switch (P2).
  *
- * The job closes intervals left open on a PREVIOUS ART day at 23:59:59 of their
+ * The job closes intervals left open on a PREVIOUS ART day at 17:35 of their
  * own day (reason `auto_stale`), and must leave today's open interval alone.
  */
 import assert from "node:assert/strict"
@@ -60,7 +60,7 @@ describe("productivity-stale job", () => {
       "SELECT ended_at, closed_reason FROM productivity_hours WHERE id = 'ph-prev'",
     )
     assert.equal(rows[0].closed_reason, "auto_stale")
-    assert.equal(rows[0].ended_at, "2026-11-17T21:00:00.000Z")
+    assert.equal(rows[0].ended_at, "2026-11-17T20:35:00.000Z")
 
     // In-app to the cell supervisor + the PM role, no Slack DM.
     const notifications = await query<{ unique_key: string }>(

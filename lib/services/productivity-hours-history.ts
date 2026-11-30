@@ -9,7 +9,7 @@
  *   without opening the day dialog.
  *
  * Nothing is persisted here: intervals are a handful of rows per day, and the
- * same 23:59:59/18:00 ART clamp the engine uses is applied on read, so the
+ * same 17:35 ART clamp the engine uses is applied on read, so the
  * audit can never disagree with the numbers the engine reports.
  */
 import { toArgDate, toArgTime } from "@/lib/domain/date"
@@ -41,7 +41,7 @@ export type ProductivityHistoryInterval = {
   startedAt: string
   endedAt: string | null
   /**
-   * Fin visible para el tramo: el cierre clampeado a 18:00 ART, o el corte
+   * Fin visible para el tramo: el cierre clampeado a 17:35 ART, o el corte
    * cuando quedó abierto y ya venció. null = abierto y todavía en curso.
    */
   effectiveEndedAt: string | null
@@ -192,8 +192,9 @@ export async function getPmProductivityHistory(
       const entry = rosterByPerson.get(interval.personId)
       const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
       const open = interval.endedAt === null
-      // El historial muestra el fin EFECTIVO (18:00 ART), no el timestamp del
-      // barrido `auto_stale` (23:59:59). Si no, la fila contradice la duración
+      // El historial muestra el fin EFECTIVO (17:35 ART), no el timestamp del
+      // barrido `auto_stale` (a la misma hora del día siguiente). Si no, la fila
+      // contradice la duración.
       // que ya calcula `intervalSeconds` con el mismo clamp.
       const rawEnd = interval.endedAt ? Date.parse(interval.endedAt) : null
       const effectiveEnd =

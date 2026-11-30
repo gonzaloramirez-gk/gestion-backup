@@ -19,7 +19,7 @@ import {
 import { resetDb, testDb } from "./helpers/db"
 
 const NOW = new Date("2026-11-18T20:00:00.000Z") // 17:00 ART
-const LATER = new Date("2026-11-18T20:45:00.000Z")
+const LATER = new Date("2026-11-18T20:30:00.000Z") // 17:30 ART
 
 async function seedWorld(): Promise<void> {
   await mutate(
@@ -74,7 +74,7 @@ describe("productivity hours switch", () => {
     const state = await getProductivitySwitchState("person-g", LATER)
     assert.equal(state.active, true)
     assert.equal(state.startedAt, NOW.toISOString())
-    assert.equal(state.todaySeconds, 45 * 60)
+    assert.equal(state.todaySeconds, 30 * 60)
 
     const rows = await notificationRows()
     assert.equal(rows.length, 2) // supervisor + pm role
@@ -96,7 +96,7 @@ describe("productivity hours switch", () => {
     assert.equal(rows.length, 4) // 2 started + 2 ended
     const ended = rows.filter((row) => row.unique_key.includes(":ended:"))
     assert.equal(ended.length, 2)
-    assert.ok(ended.every((row) => row.metadata.includes('"minutes":45')))
+    assert.ok(ended.every((row) => row.metadata.includes('"minutes":30')))
   })
 
   it("is idempotent: a second activation does not notify again", async () => {
@@ -106,11 +106,11 @@ describe("productivity hours switch", () => {
     assert.equal((await notificationRows()).length, 2)
   })
 
-  it("refuses activation at or after the 18:00 cutoff", async () => {
+  it("refuses activation at or after the 17:35 cutoff", async () => {
     await seedWorld()
-    const result = await activateProductivityHours("person-g", new Date("2026-11-18T21:00:00.000Z")) // 18:00 ART
+    const result = await activateProductivityHours("person-g", new Date("2026-11-18T20:35:00.000Z")) // 17:35 ART
     assert.equal(result.ok, false)
-    assert.match(result.ok ? "" : result.error, /18:00/)
+    assert.match(result.ok ? "" : result.error, /17:35/)
   })
 
   it("does not report an open interval past the cutoff as active", async () => {
@@ -119,7 +119,7 @@ describe("productivity hours switch", () => {
     const late = await getProductivitySwitchState("person-g", new Date("2026-11-18T22:00:00.000Z")) // 19:00 ART
     assert.equal(late.active, false)
     assert.equal(late.available, false)
-    assert.equal(late.todaySeconds, 60 * 60) // 17:00 → 18:00, no evening minutes
+    assert.equal(late.todaySeconds, 35 * 60) // 17:00 → 17:35, no evening minutes
   })
 
   it("refuses a person outside the list without writing anything", async () => {

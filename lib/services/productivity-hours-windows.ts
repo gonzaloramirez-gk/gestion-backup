@@ -7,7 +7,7 @@
  * instead of re-deriving the rule: a second conversion is how two engines start
  * disagreeing.
  *
- * An open interval counts up to `now`, clamped to 23:59:59 ART of its own day:
+ * An open interval counts up to `now`, clamped to 17:35 ART of its own day:
  * the live views reflect the mode the moment it is switched on, and the day
  * boundary is never crossed.
  */
@@ -38,7 +38,7 @@ export async function loadProductivityWindowsByPersonDay(
     const cutoffMs = Date.parse(endOfProductivityDayIso(interval.startedDate))
     const endMs = Number.isFinite(cutoffMs) ? cutoffMs : nowMs
     // A closed interval is ALSO clamped to the cutoff: legacy rows closed after
-    // 18:00 must not count invented evening minutes.
+    // 17:35 must not count invented evening minutes.
     const toMs = interval.endedAt
       ? Math.min(Date.parse(interval.endedAt), endMs)
       : Math.min(nowMs, endMs)

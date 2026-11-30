@@ -122,6 +122,18 @@ describe("productivity audit history (S7)", () => {
     )
     assert.equal(history.members[0].personName, "Gonzalo Ramirez")
   })
+
+  it("filtra el historial por célula", async () => {
+    await seedRoster()
+    await seedInterval("ph-cell", "2026-11-18", "2026-11-18T20:00:00.000Z", "2026-11-18T20:30:00.000Z", "user")
+
+    const own = await getPmProductivityHistory("2026-11-18", "2026-11-18", NOW, "5")
+    assert.equal(own.intervals.length, 1)
+
+    const other = await getPmProductivityHistory("2026-11-18", "2026-11-18", NOW, "Otra")
+    assert.equal(other.intervals.length, 0)
+    assert.equal(other.members.length, 0)
+  })
 })
 
 describe("productivity summary by person/day (S6)", () => {

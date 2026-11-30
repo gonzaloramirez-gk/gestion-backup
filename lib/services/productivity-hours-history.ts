@@ -16,6 +16,11 @@ import { toArgDate, toArgTime } from "@/lib/domain/date"
 import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
+  intervalInProductivityCell,
+  memberInProductivityCell,
+  productivityCellScope,
+} from "./productivity-hours-scope"
+import {
   listProductivityIntervalsByDateRange,
   listProductivityMembers,
 } from "@/lib/db/repos/productivity-hours-switch"
@@ -151,6 +156,7 @@ export async function getPmProductivityHistory(
   desde: string,
   hasta: string,
   now: Date = new Date(),
+  celula?: string | null,
 ): Promise<PmProductivityHistory> {
   const nowMs = now.getTime()
   const [intervals, members, roster] = await Promise.all([
@@ -158,14 +164,20 @@ export async function getPmProductivityHistory(
     listProductivityMembers(true),
     listMembersGlobalWithPerson(),
   ])
+  const scope = productivityCellScope(roster, celula)
+  const scopedRoster = scope?.roster ?? roster
+  const scopedMembers = members.filter((member) => memberInProductivityCell(member, scope))
+  const scopedIntervals = intervals.filter((interval) => intervalInProductivityCell(interval, scope))
   const rosterByPerson = new Map(
-    roster.filter((member) => member.personId).map((member) => [member.personId as string, member]),
+    scopedRoster
+      .filter((member) => member.personId)
+      .map((member) => [member.personId as string, member]),
   )
 
   const actorIds = [
-    ...intervals.map((interval) => interval.createdByUserId),
-    ...members.map((member) => member.addedByUserId),
-    ...members.map((member) => member.revokedByUserId).filter((id): id is string => Boolean(id)),
+    ...scopedIntervals.map((interval) => interval.createdByUserId),
+    ...scopedMembers.map((member) => member.addedByUserId),
+    ...scopedMembers.map((member) => member.revokedByUserId).filter((id): id is string => Boolean(id)),
   ]
   const personNames = new Map(
     [...rosterByPerson.entries()].map(([personId, entry]) => [
@@ -175,7 +187,7 @@ export async function getPmProductivityHistory(
   )
   const actorNames = await resolveActorNames(actorIds, personNames)
 
-  const historyIntervals: ProductivityHistoryInterval[] = intervals
+  const historyIntervals: ProductivityHistoryInterval[] = scopedIntervals
     .map((interval) => {
       const entry = rosterByPerson.get(interval.personId)
       const cutoff = Date.parse(endOfProductivityDayIso(interval.startedDate))
@@ -216,7 +228,7 @@ export async function getPmProductivityHistory(
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
 
   const memberEvents: ProductivityHistoryMemberEvent[] = []
-  for (const member of members) {
+  for (const member of scopedMembers) {
     const entry = member.personId ? rosterByPerson.get(member.personId) : undefined
     const personName = entry?.displayName ?? entry?.name ?? null
     if (member.addedAt) {

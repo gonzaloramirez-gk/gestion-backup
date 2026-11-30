@@ -12,6 +12,11 @@ import { argWallClockToEpochMs } from "@/lib/domain/date"
 import { endOfProductivityDayIso } from "@/lib/domain/productivity-hours"
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch"
 import {
+  intervalInProductivityCell,
+  memberInProductivityCell,
+  productivityCellScope,
+} from "./productivity-hours-scope"
+import {
   listOpenProductivityIntervals,
   listProductivityIntervalsByDateRange,
   listProductivityMembers,
@@ -154,6 +159,7 @@ export async function getPmProductivityDashboard(
   desde: string,
   hasta: string,
   now: Date = new Date(),
+  celula?: string | null,
 ): Promise<PmProductivityDashboard> {
   const nowMs = now.getTime()
   const today = toArgDate(now.toISOString())
@@ -163,18 +169,25 @@ export async function getPmProductivityDashboard(
     listOpenProductivityIntervals(),
   ])
   const roster = await listMembersGlobalWithPerson()
-  const rosterByPerson = new Map(roster.filter((m) => m.personId).map((m) => [m.personId as string, m]))
+  const scope = productivityCellScope(roster, celula)
+  const scopedRoster = scope?.roster ?? roster
+  const rosterByPerson = new Map(
+    scopedRoster.filter((m) => m.personId).map((m) => [m.personId as string, m]),
+  )
+  const scopedMembers = members.filter((member) => memberInProductivityCell(member, scope))
+  const scopedIntervals = intervals.filter((interval) => intervalInProductivityCell(interval, scope))
+  const scopedOpen = open.filter((interval) => intervalInProductivityCell(interval, scope))
 
-  const activeMembers = members.filter((member) => member.active)
+  const activeMembers = scopedMembers.filter((member) => member.active)
   // An interval left open past the 18:00 ART cutoff is expired: it must not
   // count as "active now" even before the daily job closes the row.
-  const liveOpen = open.filter((interval) => nowMs < Date.parse(endOfProductivityDayIso(interval.startedDate)))
+  const liveOpen = scopedOpen.filter((interval) => nowMs < Date.parse(endOfProductivityDayIso(interval.startedDate)))
   const openPersonIds = new Set(liveOpen.map((interval) => interval.personId))
   const dates = eachDateInRange(desde, hasta)
   const days = dates.map((date) => ({ date, ...dayMeta(date, today) }))
 
   const intervalsByPerson = new Map<string, ProductivityInterval[]>()
-  for (const interval of intervals) {
+  for (const interval of scopedIntervals) {
     const list = intervalsByPerson.get(interval.personId)
     if (list) list.push(interval)
     else intervalsByPerson.set(interval.personId, [interval])
@@ -186,7 +199,7 @@ export async function getPmProductivityDashboard(
   let declaredSeconds = 0
   let todaySeconds = 0
 
-  for (const interval of intervals) {
+  for (const interval of scopedIntervals) {
     const seconds = secondsOf(interval, nowMs)
     if (perDayMap.has(interval.startedDate)) {
       perDayMap.set(interval.startedDate, (perDayMap.get(interval.startedDate) ?? 0) + seconds)
@@ -244,7 +257,7 @@ export async function getPmProductivityDashboard(
       .map((member) => member.personId as string),
   )
 
-  const recent: PmProductivityEvent[] = [...intervals]
+  const recent: PmProductivityEvent[] = [...scopedIntervals]
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .slice(0, 8)
     .map((interval) => {
@@ -266,10 +279,10 @@ export async function getPmProductivityDashboard(
     totals: {
       enabled: activeMembers.length,
       activeNow: liveOpen.length,
-      activations: intervals.length,
+      activations: scopedIntervals.length,
       declaredSeconds,
       todaySeconds,
-      avgSeconds: intervals.length > 0 ? Math.round(declaredSeconds / intervals.length) : 0,
+      avgSeconds: scopedIntervals.length > 0 ? Math.round(declaredSeconds / scopedIntervals.length) : 0,
       adopters: adopterIds.size,
       adoptionPct: activeMembers.length > 0 ? Math.round((adopterIds.size / activeMembers.length) * 100) : 0,
     },

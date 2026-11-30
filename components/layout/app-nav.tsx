@@ -50,6 +50,7 @@ const NAV_ITEMS = [
   { href: "/asistencias", label: "Asistencias", icon: FingerprintIcon },
   { href: "/seguimiento", label: "Iniciativas", icon: CheckSquareIcon },
   { href: "/members", label: "Miembros", icon: UsersIcon },
+  { href: "/horas-productividad", label: "Productividad", icon: ClockIcon },
   { href: "/tracking", label: "Seguimiento", icon: MessageSquareTextIcon },
   { href: "/boards", label: "Pizarras", icon: LayoutGridIcon },
   { href: "/calendar", label: "Calendario", icon: CalendarDaysIcon },
@@ -61,7 +62,7 @@ const NAV_ITEMS = [
 const PM_NAV_ITEMS = [
   { href: "/pm", label: "Dashboard", icon: LayoutDashboardIcon, exact: true },
   { href: "/pm/actividad", label: "Actividad", icon: ActivityIcon },
-  { href: "/pm/horas-productividad", label: "Horas de productividad", icon: ClockIcon },
+  { href: "/pm/horas-productividad", label: "Productividad", icon: ClockIcon },
   { href: "/pm/accesos", label: "Accesos", icon: FingerprintIcon },
   // /pm/seguimiento es la vista ÚNICA de iniciativas del PM: ahí están TODAS
   // (Sheets + plataforma) — /tasks queda fuera del nav del PM.
@@ -146,8 +147,8 @@ function PmNavItem({
       title={item.label}
       whileTap={{ scale: 0.95 }}
       className={cn(
-        "relative isolate flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2",
-        "text-sm font-medium tracking-tight outline-none",
+        "relative isolate flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5",
+        "text-[13px] font-medium tracking-tight outline-none",
         "transition-colors duration-200",
         // Hover y foco comparten la MISMA micro-interacción (spec R-navbar).
         "hover:bg-foreground/5 hover:text-foreground",
@@ -162,8 +163,8 @@ function PmNavItem({
           transition={{ type: "spring", stiffness: 420, damping: 34 }}
         />
       ) : null}
-      <item.icon className="size-4" aria-hidden="true" />
-      <span className="hidden md:inline">{item.label}</span>
+      <item.icon className="size-3.5" aria-hidden="true" />
+      <span className="hidden xl:inline">{item.label}</span>
     </MotionLink>
   )
 }
@@ -187,8 +188,8 @@ function CellsMenu({ celulas }: { celulas: NavCelula[] }) {
       <DropdownMenuTrigger
         aria-label={active ? `Célula ${triggerLabel}` : "Ver células"}
         className={cn(
-          "relative isolate flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 outline-none",
-          "text-sm font-medium tracking-tight transition-colors duration-200",
+          "relative isolate flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 outline-none",
+          "text-[13px] font-medium tracking-tight transition-colors duration-200",
           "hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground",
           "data-[popup-open]:bg-foreground/5 data-[popup-open]:text-foreground",
           active ? "text-foreground" : "text-muted-foreground",
@@ -201,8 +202,8 @@ function CellsMenu({ celulas }: { celulas: NavCelula[] }) {
             transition={{ type: "spring", stiffness: 420, damping: 34 }}
           />
         ) : null}
-        <LayoutGridIcon className="size-4" aria-hidden="true" />
-        <span className="hidden md:inline">{triggerLabel}</span>
+        <LayoutGridIcon className="size-3.5" aria-hidden="true" />
+        <span className="hidden xl:inline">{triggerLabel}</span>
         <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
       </DropdownMenuTrigger>
 
@@ -286,14 +287,14 @@ function MembersMenu() {
         aria-current={active ? "page" : undefined}
         title="Miembros"
         className={cn(
-          "flex shrink-0 items-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium transition-all duration-200 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground active:scale-95 md:px-2.5",
+          "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1.5 text-[13px] font-medium transition-all duration-200 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground active:scale-95 xl:px-2",
           active
             ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
             : "text-muted-foreground",
         )}
       >
-        <UsersIcon className="size-4" aria-hidden="true" />
-        <span className="hidden md:inline">Miembros</span>
+        <UsersIcon className="size-3.5" aria-hidden="true" />
+        <span className="hidden 2xl:inline">Miembros</span>
         <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
       </DropdownMenuTrigger>
 
@@ -365,8 +366,8 @@ function PmSeguimientoMenu() {
         aria-current={active ? "page" : undefined}
         title="Iniciativas"
         className={cn(
-          "relative isolate flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 outline-none",
-          "text-sm font-medium tracking-tight transition-colors duration-200",
+          "relative isolate flex shrink-0 items-center gap-1 rounded-full px-2 py-1.5 outline-none",
+          "text-[13px] font-medium tracking-tight transition-colors duration-200",
           "hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground",
           "data-[popup-open]:bg-foreground/5 data-[popup-open]:text-foreground",
           active ? "text-foreground" : "text-muted-foreground",
@@ -379,8 +380,8 @@ function PmSeguimientoMenu() {
             transition={{ type: "spring", stiffness: 420, damping: 34 }}
           />
         ) : null}
-        <CheckSquareIcon className="size-4" aria-hidden="true" />
-        <span className="hidden md:inline">Iniciativas</span>
+        <CheckSquareIcon className="size-3.5" aria-hidden="true" />
+        <span className="hidden xl:inline">Iniciativas</span>
         <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
       </DropdownMenuTrigger>
 
@@ -518,17 +519,17 @@ export function AppNav({
     <header className="sticky top-3 z-40 mx-auto w-full max-w-screen-2xl px-3 sm:px-4">
       <nav
         aria-label="Navegación principal"
-        className="flex min-w-0 flex-nowrap items-center justify-center gap-0.5 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-2 py-2.5 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-1 sm:px-3 sm:py-3"
+        className="flex min-w-0 flex-nowrap items-center justify-center gap-0 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-1.5 py-2 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-0.5 sm:px-2 sm:py-2.5"
       >
         {/* Spacer izquierdo: equilibra el cluster de usuario para centrar el raíl con márgenes iguales. */}
         <div aria-hidden="true" className="min-w-0 flex-1" />
         <div
           className={cn(
-            "mx-auto flex min-w-0 flex-nowrap items-center justify-center-safe gap-0.5 overflow-x-auto whitespace-nowrap px-2 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-1 sm:px-2 [&::-webkit-scrollbar]:hidden",
+            "mx-auto flex min-w-0 flex-nowrap items-center justify-center-safe gap-0 overflow-x-auto whitespace-nowrap px-1 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-0.5 sm:px-1.5 [&::-webkit-scrollbar]:hidden",
             // PM: raíl corto, mismo centrado con un poco más de aire.
             // justify-center-safe: centrado en desktop + mobile, pero sin
             // recortar la izquierda cuando el raíl desborda (scroll).
-            role === "pm" ? "gap-1 sm:gap-1.5" : "",
+            role === "pm" ? "gap-0.5 sm:gap-1" : "",
           )}
         >
           {items.map((item) => {
@@ -552,13 +553,13 @@ export function AppNav({
                 aria-current={active ? "page" : undefined}
                 title={item.label}
                 className={cn(
-                  "flex shrink-0 items-center gap-1.5 rounded-full px-2 py-2 text-sm font-medium text-muted-foreground transition-all duration-200 hover:bg-foreground/5 hover:text-foreground active:scale-95 md:px-2.5",
+                  "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-all duration-200 hover:bg-foreground/5 hover:text-foreground active:scale-95 xl:px-2",
                   active &&
                     "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background",
                 )}
               >
-                <item.icon className="size-4" aria-hidden="true" />
-                <span className="hidden md:inline">{item.label}</span>
+                <item.icon className="size-3.5" aria-hidden="true" />
+                <span className="hidden 2xl:inline">{item.label}</span>
               </Link>
             )
           })}
@@ -580,13 +581,13 @@ export function AppNav({
             aria-current={guardiasActive ? "page" : undefined}
             title={GUARDIAS_ITEM.label}
             className={cn(
-              "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+              "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
               guardiasActive
                 ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <GuardiasIcon className="size-4" aria-hidden="true" />
+            <GuardiasIcon className="size-3.5" aria-hidden="true" />
           </Link>
           <Link
             href={CAPTCHA_ITEM.href}
@@ -595,13 +596,13 @@ export function AppNav({
             aria-current={captchasActive ? "page" : undefined}
             title={CAPTCHA_ITEM.label}
             className={cn(
-              "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+              "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
               captchasActive
                 ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <CaptchaIcon className="size-4" aria-hidden="true" />
+            <CaptchaIcon className="size-3.5" aria-hidden="true" />
           </Link>
           {isStaffRole(role) ? (
             <Link
@@ -611,13 +612,13 @@ export function AppNav({
               aria-current={wordleActive ? "page" : undefined}
               title={WORDLE_ITEM.label}
               className={cn(
-                "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+                "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
                 wordleActive
                   ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <WordleIcon className="size-4" aria-hidden="true" />
+              <WordleIcon className="size-3.5" aria-hidden="true" />
             </Link>
           ) : null}
           <NotificationBell />

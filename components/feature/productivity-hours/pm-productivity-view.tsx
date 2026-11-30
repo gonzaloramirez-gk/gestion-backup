@@ -45,7 +45,14 @@ function shortDate(iso: string): string {
   });
 }
 
-export function PmProductivityView({ data }: { data: PmProductivityDashboard }) {
+export function PmProductivityView({
+  data,
+  readOnly = false,
+}: {
+  data: PmProductivityDashboard;
+  /** Supervisor: misma vista, sin alta/baja de la lista (la gestiona el PM). */
+  readOnly?: boolean;
+}) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [pending, startTransition] = useTransition();
@@ -247,27 +254,31 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
       <section className="rounded-xl border border-border/70 bg-card p-4">
         <h3 className="text-sm font-semibold text-foreground">Lista de habilitados</h3>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Solo estas personas ven el switch en mis tareas. Dar de baja cierra su intervalo abierto y conserva el historial.
+          {readOnly
+            ? "Personas habilitadas por el PM en tu célula. La gestión de la lista la hace el PM."
+            : "Solo estas personas ven el switch en mis tareas. Dar de baja cierra su intervalo abierto y conserva el historial."}
         </p>
-        <form
-          className="mt-3 flex flex-wrap items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            add();
-          }}
-        >
-          <Input
-            type="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="gonzalo.ramirez@grupokelsoft.com"
-            aria-label="Email corporativo a habilitar"
-            className="w-full sm:max-w-sm"
-          />
-          <Button type="submit" size="sm" disabled={pending || email.trim() === ""}>
-            Habilitar
-          </Button>
-        </form>
+        {readOnly ? null : (
+          <form
+            className="mt-3 flex flex-wrap items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              add();
+            }}
+          >
+            <Input
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="gonzalo.ramirez@grupokelsoft.com"
+              aria-label="Email corporativo a habilitar"
+              className="w-full sm:max-w-sm"
+            />
+            <Button type="submit" size="sm" disabled={pending || email.trim() === ""}>
+              Habilitar
+            </Button>
+          </form>
+        )}
 
         {data.people.length === 0 ? (
           <p className="mt-4 text-sm text-muted-foreground">Todavía no hay nadie habilitado.</p>
@@ -295,15 +306,17 @@ export function PmProductivityView({ data }: { data: PmProductivityDashboard }) 
                   >
                     {person.active ? "Activo" : "—"}
                   </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={pending}
-                    onClick={() => revoke({ id: person.id, email: person.email })}
-                  >
-                    Dar de baja
-                  </Button>
+                  {readOnly ? null : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => revoke({ id: person.id, email: person.email })}
+                    >
+                      Dar de baja
+                    </Button>
+                  )}
                 </div>
               </li>
             ))}

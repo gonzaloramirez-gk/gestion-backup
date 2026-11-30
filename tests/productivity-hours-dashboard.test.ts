@@ -136,5 +136,26 @@ describe("PM productivity dashboard", () => {
     assert.equal(block.open, false)
     assert.equal(data.people[0].active, false)
   })
+
+  it("filtra por célula: el supervisor ve solo su gente", async () => {
+    await seedPersonAndMember()
+    await seedInterval(
+      "ph-cell",
+      "2026-11-18",
+      "2026-11-18T20:00:00.000Z",
+      "2026-11-18T20:30:00.000Z",
+    )
+
+    const own = await getPmProductivityDashboard("2026-11-18", "2026-11-18", NOW, "5")
+    assert.equal(own.totals.enabled, 1)
+    assert.equal(own.totals.activations, 1)
+    assert.equal(own.people.length, 1)
+    assert.equal(own.people[0].celula, "5")
+
+    const other = await getPmProductivityDashboard("2026-11-18", "2026-11-18", NOW, "Otra")
+    assert.equal(other.totals.enabled, 0)
+    assert.equal(other.totals.activations, 0)
+    assert.deepEqual(other.people, [])
+  })
 })
 

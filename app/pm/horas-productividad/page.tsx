@@ -62,6 +62,7 @@ export default async function PmProductivityPage({ searchParams }: Props) {
           <Link
             key={entry.id}
             href={tabHref(entry.id)}
+            prefetch={false}
             className={
               entry.id === tab
                 ? "rounded-full bg-foreground px-3 py-1 text-xs font-semibold text-background"

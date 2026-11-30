@@ -1571,7 +1571,7 @@ function expandSessionPieces<
   return out
 }
 
-export function buildNetGaps(
+function computeBuildNetGaps(
   sortedInput: ReadonlyArray<NetGapInput>,
   opts?: BuildNetGapsOptions,
 ): BuildNetGapsResult {
@@ -2029,6 +2029,46 @@ export function buildNetGaps(
     coverageHits,
     intraExcess,
   }
+}
+
+const BUILD_NET_GAPS_CACHE_MAX = 200
+const buildNetGapsCache = new Map<string, BuildNetGapsResult>()
+
+function buildNetGapsCacheKey(
+  sortedInput: ReadonlyArray<NetGapInput>,
+  opts?: BuildNetGapsOptions,
+): string {
+  const intervals = [...sortedInput]
+    .map((item) => `${item.startMs}:${item.endMs}:${item.key ?? ''}:${item.initiativeName ?? ''}:${item.intraToleranceSeconds ?? ''}:${item.source ?? ''}`)
+    .sort()
+    .join('|')
+  const optsKey = [
+    opts?.thresholdSeconds ?? '',
+    opts?.selfThresholdSeconds ?? '',
+    opts?.intraToleranceSeconds ?? '',
+    opts?.date ?? '',
+    opts?.justifiedKeys ? [...opts.justifiedKeys].sort().join(',') : '',
+    opts?.coverage?.map((c) => `${c.startMs}-${c.endMs}`).join(',') ?? '',
+    opts?.busy?.map((b) => `${b.fromMs}-${b.toMs}`).join(',') ?? '',
+    opts?.productivity?.map((p) => `${p.fromMs}-${p.toMs}`).join(',') ?? '',
+  ].join('|')
+  return intervals + '||' + optsKey
+}
+
+export function buildNetGaps(
+  sortedInput: ReadonlyArray<NetGapInput>,
+  opts?: BuildNetGapsOptions,
+): BuildNetGapsResult {
+  const key = buildNetGapsCacheKey(sortedInput, opts)
+  const cached = buildNetGapsCache.get(key)
+  if (cached) return cached
+  const result = computeBuildNetGaps(sortedInput, opts)
+  if (buildNetGapsCache.size >= BUILD_NET_GAPS_CACHE_MAX) {
+    const first = buildNetGapsCache.keys().next().value
+    if (first !== undefined) buildNetGapsCache.delete(first)
+  }
+  buildNetGapsCache.set(key, result)
+  return result
 }
 
 export type DayTimeline = {

@@ -19,7 +19,7 @@ import { buildRoster, groupRosterByCelula } from "@/lib/domain/pm-matcheadores";
 import { getPersonById } from "@/lib/db/repos/people";
 import { deleteMembersByPersonId, listMembersByPersonIds } from "@/lib/db/repos/members";
 import { insertTimeOff, listSanctionsCovering, listSanctionsUpTo } from "@/lib/db/repos/timeoff";
-import { parseSanctionInput } from "@/app/api/pm/sanciones/route";
+import { parseSanctionInput } from "@/lib/services/pm-api";
 import { resetDb, testDb } from "./helpers/db";
 
 let db: Client;

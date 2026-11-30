@@ -11,37 +11,11 @@
 import { revalidatePath } from "next/cache"
 
 import { requirePm } from "@/lib/auth-guard"
-import { parseReprimandFields, type ReprimandFields } from "@/lib/domain/reprimands"
 import { createReprimandForPerson } from "@/lib/services/reprimands"
+import { parseApercibimientoInput } from "@/lib/services/pm-api"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
-
-export type ApercibimientoInput = ReprimandFields & {
-  personId: string
-}
-
-/**
- * Valida un body de apercibimiento (pure, auth-free seam para tests).
- * Requeridos: personId, fecha ISO y motivo no vacío (≤500).
- */
-export function parseApercibimientoInput(
-  body: unknown,
-): { ok: true; value: ApercibimientoInput } | { ok: false; error: string } {
-  if (typeof body !== "object" || body === null) {
-    return { ok: false, error: "Cuerpo inválido: se esperaba un objeto JSON." }
-  }
-  const record = body as Record<string, unknown>
-  const personId = typeof record.personId === "string" ? record.personId.trim() : ""
-  if (!personId) {
-    return { ok: false, error: "Persona requerida." }
-  }
-  const fields = parseReprimandFields({ date: record.date, note: record.note })
-  if (!fields.ok) {
-    return fields
-  }
-  return { ok: true, value: { personId, ...fields.value } }
-}
 
 export async function POST(request: Request): Promise<Response> {
   const parsed = parseApercibimientoInput(await request.json().catch(() => null))

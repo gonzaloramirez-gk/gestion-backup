@@ -28,7 +28,7 @@ import {
   updateReprimandForMember,
 } from "@/lib/services/reprimands"
 import { assertNoneSanctioned, isPersonSanctionedOn } from "@/lib/services/timeoff"
-import { parseApercibimientoInput } from "@/app/api/pm/apercibimientos/route"
+import { parseApercibimientoInput } from "@/lib/services/pm-api"
 import { PATCH } from "@/app/api/pm/apercibimientos/[id]/route"
 import { resetDb, testDb } from "./helpers/db"
 

@@ -22,7 +22,8 @@ import { insertLog, updateLocation } from "@/lib/db/repos/login-logs"
 import { insertSheetRows } from "@/lib/db/repos/task-sheets"
 import { createAttendanceJustification } from "@/lib/db/repos/attendance-justifications"
 import { addDays, toArgWeekday, todayISO } from "@/lib/domain/date"
-import { GET, getLicensesWeek, parseLicensesWeekOffset, resolveLicensesWeekStart } from "@/app/api/pm/licenses-week/route"
+import { GET } from "@/app/api/pm/licenses-week/route"
+import { getLicensesWeek, parseLicensesWeekOffset, resolveLicensesWeekStart } from "@/lib/services/pm-api"
 import { resetDb, testDb } from "./helpers/db"
 
 let db: Client

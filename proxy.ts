@@ -52,6 +52,18 @@ function isMobileOrTablet(request: NextRequest): boolean {
   return isMobileOrTabletDevice(request.headers.get("user-agent") ?? "", request.headers.get("sec-ch-ua-mobile"))
 }
 
+/**
+ * Pasa el pathname al layout raíz para elegir el shell por RUTA, no por la
+ * mera existencia de `person_session`: un staff con doble sesión (staff +
+ * persona) debe ver el shell de staff fuera de /mis-tareas y el de empleado
+ * dentro. Sin este header, `person_session` ganaría en todas las páginas.
+ */
+function nextWithPath(request: NextRequest): NextResponse {
+  const headers = new Headers(request.headers)
+  headers.set("x-pathname", request.nextUrl.pathname)
+  return NextResponse.next({ request: { headers } })
+}
+
 export function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname
 
@@ -60,12 +72,12 @@ export function proxy(request: NextRequest) {
   // or to /dispositivo-no-soportado) — the route answers 401/403/200
   // JSON itself. Other methods on this path keep the normal gates.
   if (request.method === "POST" && pathname === "/api/ingest/sheets") {
-    return NextResponse.next()
+    return nextWithPath(request)
   }
 
   // Página del bloqueo: pública y exenta del propio bloqueo (sin loop).
   if (pathname === "/dispositivo-no-soportado") {
-    return NextResponse.next()
+    return nextWithPath(request)
   }
   // Solo /mis-tareas sigue bloqueado en teléfono/tablet (Mis tareas es
   // desktop-only). El resto (login, OAuth, dashboards de supervisor y PM)
@@ -110,10 +122,10 @@ export function proxy(request: NextRequest) {
   const isMisTareas = pathname.startsWith("/mis-tareas")
   // Person area: login page public; the rest needs a person session.
   if (isMisTareasLogin) {
-    return NextResponse.next()
+    return nextWithPath(request)
   }
   if (isWordleApi) {
-    if (personSession || session) return NextResponse.next()
+    if (personSession || session) return nextWithPath(request)
     return NextResponse.redirect(new URL("/login", getAppUrl() ?? request.url))
   }
   if (isMisTareas || isPersonApi) {
@@ -122,7 +134,7 @@ export function proxy(request: NextRequest) {
     if (!personSession) {
       return NextResponse.redirect(new URL("/mis-tareas/login", getAppUrl() ?? request.url))
     }
-    return NextResponse.next()
+    return nextWithPath(request)
   }
 
   // Landing por rol (2026-11-26): un empleado con person_session que entra a
@@ -150,7 +162,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/", getAppUrl() ?? request.url))
   }
 
-  return NextResponse.next()
+  return nextWithPath(request)
 }
 
 export const config = {

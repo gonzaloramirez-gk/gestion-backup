@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { cookies } from "next/headers";
+import { headers } from "next/headers";
 import { ThemeProvider } from "next-themes";
 
 import "./globals.css";
@@ -51,9 +51,11 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const user = await getCurrentUser()
-  // Person area (/mis-tareas) has its own full shell — the supervisor main
-  // container (max-w-5xl + AppNav) must NOT wrap it.
-  const personSession = (await cookies()).get("person_session")?.value
+  // El shell se elige por RUTA, no por la existencia de `person_session`: un
+  // staff con doble sesión debe conservar su navbar fuera de /mis-tareas.
+  // El proxy inyecta x-pathname en el request.
+  const pathname = (await headers()).get("x-pathname") ?? ""
+  const isPersonArea = pathname === "/mis-tareas" || pathname.startsWith("/mis-tareas/")
 
   let username = "Usuario"
   let role: "supervisor" | "pm" = "supervisor"
@@ -67,10 +69,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   if (user) {
     username = user.username
     role = user.role
-    try {
-      canUseMisTareas = Boolean(await getPersonByEmail(user.username))
-    } catch {
-      canUseMisTareas = false
+    if (!isPersonArea) {
+      try {
+        canUseMisTareas = Boolean(await getPersonByEmail(user.username))
+      } catch {
+        canUseMisTareas = false
+      }
     }
     // Palette data (members + tasks) lazy-loads on first ⌘K open via a
     // server action — the layout never preloads it (two heavy queries saved
@@ -85,7 +89,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="es" className="h-full antialiased" suppressHydrationWarning>
       <body className="flex min-h-full flex-col" suppressHydrationWarning>
         <ThemeProvider attribute="class" defaultTheme="dark" forcedTheme="dark" enableSystem={false}>
-          {personSession ? (
+          {isPersonArea ? (
             // Person shell renders its own header/sidebar/footer — no AppNav,
             // no supervisor container.
             <>{children}</>

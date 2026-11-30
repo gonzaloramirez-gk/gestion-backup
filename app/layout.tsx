@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
+import { cookies } from "next/headers";
 import { ThemeProvider } from "next-themes";
 
 import "./globals.css";
@@ -9,7 +9,6 @@ import { AppNav } from "@/components/layout/app-nav";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
 import { getCurrentUser } from "@/lib/auth-guard";
-import { getPersonByEmail } from "@/lib/db/repos/people-switch";
 import { listSupervisorsForPm } from "@/lib/db/repos/users-switch";
 import { getAppUrl } from "@/lib/app-url";
 
@@ -51,31 +50,18 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const user = await getCurrentUser()
-  // El shell se elige por RUTA, no por la existencia de `person_session`: un
-  // staff con doble sesión debe conservar su navbar fuera de /mis-tareas.
-  // El proxy inyecta x-pathname en el request.
-  const pathname = (await headers()).get("x-pathname") ?? ""
-  const isPersonArea = pathname === "/mis-tareas" || pathname.startsWith("/mis-tareas/")
+  // Person area (/mis-tareas) has its own full shell — the supervisor main
+  // container (max-w-5xl + AppNav) must NOT wrap it.
+  const personSession = (await cookies()).get("person_session")?.value
 
   let username = "Usuario"
   let role: "supervisor" | "pm" = "supervisor"
   // Células del PM para el navbar (drilldown /pm/[userId] desde cualquier página).
   let pmCelulas: { userId: string; username: string; celula: string | null }[] = []
-  // Staff que además tiene una persona con su mismo email: puede abrir
-  // /mis-tareas sin perder la sesión de staff. Best-effort: si falla la
-  // consulta, el acceso simplemente no aparece.
-  let canUseMisTareas = false
 
   if (user) {
     username = user.username
     role = user.role
-    if (!isPersonArea) {
-      try {
-        canUseMisTareas = Boolean(await getPersonByEmail(user.username))
-      } catch {
-        canUseMisTareas = false
-      }
-    }
     // Palette data (members + tasks) lazy-loads on first ⌘K open via a
     // server action — the layout never preloads it (two heavy queries saved
     // on every supervisor render).
@@ -89,7 +75,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
     <html lang="es" className="h-full antialiased" suppressHydrationWarning>
       <body className="flex min-h-full flex-col" suppressHydrationWarning>
         <ThemeProvider attribute="class" defaultTheme="dark" forcedTheme="dark" enableSystem={false}>
-          {isPersonArea ? (
+          {personSession ? (
             // Person shell renders its own header/sidebar/footer — no AppNav,
             // no supervisor container.
             <>{children}</>
@@ -100,12 +86,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:ring-2 focus:ring-ring">
                     Saltar al contenido principal
                   </a>
-                  <AppNav
-                    username={username}
-                    role={role}
-                    celulas={pmCelulas}
-                    canUseMisTareas={canUseMisTareas}
-                  />
+                  <AppNav username={username} role={role} celulas={pmCelulas} />
                   <CommandPaletteProvider />
                 </>
               ) : null}

@@ -9,6 +9,7 @@ import { AppNav } from "@/components/layout/app-nav";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
 import { getCurrentUser } from "@/lib/auth-guard";
+import { getPersonByEmail } from "@/lib/db/repos/people-switch";
 import { listSupervisorsForPm } from "@/lib/db/repos/users-switch";
 import { getAppUrl } from "@/lib/app-url";
 
@@ -58,10 +59,19 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   let role: "supervisor" | "pm" = "supervisor"
   // Células del PM para el navbar (drilldown /pm/[userId] desde cualquier página).
   let pmCelulas: { userId: string; username: string; celula: string | null }[] = []
+  // Staff que además tiene una persona con su mismo email: puede abrir
+  // /mis-tareas sin perder la sesión de staff. Best-effort: si falla la
+  // consulta, el acceso simplemente no aparece.
+  let canUseMisTareas = false
 
   if (user) {
     username = user.username
     role = user.role
+    try {
+      canUseMisTareas = Boolean(await getPersonByEmail(user.username))
+    } catch {
+      canUseMisTareas = false
+    }
     // Palette data (members + tasks) lazy-loads on first ⌘K open via a
     // server action — the layout never preloads it (two heavy queries saved
     // on every supervisor render).
@@ -86,7 +96,12 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                   <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:ring-2 focus:ring-ring">
                     Saltar al contenido principal
                   </a>
-                  <AppNav username={username} role={role} celulas={pmCelulas} />
+                  <AppNav
+                    username={username}
+                    role={role}
+                    celulas={pmCelulas}
+                    canUseMisTareas={canUseMisTareas}
+                  />
                   <CommandPaletteProvider />
                 </>
               ) : null}

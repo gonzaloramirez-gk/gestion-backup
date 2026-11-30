@@ -76,6 +76,17 @@ const PM_NAV_ITEMS = [
  * avatar para no desbordar el pill (el label largo "Guardias fin de semana"
  * rompía el layout en desktop y mobile). Misma visibilidad supervisor/PM.
  */
+/**
+ * Staff que también tiene una persona vinculada: crea `person_session` al
+ * vuelo (ruta /api/auth/employee-view) y abre /mis-tareas conservando la
+ * sesión de staff. No aparece para staff sin persona.
+ */
+const MIS_TAREAS_ITEM = {
+  href: "/api/auth/employee-view",
+  label: "Mis tareas",
+  icon: ListChecksIcon,
+} as const
+
 const GUARDIAS_ITEM = {
   href: "/guardias",
   label: "Guardias fin de semana",
@@ -444,14 +455,20 @@ export function AppNav({
   username,
   role,
   celulas = [],
+  canUseMisTareas = false,
 }: {
   username: string
   role: UserRole
   /** Solo PM: células para el menú de drilldowns del navbar. */
   celulas?: NavCelula[]
+  /** Staff con persona vinculada: muestra el acceso a /mis-tareas. */
+  canUseMisTareas?: boolean
 }) {
   const pathname = usePathname()
-  const items = role === "pm" ? PM_NAV_ITEMS : NAV_ITEMS
+  const items = [
+    ...(role === "pm" ? PM_NAV_ITEMS : NAV_ITEMS),
+    ...(canUseMisTareas ? [MIS_TAREAS_ITEM] : []),
+  ]
   const guardiasActive = isActive(pathname, GUARDIAS_ITEM.href)
   const GuardiasIcon = GUARDIAS_ITEM.icon
   const captchasActive = isActive(pathname, CAPTCHA_ITEM.href)

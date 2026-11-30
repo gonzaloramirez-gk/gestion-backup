@@ -56,13 +56,17 @@ export default async function PmBachesPage({ searchParams }: Props) {
   // Con productividad activa el overview cacheado (60 s) puede mostrar un
   // bache ya suprimido; recalculamos sin cache para alinear lista y chip.
   if (Object.keys(productivity).length > 0) {
-    allGroups = await getPmBachesOverview(range.desde, range.hasta);
-    groups = selectPmBachesGroups(allGroups, celula);
-    productivity = await getProductivitySummaryByPersonDay(
-      groups.flatMap((group) => group.persons.map((person) => person.key)),
-      range.desde,
-      range.hasta,
-    ).catch(() => ({}));
+    try {
+      allGroups = await getPmBachesOverview(range.desde, range.hasta);
+      groups = selectPmBachesGroups(allGroups, celula);
+      productivity = await getProductivitySummaryByPersonDay(
+        groups.flatMap((group) => group.persons.map((person) => person.key)),
+        range.desde,
+        range.hasta,
+      ).catch(() => ({}));
+    } catch {
+      // Best-effort: si el recálculo falla, queda el overview cacheado.
+    }
   }
   // Promedios por iniciativa/usuario: filas persistidas (084), 0 agregación al
   // vuelo en render (M1.3). El drill-down es solo lectura para la PM.

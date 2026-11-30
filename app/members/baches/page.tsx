@@ -51,14 +51,18 @@ export default async function MembersBachesPage({ searchParams }: Props) {
   // un bache que ya no existe. Recalculamos sin cache para que la lista y el
   // chip salgan de la misma foto. Best-effort total: si falla, baches sigue.
   if (Object.keys(productivity).length > 0) {
-    const fresh = await getSupervisorBachesOverview(userId, range.desde, range.hasta);
-    celula = fresh.celula;
-    groups = fresh.groups;
-    productivity = await getProductivitySummaryByPersonDay(
-      groups.flatMap((group) => group.persons.map((person) => person.key)),
-      range.desde,
-      range.hasta,
-    ).catch(() => ({}));
+    try {
+      const fresh = await getSupervisorBachesOverview(userId, range.desde, range.hasta);
+      celula = fresh.celula;
+      groups = fresh.groups;
+      productivity = await getProductivitySummaryByPersonDay(
+        groups.flatMap((group) => group.persons.map((person) => person.key)),
+        range.desde,
+        range.hasta,
+      ).catch(() => ({}));
+    } catch {
+      // Best-effort: si el recálculo falla, queda el overview cacheado.
+    }
   }
 
   return (

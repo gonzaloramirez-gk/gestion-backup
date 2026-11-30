@@ -39,12 +39,27 @@ type Props = {
 export default async function MembersBachesPage({ searchParams }: Props) {
   const userId = await requireAuth();
   const range = resolveBachesRange(await searchParams);
-  const { celula, groups } = await getCachedSupervisorBachesOverview(userId, range.desde, range.hasta);
-  const productivity = await getProductivitySummaryByPersonDay(
+  const cached = await getCachedSupervisorBachesOverview(userId, range.desde, range.hasta);
+  let celula = cached.celula;
+  let groups = cached.groups;
+  let productivity = await getProductivitySummaryByPersonDay(
     groups.flatMap((group) => group.persons.map((person) => person.key)),
     range.desde,
     range.hasta,
-  );
+  ).catch(() => ({}));
+  // Si hay productividad declarada, el overview cacheado (60 s) puede mostrar
+  // un bache que ya no existe. Recalculamos sin cache para que la lista y el
+  // chip salgan de la misma foto. Best-effort total: si falla, baches sigue.
+  if (Object.keys(productivity).length > 0) {
+    const fresh = await getSupervisorBachesOverview(userId, range.desde, range.hasta);
+    celula = fresh.celula;
+    groups = fresh.groups;
+    productivity = await getProductivitySummaryByPersonDay(
+      groups.flatMap((group) => group.persons.map((person) => person.key)),
+      range.desde,
+      range.hasta,
+    ).catch(() => ({}));
+  }
 
   return (
     <BachesView

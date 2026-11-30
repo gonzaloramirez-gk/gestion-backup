@@ -1,3 +1,5 @@
+import { cache } from "react"
+
 import { getCurrentUserId, getCurrentPersonId } from "./auth"
 import { getUserById } from "@/lib/db/repos/users-switch"
 import { redirect } from "next/navigation"
@@ -10,14 +12,26 @@ export async function requireAuth(): Promise<string> {
 }
 
 /**
+ * Usuario de la sesión, deduplicado por request con el cache de React.
+ *
+ * El layout raíz y la página lo resuelven en el mismo render; sin esto se
+ * repetía la lectura y el mapeo de `users` en cada request. `cache()` vive
+ * solo mientras dura el render actual, así que no comparte datos entre
+ * usuarios ni entre requests.
+ */
+export const getCurrentUser = cache(async () => {
+  const userId = await getCurrentUserId()
+  return userId ? getUserById(userId) : undefined
+})
+
+/**
  * Returns the current user id only when the session belongs to the PM
  * account, otherwise redirects to "/" (supervisors never reach /pm).
  */
 export async function requirePm(): Promise<string> {
-  const userId = await requireAuth()
-  const user = await getUserById(userId)
+  const user = await getCurrentUser()
   if (!user || user.role !== "pm") redirect("/")
-  return userId
+  return user.id
 }
 
 /**

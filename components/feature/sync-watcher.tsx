@@ -56,12 +56,13 @@ const IDLE_POLL_CEILING_MS = 900_000
  */
 const ERROR_POLL_CEILING_MS = 1_800_000
 /**
- * Mínimo entre router.refresh(). Cada refresh re-renderiza páginas pesadas
- * (force-dynamic = decenas de miles de rows read), así que aunque lleguen
- * varios cambios de versión seguidos se coalescen y se refresca como máximo
- * una vez por ventana.
+ * Mínimo entre router.refresh(). Cada refresh re-renderiza la ruta completa
+ * (force-dynamic), y / y /seguimiento son pesadas. El worker sincroniza cada
+ * 5 min, pero no hace falta repintar la página entera con esa cadencia: 10 min
+ * mantiene la vista razonablemente fresca y recorta a la mitad los re-SSR
+ * disparados por SyncWatcher.
  */
-const REFRESH_MIN_GAP_MS = 60_000
+const REFRESH_MIN_GAP_MS = 600_000
 /** Jitter del refresh para no re-SSR en simultáneo desde varias tabs. */
 const REFRESH_JITTER_MAX_MS = 30_000
 /** Lock de leader-election: una sola pestaña fetchea por navegador. */

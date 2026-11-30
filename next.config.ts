@@ -12,6 +12,13 @@ const nextConfig: NextConfig = {
         .filter(Boolean)
     : [],
   experimental: {
+    // Next 16 arranca el Client Cache de rutas dinámicas en 0: volver atrás o
+    // reabrir la misma página vuelve a pedir el RSC al servidor. 30 s reutiliza
+    // el payload en navegaciones repetidas sin volver las páginas estáticas.
+    staleTimes: {
+      dynamic: 30,
+      static: 300,
+    },
     serverActions: {
       // Boards can embed pasted images as base64 data URLs, which easily
       // exceed the default 1 MB action body limit (a single screenshot can

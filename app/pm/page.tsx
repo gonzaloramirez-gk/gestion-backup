@@ -2,6 +2,8 @@ import { PageHeader } from "@/components/layout/page-header";
 import { PmDashboardView } from "@/components/feature/pm-dashboard/view";
 import { requirePm } from "@/lib/auth-guard";
 import { listMembersGlobalWithPerson } from "@/lib/db/repos/members-switch";
+import { listHistoryGrouped } from "@/lib/db/repos/gap-justifications-switch";
+import { listSupervisorsForPm } from "@/lib/db/repos/users-switch";
 import { getPmDashboard } from "@/lib/services/pm-dashboard";
 import { listLicensesWeek } from "@/lib/services/peopleforce";
 import { isISODate, todayISO } from "@/lib/domain/date";
@@ -48,9 +50,13 @@ export default async function PmPage({ searchParams }: Props) {
   const celula =
     params.celula && allCelulas.includes(params.celula) ? params.celula : null;
 
-  const data = await getPmDashboard({ desde, hasta, celula }, { roster: globalMembers });
-  const licensesWeek = await listLicensesWeek();
-  const employeeWarnings = await listEmployeeWarnings({ desde, hasta, celula });
+  const [data, licensesWeek, employeeWarnings, justifications, supervisors] = await Promise.all([
+    getPmDashboard({ desde, hasta, celula }, { roster: globalMembers }),
+    listLicensesWeek(),
+    listEmployeeWarnings({ desde, hasta, celula }),
+    listHistoryGrouped(desde, hasta),
+    listSupervisorsForPm(),
+  ]);
 
   return (
     <div className="space-y-6">
@@ -61,6 +67,12 @@ export default async function PmPage({ searchParams }: Props) {
         celulas={allCelulas}
         licensesWeek={licensesWeek}
         employeeWarnings={employeeWarnings}
+        justifications={justifications}
+        supervisors={supervisors.map((supervisor) => ({
+          id: supervisor.id,
+          username: supervisor.username,
+          celula: supervisor.celula,
+        }))}
       />
     </div>
   );

@@ -30,9 +30,12 @@ import {
   TrabajoPorIniciativaBlock,
 } from "./blocks"
 import { LicensesWeekBlock } from "./licenses-week-block"
+import { PmJustificationsBlock } from "./justifications-block"
 import type { LicensesWeekDay } from "@/lib/services/peopleforce"
 import type { PmDashboardData, PmFilters } from "@/lib/services/pm-dashboard"
 import type { EmployeeWarning } from "@/lib/db/repos/employee-late-warnings"
+import type { JustificationSupervisorGroup } from "@/lib/db/repos/gap-justifications-switch"
+import type { JustificationSummarySupervisor } from "@/lib/domain/pm-justifications"
 import { EmployeeWarningsBlock } from "./employee-warnings-block"
 
 /** Entrada escalonada: contenedor orquesta el stagger, cada item sube+fade. */
@@ -66,9 +69,21 @@ type PmDashboardViewProps = {
   /** Mini calendario Lu..Vi con las licencias oficiales de la semana. */
   licensesWeek: LicensesWeekDay[]
   employeeWarnings?: EmployeeWarning[]
+  /** Justificaciones del rango, agrupadas por supervisor (una query en /pm). */
+  justifications: JustificationSupervisorGroup[]
+  /** Supervisores reales (incluye a los que tienen 0 justificaciones). */
+  supervisors: JustificationSummarySupervisor[]
 }
 
-export function PmDashboardView({ data, filters, celulas, licensesWeek, employeeWarnings = [] }: PmDashboardViewProps) {
+export function PmDashboardView({
+  data,
+  filters,
+  celulas,
+  licensesWeek,
+  employeeWarnings = [],
+  justifications,
+  supervisors,
+}: PmDashboardViewProps) {
   return (
     <motion.div variants={BENTO_CONTAINER} initial="hidden" animate="visible" className="space-y-8">
       {/* Filtros fecha/rango + célula (GET → el server re-renderiza) */}
@@ -136,6 +151,16 @@ export function PmDashboardView({ data, filters, celulas, licensesWeek, employee
           topBaches={data.topBaches}
           iniciativas={data.iniciativas}
           filters={filters}
+        />
+      </BentoItem>
+
+      <BentoItem>
+        <PmJustificationsBlock
+          desde={filters.desde}
+          hasta={filters.hasta}
+          celula={filters.celula ?? null}
+          supervisors={supervisors}
+          groups={justifications}
         />
       </BentoItem>
 

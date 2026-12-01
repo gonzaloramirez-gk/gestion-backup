@@ -1,7 +1,4 @@
-import { redirect } from "next/navigation";
-
 import { RunnerApp } from "@/components/feature/team-runner/runner-app";
-import { getCurrentUser } from "@/lib/auth-guard";
 import { todayISO } from "@/lib/domain/date";
 
 export const metadata = {
@@ -11,11 +8,18 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-/** Juego para supervisores y PM. Los empleados lo tienen en /mis-tareas/runner. */
-export default async function RunnerPage() {
-  const user = await getCurrentUser();
-  if (!user) redirect("/login");
-  if (user.role !== "supervisor" && user.role !== "pm") redirect("/");
+type Props = {
+  searchParams: Promise<{ player?: string }>;
+};
 
-  return <RunnerApp playerKey={`user:${user.id}`} playDate={todayISO()} />;
+/**
+ * TEMPORAL para desarrollo local: sin auth. La BD local (Postgres 127.0.0.1:5434)
+ * no está levantada, así que no se puede cargar un supervisor de prueba.
+ * `?player=gonzalo` permite simular jugadores distintos y probar los 2 intentos
+ * por día. Volver a poner requirePm/getCurrentUser antes de cualquier merge.
+ */
+export default async function RunnerPage({ searchParams }: Props) {
+  const params = await searchParams;
+  const player = (params.player ?? "local").trim().slice(0, 60);
+  return <RunnerApp playerKey={`dev:${player}`} playDate={todayISO()} />;
 }

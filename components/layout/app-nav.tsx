@@ -15,6 +15,7 @@ import {
   ChevronDownIcon,
   ClockIcon,
   FingerprintIcon,
+  Gamepad2Icon,
   LayoutDashboardIcon,
   LayoutGridIcon,
   ListChecksIcon,
@@ -98,6 +99,13 @@ const WORDLE_ITEM = {
   href: "/wordle",
   label: "Wordle",
   icon: PuzzleIcon,
+} as const
+
+/** Team Runner: ícono al lado de Wordle, sin agrandar el rail. */
+const RUNNER_ITEM = {
+  href: "/runner",
+  label: "Team Runner",
+  icon: Gamepad2Icon,
 } as const
 
 function isActive(pathname: string, href: string, exact?: boolean) {
@@ -459,6 +467,8 @@ export function AppNav({
   const CaptchaIcon = CAPTCHA_ITEM.icon
   const wordleActive = isActive(pathname, WORDLE_ITEM.href)
   const WordleIcon = WORDLE_ITEM.icon
+  const runnerActive = isActive(pathname, RUNNER_ITEM.href)
+  const RunnerIcon = RUNNER_ITEM.icon
 
   // /guardias gets a slim sheet-style bar instead of the full pill rail:
   // route-scoped here (pathname check), so no other page is affected. The
@@ -619,6 +629,23 @@ export function AppNav({
               )}
             >
               <WordleIcon className="size-3.5" aria-hidden="true" />
+            </Link>
+          ) : null}
+          {isStaffRole(role) ? (
+            <Link
+              href={RUNNER_ITEM.href}
+              prefetch={false}
+              aria-label={RUNNER_ITEM.label}
+              aria-current={runnerActive ? "page" : undefined}
+              title={RUNNER_ITEM.label}
+              className={cn(
+                "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
+                runnerActive
+                  ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <RunnerIcon className="size-3.5" aria-hidden="true" />
             </Link>
           ) : null}
           <NotificationBell />

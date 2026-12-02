@@ -1,8 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import Image from "next/image"
-import { motion } from "motion/react"
+import { ImageIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -33,11 +32,16 @@ const STEPS = [
   },
 ] as const
 
-const POWERS = [
-  { label: "S", name: "Escudo", color: "bg-sky-500/20 text-sky-300 ring-sky-400/40" },
-  { label: "T", name: "Slow", color: "bg-violet-500/20 text-violet-300 ring-violet-400/40" },
-  { label: "x2", name: "x2", color: "bg-amber-500/20 text-amber-300 ring-amber-400/40" },
-]
+/**
+ * GIFs pendientes. Dejalos en `public/team-runner/tutorial/` con estos nombres
+ * y el tutorial los toma solo; mientras no existan, se muestra el placeholder.
+ */
+const TUTORIAL_GIFS = [
+  { src: "/team-runner/tutorial/01-saltar.gif", label: "01-saltar.gif" },
+  { src: "/team-runner/tutorial/02-agacharse.gif", label: "02-agacharse.gif" },
+  { src: "/team-runner/tutorial/03-obstaculos.gif", label: "03-obstaculos.gif" },
+  { src: "/team-runner/tutorial/04-poderes.gif", label: "04-poderes.gif" },
+] as const
 
 export function RunnerTutorial({
   open,
@@ -56,7 +60,7 @@ export function RunnerTutorial({
 
   useEffect(() => {
     if (!open) return
-    const id = window.setInterval(() => setStep((current) => (current + 1) % STEPS.length), 2800)
+    const id = window.setInterval(() => setStep((current) => (current + 1) % STEPS.length), 3600)
     return () => window.clearInterval(id)
   }, [open])
 
@@ -66,11 +70,11 @@ export function RunnerTutorial({
         <DialogHeader>
           <DialogTitle>Cómo jugar</DialogTitle>
           <DialogDescription>
-            Tres controles, cuatro cosas para mirar. El tutorial se repite solo.
+            Cuatro cosas para mirar. El tutorial se repite solo.
           </DialogDescription>
         </DialogHeader>
 
-        <TutorialStage step={step} />
+        <TutorialMedia step={step} />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1.5">
@@ -106,96 +110,40 @@ export function RunnerTutorial({
   )
 }
 
-function TutorialStage({ step }: { step: number }) {
+function TutorialMedia({ step }: { step: number }) {
+  const gif = TUTORIAL_GIFS[step]
+
   return (
-    <div className="relative h-60 overflow-hidden rounded-2xl border border-white/10 bg-[radial-gradient(circle_at_50%_20%,rgba(139,92,246,0.18),transparent_60%)]">
-      <div className="absolute inset-x-0 bottom-9 h-px bg-white/20" />
-      <div className="absolute inset-x-0 bottom-0 h-9 bg-white/[0.03]" />
-
-      {/* Jugador */}
-      <motion.div
-        key={`player-${step}`}
-        className="absolute bottom-9 left-10 origin-bottom"
-        initial={{ opacity: 0 }}
-        animate={
-          step === 0
-            ? { opacity: 1, y: [0, -64, 0] }
-            : step === 1
-              ? { opacity: 1, y: 12, scaleY: 0.82 }
-              : { opacity: 1, y: 0, scaleY: 1 }
-        }
-        transition={
-          step === 0
-            ? { duration: 1.3, repeat: Infinity, repeatDelay: 0.5, ease: "easeInOut" }
-            : { duration: 0.35, ease: "easeOut" }
-        }
-      >
-        <Image
-          src={
-            step === 0
-              ? "/team-runner/player/jump.png"
-              : step === 1
-                ? "/team-runner/player/crouch.png"
-                : "/team-runner/player/run-03.png"
-          }
-          alt=""
-          width={step === 0 ? 307 : step === 1 ? 312 : 284}
-          height={step === 0 ? 501 : step === 1 ? 351 : 423}
-          className="h-24 w-auto drop-shadow-[0_0_24px_rgba(139,92,246,0.35)]"
-        />
-      </motion.div>
-
-      {/* Rivales */}
-      {step <= 2 ? (
-        <motion.div
-          key={`obstacle-${step}`}
-          className={cn(
-            "absolute right-0 rounded-md bg-slate-600 ring-1 ring-slate-400/40",
-            step === 1 ? "bottom-24 h-4 w-24" : "bottom-9 h-10 w-7",
-          )}
-          initial={{ x: 220 }}
-          animate={{ x: -140 }}
-          transition={{ duration: step === 1 ? 1.8 : 1.4, repeat: Infinity, ease: "linear" }}
-        />
-      ) : null}
-
-      {/* Puntaje */}
-      {step === 2 ? (
-        <motion.span
-          className="absolute top-6 left-1/2 -translate-x-1/2 text-sm font-semibold tabular-nums text-emerald-300"
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: [0, 1, 0], y: -10 }}
-          transition={{ duration: 1.4, repeat: Infinity, repeatDelay: 0.3 }}
-        >
-          +10
-        </motion.span>
-      ) : null}
-
-      {/* Poderes */}
-      {step === 3 ? (
-        <div className="absolute inset-x-0 bottom-20 flex items-end justify-center gap-3">
-          {POWERS.map((power, index) => (
-            <motion.div
-              key={power.name}
-              className={cn(
-                "flex size-12 flex-col items-center justify-center rounded-xl text-[11px] font-bold ring-1",
-                power.color,
-              )}
-              initial={{ y: 16, opacity: 0 }}
-              animate={{ y: [0, -8, 0], opacity: 1 }}
-              transition={{ duration: 1.1, repeat: Infinity, repeatDelay: 0.2, delay: index * 0.12 }}
-            >
-              <span className="text-sm">{power.label}</span>
-              <span className="text-[9px] font-medium opacity-80">{power.name}</span>
-            </motion.div>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Etiqueta del paso */}
+    <div className="relative flex h-60 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-white/15 bg-[radial-gradient(circle_at_50%_20%,rgba(139,92,246,0.12),transparent_60%)]">
+      <GifOrPlaceholder key={gif.src} src={gif.src} label={gif.label} alt={STEPS[step].title} />
       <div className="absolute top-4 left-4 rounded-full bg-background/70 px-3 py-1 text-[11px] font-medium text-muted-foreground">
         Paso {step + 1}/{STEPS.length}
       </div>
     </div>
+  )
+}
+
+function GifOrPlaceholder({ src, label, alt }: { src: string; label: string; alt: string }) {
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    return (
+      <div className="flex flex-col items-center gap-2 px-6 text-center text-muted-foreground">
+        <ImageIcon className="size-8" aria-hidden />
+        <p className="text-sm font-medium text-foreground">GIF pendiente</p>
+        <code className="rounded bg-white/5 px-2 py-1 text-[11px]">{label}</code>
+        <p className="text-[11px]">Guardalo en public/team-runner/tutorial/</p>
+      </div>
+    )
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt}
+      className="h-full w-full object-contain"
+      onError={() => setFailed(true)}
+    />
   )
 }

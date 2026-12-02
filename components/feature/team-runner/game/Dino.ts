@@ -4,12 +4,12 @@ import { DIFFICULTY_PRESETS } from "./config";
 import type { Bounds } from "./utils";
 import { drawRoundRect } from "./utils";
 import { PALETTE } from "./theme";
-import { isReady, loadPlayerSprites, type PlayerSprites } from "./sprites";
+import { isReady, loadPlayerSprites, RUN_FRAME_KEYS, type PlayerSprites } from "./sprites";
 
 export type DinoState = "idle" | "jumping" | "crouching" | "hit" | "shielded";
 
-/** Altura visual de referencia (run-left recortado mide 429 px). */
-const SPRITE_SCALE = 72 / 429;
+/** Altura visual de referencia (run-01 recortado mide 425 px). */
+const SPRITE_SCALE = 72 / 425;
 
 /** Jugador: sprites de marca con fallback vectorial mientras cargan. */
 export class Dino {
@@ -133,9 +133,7 @@ export class Dino {
         ? "jump"
         : this.state === "crouching"
           ? "crouch"
-          : Math.floor(this.runFrame / 8) % 2 === 0
-            ? "run-left"
-            : "run-right";
+          : RUN_FRAME_KEYS[Math.floor(this.runFrame / 6) % RUN_FRAME_KEYS.length];
     const image = this.sprites[key];
     if (isReady(image)) {
       const dw = image.naturalWidth * SPRITE_SCALE;

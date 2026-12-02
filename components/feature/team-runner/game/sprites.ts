@@ -1,15 +1,27 @@
 /**
  * Sprites del jugador para Team Runner.
  *
- * Los cuatro PNG viven en `public/team-runner/player/` (recortados con
- * `sharp.trim`, fondo transparente). Son poses sueltas, no una tira: el motor
- * alterna izquierda/derecha para correr y usa salto/agachado como estados.
+ * Los PNG viven en `public/team-runner/player/` (recortados con `sharp.trim`,
+ * fondo transparente). La carrera usa 5 poses; salto y agachado son estados
+ * independientes.
  */
-export type PlayerSpriteKey = "run-left" | "run-right" | "jump" | "crouch";
+export type RunSpriteKey = "run-01" | "run-02" | "run-03" | "run-04" | "run-05";
+export type PlayerSpriteKey = RunSpriteKey | "jump" | "crouch";
+
+export const RUN_FRAME_KEYS: readonly RunSpriteKey[] = [
+  "run-01",
+  "run-02",
+  "run-03",
+  "run-04",
+  "run-05",
+];
 
 export const PLAYER_SPRITE_URLS: Record<PlayerSpriteKey, string> = {
-  "run-left": "/team-runner/player/run-left.png",
-  "run-right": "/team-runner/player/run-right.png",
+  "run-01": "/team-runner/player/run-01.png",
+  "run-02": "/team-runner/player/run-02.png",
+  "run-03": "/team-runner/player/run-03.png",
+  "run-04": "/team-runner/player/run-04.png",
+  "run-05": "/team-runner/player/run-05.png",
   jump: "/team-runner/player/jump.png",
   crouch: "/team-runner/player/crouch.png",
 };
@@ -24,8 +36,11 @@ export type PlayerSprites = Record<PlayerSpriteKey, HTMLImageElement>;
 
 export function loadPlayerSprites(): PlayerSprites {
   return {
-    "run-left": load(PLAYER_SPRITE_URLS["run-left"]),
-    "run-right": load(PLAYER_SPRITE_URLS["run-right"]),
+    "run-01": load(PLAYER_SPRITE_URLS["run-01"]),
+    "run-02": load(PLAYER_SPRITE_URLS["run-02"]),
+    "run-03": load(PLAYER_SPRITE_URLS["run-03"]),
+    "run-04": load(PLAYER_SPRITE_URLS["run-04"]),
+    "run-05": load(PLAYER_SPRITE_URLS["run-05"]),
     jump: load(PLAYER_SPRITE_URLS.jump),
     crouch: load(PLAYER_SPRITE_URLS.crouch),
   };

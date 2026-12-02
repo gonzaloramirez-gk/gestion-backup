@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import type { GameConfig } from './config';
-import { RUNNER_TUNING, difficultyAt } from './config';
+import { RUNNER_TUNING, bossLevelForScore, difficultyAt } from './config';
 import { Dino } from './Dino';
 import { Ground } from './Ground';
 import { InputHandler } from './InputHandler';
@@ -33,7 +33,7 @@ export class Game {
   private crouching = false;
   private flashFrames = 0;
   private lastMilestone = 0;
-  private lastBossScore = 0;
+  private nextBossScore = RUNNER_TUNING.bossEvery;
 
   // Entities
   private dino!: Dino;
@@ -157,7 +157,7 @@ export class Game {
     this.crouching = false;
     this.flashFrames = 0;
     this.lastMilestone = 0;
-    this.lastBossScore = 0;
+    this.nextBossScore = RUNNER_TUNING.bossEvery;
 
     this.dino = new Dino(this.groundY, this.configRef);
     this.obstacleManager.reset();
@@ -191,7 +191,6 @@ export class Game {
       this.onScoreChange(this.score);
       this.sound.bossDefeat();
       this.state = 'running';
-      this.lastBossScore = this.score;
       this.onStateChange(this.state);
     };
 
@@ -254,16 +253,12 @@ export class Game {
       this.particles.scoreSparkle(this.canvas.width / 2, this.canvas.height / 2);
     }
 
-    // Boss trigger every 500 points
-    if (
-      scoreInt > 0 &&
-      scoreInt % RUNNER_TUNING.bossEvery === 0 &&
-      scoreInt !== this.lastBossScore &&
-      !this.bossManager.isActive
-    ) {
-      this.lastBossScore = scoreInt;
-      this.bossManager.startBoss();
-      this.obstacleManager.reset(); // clear obstacles during boss
+    // Boss every 400 points, up to level 4.
+    if (scoreInt >= this.nextBossScore && !this.bossManager.isActive) {
+      const level = bossLevelForScore(this.nextBossScore);
+      this.nextBossScore += RUNNER_TUNING.bossEvery;
+      this.bossManager.startBoss(level);
+      this.obstacleManager.reset(scoreInt); // clear obstacles during boss
     }
 
     if (this.flashFrames > 0) this.flashFrames--;
@@ -313,6 +308,16 @@ export class Game {
       if (!this.dino.consumeShield()) {
         this.triggerGameOver();
         return;
+      }
+    }
+
+    // Boss projectile
+    for (const projectile of this.bossManager.getProjectileBounds()) {
+      if (checkAABB(dinoBounds, projectile)) {
+        if (!this.dino.consumeShield()) {
+          this.triggerGameOver();
+          return;
+        }
       }
     }
 

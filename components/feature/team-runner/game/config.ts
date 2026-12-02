@@ -1,4 +1,4 @@
-export type ObstacleTheme = 'classic' | 'birds' | 'mixed' | 'urban';
+export type ObstacleTheme = "classic" | "birds" | "mixed" | "urban" | "runner";
 export type Difficulty = 'easy' | 'medium' | 'hard' | 'custom';
 
 export interface GameConfig {
@@ -11,7 +11,7 @@ export interface GameConfig {
 
 export const DEFAULT_CONFIG: GameConfig = {
   dinoColor: "#8b5cf6",
-  obstacleTheme: 'classic',
+  obstacleTheme: "runner",
   difficulty: 'medium',
   customSpeed: 6,
   customFrequency: 5,
@@ -74,4 +74,62 @@ export function difficultyAt(score: number): { speed: number; spawnMin: number; 
       RUNNER_TUNING.startSpawnMax + (RUNNER_TUNING.endSpawnMax - RUNNER_TUNING.startSpawnMax) * t,
     ),
   };
+}
+
+/**
+ * Cuatro niveles de jefe, uno cada 400 puntos. El nivel sube la frecuencia y
+ * amplitud del movimiento y agrega proyectiles; el bonus también escala.
+ */
+export const BOSS_LEVELS = [
+  {
+    level: 1,
+    label: "Jefe I",
+    surviveFrames: 480,
+    frequency: 0.025,
+    amplitude: 0.16,
+    projectileEvery: 0,
+    projectileSpeed: 0,
+    projectilesPerBurst: 0,
+    bonus: 200,
+  },
+  {
+    level: 2,
+    label: "Jefe II",
+    surviveFrames: 540,
+    frequency: 0.035,
+    amplitude: 0.22,
+    projectileEvery: 150,
+    projectileSpeed: 4,
+    projectilesPerBurst: 1,
+    bonus: 300,
+  },
+  {
+    level: 3,
+    label: "Jefe III",
+    surviveFrames: 600,
+    frequency: 0.045,
+    amplitude: 0.28,
+    projectileEvery: 110,
+    projectileSpeed: 5,
+    projectilesPerBurst: 1,
+    bonus: 400,
+  },
+  {
+    level: 4,
+    label: "Jefe IV",
+    surviveFrames: 660,
+    frequency: 0.06,
+    amplitude: 0.34,
+    projectileEvery: 80,
+    projectileSpeed: 6,
+    projectilesPerBurst: 2,
+    bonus: 500,
+  },
+] as const;
+
+export type BossLevel = (typeof BOSS_LEVELS)[number];
+
+export function bossLevelForScore(score: number): BossLevel {
+  const index = Math.min(BOSS_LEVELS.length - 1, Math.max(0, Math.floor(score / RUNNER_TUNING.bossEvery) - 1));
+  return BOSS_LEVELS[index];
 }

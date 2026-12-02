@@ -5,6 +5,7 @@ import { Obstacle } from './obstacles/Obstacle';
 import { SmallCactus, LargeCactus } from './obstacles/CactusObstacle';
 import { BirdObstacle } from './obstacles/BirdObstacle';
 import { CarObstacle, RoadSignObstacle } from './obstacles/UrbanObstacle';
+import { HangingBarrierObstacle, LaserGateObstacle } from './obstacles/CrouchObstacle';
 import { randomIntInRange } from './utils';
 
 type ObstacleFactory = (x: number, groundY: number) => Obstacle;
@@ -52,6 +53,20 @@ export class ObstacleManager {
         : this.OBSTACLE_FACTORIES.birds(x, gy),
     urban: (x, gy) =>
       Math.random() < 0.5 ? new CarObstacle(x, gy) : new RoadSignObstacle(x, gy),
+    /**
+     * Mix de juego: piso + volador + dos puertas de agacharse.
+     * ~22% de los spawns obligan a agacharse.
+     */
+    runner: (x, gy) => {
+      const roll = Math.random();
+      if (roll < 0.22) return new SmallCactus(x, gy);
+      if (roll < 0.42) return new LargeCactus(x, gy);
+      if (roll < 0.58) return new BirdObstacle(x, gy);
+      if (roll < 0.68) return new CarObstacle(x, gy);
+      if (roll < 0.78) return new RoadSignObstacle(x, gy);
+      if (roll < 0.89) return new HangingBarrierObstacle(x, gy);
+      return new LaserGateObstacle(x, gy);
+    },
   };
 
   update(speed: number, paused = false, score = 0): void {
@@ -77,8 +92,8 @@ export class ObstacleManager {
     this.obstacles.forEach((o) => o.draw(ctx));
   }
 
-  reset(): void {
+  reset(score = 0): void {
     this.obstacles = [];
-    this.resetSpawnTimer(0);
+    this.resetSpawnTimer(score);
   }
 }

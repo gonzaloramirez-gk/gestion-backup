@@ -2,44 +2,54 @@ import { Obstacle } from "./Obstacle";
 import { drawRoundRect } from "../utils";
 import { PALETTE } from "../theme";
 
-/** Rival pequeño: bloque neutro con franja de acento. */
+/** Paquete pequeño: obstáculo de piso (saltar). */
 export class SmallCactus extends Obstacle {
+  private image: HTMLImageElement;
+  private ready = false;
+
   constructor(x: number, groundY: number) {
-    super(x, groundY - 48, 28, 48);
+    super(x, groundY - 48, 89, 48);
+    this.image = (typeof Image === "undefined" ? (null as unknown as HTMLImageElement) : new Image());
+    if (this.image) this.image.onload = () => {
+      this.ready = true;
+    };
+    if (this.image) this.image.src = "/team-runner/obstacles/package.png";
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
+    if (this.ready) {
+      ctx.drawImage(this.image, this.x, this.y, this.w, this.h);
+      return;
+    }
     const { x, y, w, h } = this;
     ctx.fillStyle = PALETTE.rival;
-    drawRoundRect(ctx, x + 4, y + 6, w - 8, h - 6, 4);
+    drawRoundRect(ctx, x + 8, y + 12, w - 16, h - 12, 4);
     ctx.fill();
-    ctx.fillStyle = PALETTE.rivalEdge;
-    drawRoundRect(ctx, x, y + 14, 8, 18, 3);
-    ctx.fill();
-    drawRoundRect(ctx, x + w - 8, y + 18, 8, 16, 3);
-    ctx.fill();
-    ctx.fillStyle = PALETTE.accent;
-    ctx.fillRect(x + 8, y + 12, w - 16, 3);
   }
 }
 
-/** Rival grande: mismo bloque, más alto. */
+/** Pila de paquetes: obstáculo de piso alto (saltar). */
 export class LargeCactus extends Obstacle {
+  private image: HTMLImageElement;
+  private ready = false;
+
   constructor(x: number, groundY: number) {
-    super(x, groundY - 72, 36, 72);
+    super(x, groundY - 72, 52, 72);
+    this.image = (typeof Image === "undefined" ? (null as unknown as HTMLImageElement) : new Image());
+    if (this.image) this.image.onload = () => {
+      this.ready = true;
+    };
+    if (this.image) this.image.src = "/team-runner/obstacles/stack.png";
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
+    if (this.ready) {
+      ctx.drawImage(this.image, this.x, this.y, this.w, this.h);
+      return;
+    }
     const { x, y, w, h } = this;
     ctx.fillStyle = PALETTE.rivalAlt;
     drawRoundRect(ctx, x + 6, y + 4, w - 12, h - 4, 5);
     ctx.fill();
-    ctx.fillStyle = PALETTE.rival;
-    drawRoundRect(ctx, x, y + 14, 10, 26, 4);
-    ctx.fill();
-    drawRoundRect(ctx, x + w - 10, y + 20, 10, 24, 4);
-    ctx.fill();
-    ctx.fillStyle = PALETTE.accent;
-    ctx.fillRect(x + 10, y + 10, w - 20, 4);
   }
 }

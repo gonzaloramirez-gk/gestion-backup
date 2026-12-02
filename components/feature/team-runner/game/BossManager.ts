@@ -133,7 +133,7 @@ export class BossManager {
     b.attackTimer++;
     if (b.attackTimer >= b.level.attackEvery) {
       b.attackTimer = 0;
-      this.spawnHazard(b);
+      this.spawnHazards(b);
     }
 
     b.framesRemaining--;
@@ -145,16 +145,19 @@ export class BossManager {
     }
   }
 
-  private spawnHazard(boss: BossState): void {
-    const crouch = boss.attackPattern % 2 === 1;
+  private spawnHazards(boss: BossState): void {
+    const crouchFirst = boss.attackPattern % 2 === 1;
     boss.attackPattern++;
-    const x = this.canvas.width + 20;
-    const hazard = crouch
-      ? new HangingBarrierObstacle(x, this.groundY)
-      : this.rng() < 0.5
-        ? new SmallCactus(x, this.groundY)
-        : new LargeCactus(x, this.groundY);
-    this.hazards.push(hazard);
+    for (let i = 0; i < boss.level.hazardsPerAttack; i++) {
+      const crouch = i % 2 === 1 ? !crouchFirst : crouchFirst;
+      const x = this.canvas.width + 20 + i * 60;
+      const hazard = crouch
+        ? new HangingBarrierObstacle(x, this.groundY)
+        : this.rng() < 0.5
+          ? new SmallCactus(x, this.groundY)
+          : new LargeCactus(x, this.groundY);
+      this.hazards.push(hazard);
+    }
     this.particles.powerUpCollect(boss.x + boss.w / 2, boss.y + boss.h / 2);
   }
 

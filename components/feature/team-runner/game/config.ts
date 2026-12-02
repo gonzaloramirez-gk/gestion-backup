@@ -51,15 +51,16 @@ export const DIFFICULTY_PRESETS = {
  * corta (30-60 s) para que 80 personas puedan jugar dos intentos sin esperar.
  */
 export const RUNNER_TUNING = {
-  scorePerFrame: 0.2,
+  scorePerFrame: 0.3,
   bossEvery: 400,
-  difficultyScore: 700,
+  maxBossScore: 1600,
+  difficultyScore: 2000,
   startSpeed: 6,
-  maxSpeed: 18,
+  maxSpeed: 22,
   startSpawnMin: 90,
   startSpawnMax: 130,
-  endSpawnMin: 34,
-  endSpawnMax: 56,
+  endSpawnMin: 26,
+  endSpawnMax: 42,
 } as const;
 
 export function difficultyAt(score: number): { speed: number; spawnMin: number; spawnMax: number } {
@@ -84,37 +85,41 @@ export const BOSS_LEVELS = [
   {
     level: 1,
     label: "Jefe I",
-    surviveFrames: 480,
+    surviveFrames: 300,
     frequency: 0.025,
     amplitude: 0.16,
     attackEvery: 150,
+    hazardsPerAttack: 1,
     bonus: 200,
   },
   {
     level: 2,
     label: "Jefe II",
-    surviveFrames: 540,
+    surviveFrames: 360,
     frequency: 0.035,
     amplitude: 0.22,
     attackEvery: 120,
+    hazardsPerAttack: 1,
     bonus: 300,
   },
   {
     level: 3,
     label: "Jefe III",
-    surviveFrames: 600,
+    surviveFrames: 420,
     frequency: 0.045,
     amplitude: 0.28,
     attackEvery: 90,
+    hazardsPerAttack: 2,
     bonus: 400,
   },
   {
     level: 4,
     label: "Jefe IV",
-    surviveFrames: 660,
+    surviveFrames: 480,
     frequency: 0.06,
     amplitude: 0.34,
     attackEvery: 60,
+    hazardsPerAttack: 2,
     bonus: 500,
   },
 ] as const;

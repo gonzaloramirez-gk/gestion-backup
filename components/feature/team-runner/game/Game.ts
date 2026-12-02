@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import type { GameConfig } from './config';
-import { DIFFICULTY_PRESETS } from './config';
+import { RUNNER_TUNING, difficultyAt } from './config';
 import { Dino } from './Dino';
 import { Ground } from './Ground';
 import { InputHandler } from './InputHandler';
@@ -88,8 +88,7 @@ export class Game {
 
   private resizeCanvas(): void {
     this.canvas.width = this.canvas.offsetWidth || 800;
-    this.canvas.height = Math.floor(this.canvas.width * 0.25);
-    if (this.canvas.height < 100) this.canvas.height = 100;
+    this.canvas.height = Math.min(520, Math.max(180, Math.floor(this.canvas.width * 0.32)));
   }
 
   private onResize(): void {
@@ -139,18 +138,6 @@ export class Game {
     this.rafId = requestAnimationFrame(this.tick);
   }
 
-  private getBaseSpeed(): number {
-    const cfg = this.configRef.current!;
-    if (cfg.difficulty === 'custom') return cfg.customSpeed;
-    return DIFFICULTY_PRESETS[cfg.difficulty].baseSpeed;
-  }
-
-  private getSpeedIncrement(): number {
-    const cfg = this.configRef.current!;
-    if (cfg.difficulty === 'custom') return 0.001;
-    return DIFFICULTY_PRESETS[cfg.difficulty].speedIncrement;
-  }
-
   private handleAction(): void {
     if (this.state === 'idle' || this.state === 'gameover') {
       this.startGame();
@@ -164,7 +151,7 @@ export class Game {
   private startGame(): void {
     this.score = 0;
     this.frame = 0;
-    this.speed = this.getBaseSpeed();
+    this.speed = difficultyAt(0).speed;
     this.slowMoActive = false;
     this.starActive = false;
     this.crouching = false;
@@ -249,15 +236,13 @@ export class Game {
 
     this.frame++;
 
-    // Speed
-    const baseSpeed = this.getBaseSpeed();
-    const increment = this.getSpeedIncrement();
-    this.speed = baseSpeed + this.frame * increment;
+    // Speed and spawn density are a function of the score, not the clock.
+    this.speed = difficultyAt(this.score).speed;
     const effectiveSpeed = this.slowMoActive ? this.speed * 0.5 : this.speed;
 
     // Score
     const multiplier = this.starActive ? 2 : 1;
-    this.score += multiplier * 0.1;
+    this.score += multiplier * RUNNER_TUNING.scorePerFrame;
     this.onScoreChange(Math.floor(this.score));
 
     // Milestone check
@@ -272,7 +257,7 @@ export class Game {
     // Boss trigger every 500 points
     if (
       scoreInt > 0 &&
-      scoreInt % 500 === 0 &&
+      scoreInt % RUNNER_TUNING.bossEvery === 0 &&
       scoreInt !== this.lastBossScore &&
       !this.bossManager.isActive
     ) {
@@ -297,7 +282,7 @@ export class Game {
     }
 
     if (!this.bossManager.isActive) {
-      this.obstacleManager.update(effectiveSpeed);
+      this.obstacleManager.update(effectiveSpeed, false, scoreInt);
     } else {
       this.bossManager.update(effectiveSpeed);
     }

@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
 import type { GameConfig } from './config';
-import { DIFFICULTY_PRESETS } from './config';
+import { difficultyAt } from './config';
 import { Obstacle } from './obstacles/Obstacle';
 import { SmallCactus, LargeCactus } from './obstacles/CactusObstacle';
 import { BirdObstacle } from './obstacles/BirdObstacle';
@@ -19,14 +19,14 @@ export class ObstacleManager {
   constructor(canvas: HTMLCanvasElement, configRef: RefObject<GameConfig>) {
     this.canvas = canvas;
     this.configRef = configRef;
-    this.resetSpawnTimer();
+    this.resetSpawnTimer(0);
   }
 
   private get groundY(): number {
     return this.canvas.height - 40;
   }
 
-  private resetSpawnTimer(): void {
+  private resetSpawnTimer(score: number): void {
     const cfg = this.configRef.current!;
     let minSpawn: number, maxSpawn: number;
     if (cfg.difficulty === 'custom') {
@@ -34,9 +34,9 @@ export class ObstacleManager {
       minSpawn = Math.floor(110 - freq * 8);
       maxSpawn = Math.floor(160 - freq * 5);
     } else {
-      const preset = DIFFICULTY_PRESETS[cfg.difficulty];
-      minSpawn = preset.minSpawn;
-      maxSpawn = preset.maxSpawn;
+      const curve = difficultyAt(score);
+      minSpawn = curve.spawnMin;
+      maxSpawn = curve.spawnMax;
     }
     this.spawnInterval = randomIntInRange(minSpawn, maxSpawn);
     this.spawnTimer = 0;
@@ -54,12 +54,12 @@ export class ObstacleManager {
       Math.random() < 0.5 ? new CarObstacle(x, gy) : new RoadSignObstacle(x, gy),
   };
 
-  update(speed: number, paused = false): void {
+  update(speed: number, paused = false, score = 0): void {
     if (paused) return;
     this.spawnTimer++;
     if (this.spawnTimer >= this.spawnInterval) {
       this.spawnObstacle();
-      this.resetSpawnTimer();
+      this.resetSpawnTimer(score);
     }
     this.obstacles.forEach((o) => o.update(speed));
     this.obstacles = this.obstacles.filter((o) => o.active);
@@ -79,6 +79,6 @@ export class ObstacleManager {
 
   reset(): void {
     this.obstacles = [];
-    this.resetSpawnTimer();
+    this.resetSpawnTimer(0);
   }
 }

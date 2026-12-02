@@ -1,5 +1,6 @@
 import { RunnerApp } from "@/components/feature/team-runner/runner-app";
 import { todayISO } from "@/lib/domain/date";
+import { getRunnerRanking } from "@/lib/team-runner/ranking";
 
 export const metadata = {
   title: "Team Runner",
@@ -12,6 +13,12 @@ type Props = {
   searchParams: Promise<{ player?: string }>;
 };
 
+function displayName(value: string): string {
+  return value
+    .replace(/[._-]/g, " ")
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
 /**
  * TEMPORAL para desarrollo local: sin auth. La BD local (Postgres 127.0.0.1:5434)
  * no está levantada, así que no se puede cargar un supervisor de prueba.
@@ -20,6 +27,18 @@ type Props = {
  */
 export default async function RunnerPage({ searchParams }: Props) {
   const params = await searchParams;
-  const player = (params.player ?? "local").trim().slice(0, 60);
-  return <RunnerApp playerKey={`dev:${player}`} playDate={todayISO()} />;
+  const player = (params.player ?? "local").trim().slice(0, 40) || "local";
+  const playerName = displayName(player);
+  const playDate = todayISO();
+  const ranking = await getRunnerRanking(playDate, playerName);
+
+  return (
+    <RunnerApp
+      playerKey={`dev:${player.toLowerCase()}`}
+      playerName={playerName}
+      playDate={playDate}
+      backHref="/"
+      initialRanking={ranking}
+    />
+  );
 }

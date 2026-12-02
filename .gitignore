@@ -22,6 +22,8 @@
 
 # local SQLite data
 /data/*.db*
+# local Team Runner ranking (dev)
+/data/team-runner-ranking.json
 # team roster export (local-only input for scripts/seed-team-xlsx.ts)
 /data/USUARIOS.xlsx
 

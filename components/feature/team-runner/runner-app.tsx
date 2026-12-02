@@ -3,20 +3,33 @@
 /**
  * Team Runner — shell de Next para el motor puro (`./game`).
  *
- * Por ahora el estado diario (intentos y mejor puntaje) vive en localStorage
- * para poder iterar en local sin tocar la DB. Se migra a storage del servidor
- * en la siguiente iteración, con el mismo contrato `DayState`.
+ * Layout inmersivo: canvas grande + ranking diario al costado. Por ahora el
+ * estado de intentos/mejor puntaje vive en localStorage y el ranking en un JSON
+ * local del server; se migran a DB en la siguiente iteración.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
+import Link from "next/link";
 import { motion } from "motion/react";
+import { ArrowLeftIcon, TrophyIcon } from "lucide-react";
 
-import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card";
 import { Button } from "@/components/ui/button";
+import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
+import type { RunnerRanking } from "@/lib/team-runner/ranking";
 import { Game, type GameState } from "./game/Game";
 import { DEFAULT_CONFIG, type GameConfig } from "./game/config";
+import { cn } from "@/lib/utils";
 
 type DayState = { used: number; best: number };
-type Props = { playerKey: string; playDate: string };
+type Props = {
+  playerKey: string;
+  playerName: string;
+  playDate: string;
+  backHref: string;
+  initialRanking: RunnerRanking;
+  /** Staff: el root layout envuelve en <main> con py-8; empleado va sin wrapper. */
+  offsetMain?: boolean;
+};
 
 const MAX_ATTEMPTS = 2;
 
@@ -46,13 +59,14 @@ function writeDayState(key: string, state: DayState): void {
   }
 }
 
-export function RunnerApp({ playerKey, playDate }: Props) {
+export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true }: Props) {
   const [screen, setScreen] = useState<"lobby" | "game">("lobby");
   const [score, setScore] = useState(0);
   const [day, setDay] = useState<DayState | null>(null);
   const [gameState, setGameState] = useState<GameState>("idle");
   const [notice, setNotice] = useState<string | null>(null);
   const [runId, setRunId] = useState(0);
+  const [ranking, setRanking] = useState<RunnerRanking>(initialRanking);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
@@ -88,6 +102,11 @@ export function RunnerApp({ playerKey, playDate }: Props) {
     setDay(next);
     writeDayState(key, next);
     gameRef.current?.setHighScore(best);
+    if (score > 0) {
+      void submitRunnerScoreAction({ player: playerName, score, date: playDate })
+        .then((updated) => setRanking(updated))
+        .catch(() => undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState]);
 
@@ -117,59 +136,159 @@ export function RunnerApp({ playerKey, playDate }: Props) {
   const remaining = Math.max(0, MAX_ATTEMPTS - (day?.used ?? 0));
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-4">
-      <AppleCard>
-        <AppleCardHeader>
-          <div>
-            <AppleCardTitle>Team Runner</AppleCardTitle>
-            <AppleCardDescription>
-              Esquivá rivales, activá poderes y sumá puntos. Dos intentos por día.
-            </AppleCardDescription>
+    <div
+      className={cn(
+        "relative left-1/2 w-screen -translate-x-1/2 bg-[radial-gradient(circle_at_50%_0%,rgba(139,92,246,0.16),transparent_55%)] text-foreground",
+        offsetMain && "-my-8",
+      )}
+    >
+      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[1500px] flex-col px-4 py-4 sm:px-6">
+        <header className="flex flex-wrap items-center justify-between gap-3 pb-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link
+              href={backHref}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground"
+            >
+              <ArrowLeftIcon className="size-3.5" aria-hidden />
+              Volver
+            </Link>
+            <div className="min-w-0">
+              <h1 className="truncate text-lg font-semibold tracking-tight">Team Runner</h1>
+              <p className="truncate text-xs text-muted-foreground">{playerName}</p>
+            </div>
           </div>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="rounded-full bg-foreground/5 px-2.5 py-1 tabular-nums">
-              Mejor: {day?.best ?? 0}
+          <div className="flex items-center gap-2 text-xs">
+            <span className="rounded-full bg-white/5 px-3 py-1.5 tabular-nums text-muted-foreground">
+              Mejor <strong className="text-foreground">{day?.best ?? 0}</strong>
             </span>
-            <span className="rounded-full bg-foreground/5 px-2.5 py-1 tabular-nums">
-              Intentos: {remaining}/{MAX_ATTEMPTS}
+            <span className="rounded-full bg-white/5 px-3 py-1.5 tabular-nums text-muted-foreground">
+              Intentos <strong className="text-foreground">{remaining}/{MAX_ATTEMPTS}</strong>
             </span>
           </div>
-        </AppleCardHeader>
+        </header>
 
-        {screen === "lobby" ? (
-          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-3 py-6 text-center">
-            <p className="text-sm text-muted-foreground">
-              Espacio o tocar para saltar. Flecha abajo para agacharte. Los poderes aparecen en el camino.
-            </p>
-            {notice ? <p className="text-sm text-destructive">{notice}</p> : null}
-            <Button onClick={play} disabled={remaining === 0}>
-              {remaining === 0 ? "Sin intentos hoy" : "Jugar"}
-            </Button>
-          </motion.div>
-        ) : (
-          <div className="space-y-3">
-            <div className="relative">
-              <canvas ref={canvasRef} className="w-full rounded-2xl" style={{ touchAction: "none" }} />
-              <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-background/70 px-3 py-1 text-sm font-semibold tabular-nums">
-                {score}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>Espacio: saltar · Abajo: agacharse</span>
-              {gameState === "gameover" ? (
-                <div className="flex items-center gap-2">
-                  <Button size="sm" onClick={play} disabled={remaining === 0}>
-                    Reintentar
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={backToLobby}>
-                    Volver
-                  </Button>
+        <div className="grid flex-1 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
+          <main className="flex min-h-0 flex-col justify-center">
+            {screen === "lobby" ? (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex flex-col items-center justify-center gap-5 py-8 text-center"
+              >
+                <Image
+                  src="/team-runner/player/run-03.png"
+                  alt=""
+                  width={284}
+                  height={423}
+                  priority
+                  className="h-40 w-auto drop-shadow-[0_0_36px_rgba(139,92,246,0.35)] sm:h-56"
+                />
+                <div className="max-w-xl space-y-1.5">
+                  <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">¿Cuánto aguantás?</h2>
+                  <p className="text-sm text-muted-foreground">
+                    Esquivá rivales, activá poderes y sumá puntos. Dos intentos por día; el ranking se actualiza al terminar.
+                  </p>
                 </div>
-              ) : null}
-            </div>
-          </div>
-        )}
-      </AppleCard>
+                {notice ? <p className="text-sm text-destructive">{notice}</p> : null}
+                <Button size="lg" onClick={play} disabled={remaining === 0}>
+                  {remaining === 0 ? "Sin intentos hoy" : "Jugar"}
+                </Button>
+              </motion.div>
+            ) : (
+              <div className="w-full space-y-3">
+                <div className="relative">
+                  <canvas
+                    ref={canvasRef}
+                    className="w-full rounded-2xl border border-white/10 bg-black/20 shadow-2xl shadow-black/40"
+                    style={{ touchAction: "none" }}
+                  />
+                  <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-background/70 px-3 py-1 text-sm font-semibold tabular-nums">
+                    {score}
+                  </div>
+                  {gameState === "gameover" ? (
+                    <div className="absolute inset-x-0 bottom-4 flex justify-center gap-2">
+                      <Button size="sm" onClick={play} disabled={remaining === 0}>
+                        Reintentar
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={backToLobby}>
+                        Volver
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </main>
+
+          <aside className="min-h-0 xl:pt-1">
+            <RankingPanel ranking={ranking} playerName={playerName} />
+          </aside>
+        </div>
+
+        <footer className="flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-muted-foreground">
+          <span>Espacio / tocar: saltar · ↓ / S: agacharse</span>
+          <span>Ranking diario · top 10</span>
+        </footer>
+      </div>
     </div>
+  );
+}
+
+function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerName: string }) {
+  const normalized = playerName.trim().toLowerCase();
+  const inTop = ranking.top.some((entry) => entry.player.trim().toLowerCase() === normalized);
+
+  return (
+    <section className="flex h-full flex-col rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold">
+          <TrophyIcon className="size-4 text-amber-400" aria-hidden />
+          Ranking de hoy
+        </h2>
+        <span className="text-[11px] tabular-nums text-muted-foreground">{ranking.total} jugadores</span>
+      </div>
+
+      {ranking.top.length === 0 ? (
+        <p className="py-8 text-center text-sm text-muted-foreground">
+          Todavía no hay puntajes. Jugá y entrá al top.
+        </p>
+      ) : (
+        <ol className="mt-3 space-y-1">
+          {ranking.top.map((entry) => {
+            const isMe = entry.player.trim().toLowerCase() === normalized;
+            return (
+              <li
+                key={`${entry.rank}-${entry.player}`}
+                className={cn(
+                  "flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm",
+                  isMe ? "bg-primary/15 text-foreground ring-1 ring-primary/30" : "text-muted-foreground",
+                )}
+              >
+                <span className="w-5 shrink-0 text-right text-xs font-semibold tabular-nums">{entry.rank}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">{entry.player}</span>
+                <span className="shrink-0 text-xs font-semibold tabular-nums text-foreground">{entry.score}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+
+      {ranking.me && !inTop ? (
+        <div className="mt-3 border-t border-white/10 pt-3">
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Tu posición</p>
+          <div className="mt-1 flex items-center gap-2 rounded-lg bg-primary/15 px-2 py-1.5 text-sm ring-1 ring-primary/30">
+            <span className="w-5 shrink-0 text-right text-xs font-semibold tabular-nums">{ranking.me.rank}</span>
+            <span className="min-w-0 flex-1 truncate font-medium">{ranking.me.player}</span>
+            <span className="shrink-0 text-xs font-semibold tabular-nums">{ranking.me.score}</span>
+          </div>
+        </div>
+      ) : null}
+
+      {!ranking.me ? (
+        <p className="mt-3 border-t border-white/10 pt-3 text-[11px] text-muted-foreground">
+          Tu puntaje de hoy aparece acá al terminar una partida.
+        </p>
+      ) : null}
+    </section>
   );
 }

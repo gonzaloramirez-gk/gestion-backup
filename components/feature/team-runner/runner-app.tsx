@@ -18,6 +18,7 @@ import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
 import { Game, type GameState } from "./game/Game";
 import { DEFAULT_CONFIG, type GameConfig } from "./game/config";
+import { RunnerTutorial } from "./runner-tutorial";
 import { cn } from "@/lib/utils";
 
 type DayState = { used: number; best: number };
@@ -67,6 +68,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   const [notice, setNotice] = useState<string | null>(null);
   const [runId, setRunId] = useState(0);
   const [ranking, setRanking] = useState<RunnerRanking>(initialRanking);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
@@ -78,6 +80,28 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDay(initial);
   }, [key]);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("team-runner:tutorial") !== "1") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setTutorialOpen(true);
+      }
+    } catch {
+      // Sin storage: no abrimos automáticamente.
+    }
+  }, []);
+
+  const closeTutorial = useCallback((open: boolean) => {
+    setTutorialOpen(open);
+    if (!open) {
+      try {
+        localStorage.setItem("team-runner:tutorial", "1");
+      } catch {
+        // Sin storage: se vuelve a mostrar la próxima.
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -138,7 +162,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   return (
     <div
       className={cn(
-        "relative left-1/2 w-screen -translate-x-1/2 bg-[radial-gradient(circle_at_50%_0%,rgba(139,92,246,0.16),transparent_55%)] text-foreground",
+        "team-runner-app relative left-1/2 w-screen -translate-x-1/2 bg-[radial-gradient(circle_at_50%_0%,rgba(139,92,246,0.16),transparent_55%)] text-foreground",
         offsetMain && "-my-8",
       )}
     >
@@ -147,7 +171,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
           <div className="flex min-w-0 items-center gap-3">
             <Link
               href={backHref}
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground"
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground focus-visible:bg-white/10 focus-visible:outline-none"
             >
               <ArrowLeftIcon className="size-3.5" aria-hidden />
               Volver
@@ -190,9 +214,24 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                   </p>
                 </div>
                 {notice ? <p className="text-sm text-destructive">{notice}</p> : null}
-                <Button size="lg" onClick={play} disabled={remaining === 0}>
-                  {remaining === 0 ? "Sin intentos hoy" : "Jugar"}
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    size="lg"
+                    onClick={play}
+                    disabled={remaining === 0}
+                    className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
+                  >
+                    {remaining === 0 ? "Sin intentos hoy" : "Jugar"}
+                  </Button>
+                  <Button
+                    size="lg"
+                    variant="outline"
+                    onClick={() => setTutorialOpen(true)}
+                    className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
+                  >
+                    Cómo jugar
+                  </Button>
+                </div>
               </motion.div>
             ) : (
               <div className="w-full space-y-3">
@@ -207,10 +246,20 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                   </div>
                   {gameState === "gameover" ? (
                     <div className="absolute inset-x-0 bottom-4 flex justify-center gap-2">
-                      <Button size="sm" onClick={play} disabled={remaining === 0}>
+                      <Button
+                        size="sm"
+                        onClick={play}
+                        disabled={remaining === 0}
+                        className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
+                      >
                         Reintentar
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={backToLobby}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={backToLobby}
+                        className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
+                      >
                         Volver
                       </Button>
                     </div>
@@ -227,9 +276,20 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
 
         <footer className="flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-muted-foreground">
           <span>Espacio / tocar: saltar · ↓ / S: agacharse</span>
-          <span>Ranking diario · top 10</span>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setTutorialOpen(true)}
+              className="rounded-full px-2 py-1 font-medium transition-colors hover:bg-white/5 hover:text-foreground focus-visible:bg-white/10 focus-visible:outline-none"
+            >
+              Cómo jugar
+            </button>
+            <span>Ranking diario · top 10</span>
+          </div>
         </footer>
       </div>
+
+      <RunnerTutorial open={tutorialOpen} onOpenChange={closeTutorial} />
     </div>
   );
 }

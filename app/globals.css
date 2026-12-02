@@ -263,6 +263,13 @@
   }
 }
 
+/* Team Runner: el foco del skip-link sobre <main> no debe pintar el anillo
+   verde gigante alrededor de todo el juego. */
+main:has(.team-runner-app):focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
 /* Rating focus ring — replace the library's harsh double outline */
 .rr--focus-reset,
 .rr--box:focus-visible .rr--svg {

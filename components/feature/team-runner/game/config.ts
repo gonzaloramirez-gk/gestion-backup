@@ -33,17 +33,21 @@ export const RUNNER_TUNING = {
   scorePerFrame: 0.35,
   obstacleClearBonus: 1,
   bossEvery: 800,
-  difficultyScore: 3200,
-  startSpeed: 8,
-  maxSpeed: 24,
-  startSpawnMin: 80,
-  startSpawnMax: 120,
-  endSpawnMin: 22,
-  endSpawnMax: 36,
+  difficultyScore: 2200,
+  startSpeed: 14,
+  maxSpeed: 36,
+  firstSpawnMin: 12,
+  firstSpawnMax: 18,
+  startSpawnMin: 29,
+  startSpawnMax: 43,
+  endSpawnMin: 16,
+  endSpawnMax: 26,
+  startPairChance: 0.30,
+  endPairChance: 0.75,
   bossScoreScale: 0.35,
 } as const;
 
-export function difficultyAt(score: number): { speed: number; spawnMin: number; spawnMax: number } {
+export function difficultyAt(score: number) {
   const t = Math.min(1, Math.max(0, score / RUNNER_TUNING.difficultyScore));
   const easeOut = 1 - Math.pow(1 - t, 2);
   return {
@@ -54,6 +58,8 @@ export function difficultyAt(score: number): { speed: number; spawnMin: number; 
     spawnMax: Math.round(
       RUNNER_TUNING.startSpawnMax + (RUNNER_TUNING.endSpawnMax - RUNNER_TUNING.startSpawnMax) * t,
     ),
+    pairChance: RUNNER_TUNING.startPairChance
+      + (RUNNER_TUNING.endPairChance - RUNNER_TUNING.startPairChance) * t,
   };
 }
 

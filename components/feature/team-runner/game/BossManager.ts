@@ -143,15 +143,16 @@ export class BossManager {
 
   private launchNextAttack(b: BossState, score: number): void {
     const spawnX = this.canvas.width + SPAWN_MARGIN;
-    if (!this.lane.canSpawn(spawnX, this.canvas.width, score)) return;
-
     const attack = b.level.attacks[b.nextAttack];
+    const dodge = attack === "charge" ? "jump" : HAZARDS[attack].dodge;
+    if (!this.lane.canSpawn(spawnX, this.canvas.width, score, dodge)) return;
+
     const obstacle = attack === "charge"
       ? new ChargingBoss(spawnX, this.groundY, b.image)
       : HAZARDS[attack].create(spawnX, this.groundY);
 
     this.hazards.push({ attack, obstacle, passed: false });
-    this.lane.record(obstacle.getBounds(), attack === "charge" ? "jump" : HAZARDS[attack].dodge);
+    this.lane.record(obstacle.getBounds(), dodge);
     b.nextAttack++;
     b.phase = b.nextAttack < b.level.attacks.length ? "windup" : "drain";
     b.timer = b.phase === "windup" ? b.level.windup : 0;
@@ -175,12 +176,19 @@ export class BossManager {
     for (const { obstacle } of this.hazards) obstacle.y += delta;
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
+  draw(ctx: CanvasRenderingContext2D, ahead = 0): void {
     const b = this.boss;
     if (!b) return;
 
     ctx.save();
-    for (const { obstacle } of this.hazards) obstacle.draw(ctx);
+    if (ahead > 0) {
+      ctx.save();
+      ctx.translate(-ahead, 0);
+    }
+    for (const { obstacle } of this.hazards) {
+      if (obstacle.x - ahead < this.canvas.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
+    }
+    if (ahead > 0) ctx.restore();
 
     const charging = this.hazards.some((hazard) => hazard.attack === "charge" && !hazard.passed);
     const bossCenter = b.x + b.w / 2;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { beforeEach, describe, it } from "node:test"
 
 import { getRunnerRanking, submitRunnerScore } from "@/lib/team-runner/ranking"
+import { RUNNER_RANKING_LIMIT } from "@/lib/team-runner/limits"
 import { resetDb, testDb } from "./helpers/db"
 
 const DATE = "2026-12-01"
@@ -48,14 +49,17 @@ describe("team runner global ranking of runs", () => {
     assert.equal(ranking.me?.rank, 1)
   })
 
-  it("shows the current player outside the top 10 by position", async () => {
-    for (let i = 1; i <= 12; i += 1) {
+  it("returns the top 20 and preserves the current player below the cutoff", async () => {
+    for (let i = 1; i <= 22; i += 1) {
       await submitRunnerScore({ player: `Jugador ${i}`, score: 200 - i, date: DATE })
     }
-    const ranking = await getRunnerRanking("Jugador 12")
-    assert.equal(ranking.top.length, 10)
-    assert.equal(ranking.me?.rank, 12)
-    assert.equal(ranking.me?.score, 188)
+    const ranking = await getRunnerRanking("Jugador 22")
+    assert.equal(RUNNER_RANKING_LIMIT, 20)
+    assert.equal(ranking.top.length, 20)
+    assert.equal(ranking.top.at(-1)?.rank, 20)
+    assert.equal(ranking.me?.rank, 22)
+    assert.equal(ranking.me?.score, 178)
+    assert.equal(ranking.total, 22)
   })
 
   it("is global across dates", async () => {

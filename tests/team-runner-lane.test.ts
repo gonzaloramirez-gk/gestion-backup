@@ -19,7 +19,8 @@ function recordWindows(
   frameCount: number,
 ) {
   const contactPlane = { x: RUNNER_BODY.x, w: RUNNER_BODY.w, y: -1000, h: 2000 }
-  const windows = new Map<Obstacle, { start: number; bounds: Bounds[] }>()
+  const windows = new Map<Obstacle, { start: number; visible: number; bounds: Bounds[] }>()
+  const seen = new WeakMap<Obstacle, number>()
   const timeScales: number[] = []
   let score = startingScore
   for (let frame = 0; frame < frameCount; frame++) {
@@ -30,8 +31,9 @@ function recordWindows(
     timeScales.push(timeScale)
     for (const obstacle of update(step)) {
       const bounds = obstacle.getBounds()
+      if (bounds.x < width && !seen.has(obstacle)) seen.set(obstacle, frame)
       if (!hitsRunner(contactPlane, bounds)) continue
-      const window = windows.get(obstacle) ?? { start: frame, bounds: [] }
+      const window = windows.get(obstacle) ?? { start: frame, visible: seen.get(obstacle)!, bounds: [] }
       window.bounds.push(bounds)
       windows.set(obstacle, window)
     }
@@ -46,32 +48,45 @@ function assertPlayable(
   context: string,
 ) {
   const config = { current: { ...DEFAULT_CONFIG, difficulty } }
+  const groups: { start: number; end: number; visible: number; overhead: boolean; byFrame: Bounds[][] }[] = []
+  for (const { start, visible, bounds } of timeline.windows) {
+    const end = start + bounds.length - 1
+    const overhead = bounds[0].y + bounds[0].h === groundY - 62
+    const previous = groups.at(-1)
+    if (previous && start <= previous.end + 1) {
+      assert.equal(previous.overhead, overhead, `${context}: opposing obstacles overlap`)
+      previous.end = Math.max(previous.end, end)
+      previous.visible = Math.max(previous.visible, visible)
+      bounds.forEach((bound, i) => (previous.byFrame[start - previous.start + i] ??= []).push(bound))
+    } else {
+      groups.push({ start, end, visible, overhead, byFrame: bounds.map((bound) => [bound]) })
+    }
+  }
   let nextAction = 0
   let previous = ""
-  for (const { start, bounds } of timeline.windows) {
-    const end = start + bounds.length - 1
+  for (const { start, end, visible, overhead, byFrame } of groups) {
     if (end + 98 >= timeline.timeScales.length) continue // allow the full slow-motion landing tail
     assert.ok(start >= nextAction, `${context}: overlapping actions at frame ${start}`)
-    const overhead = bounds[0].y + bounds[0].h === groundY - 62
 
     // Duck with feet on the floor. Jump by finding a real launch frame whose
     // discrete trajectory clears the whole horizontal contact window.
     if (overhead) {
       const dino = new Dino(groundY, config)
       dino.setCrouching(true)
-      assert.ok(bounds.every((bound) => !hitsRunner(dino.getBounds(), bound)), context)
+      assert.ok(byFrame.flat().every((bound) => !hitsRunner(dino.getBounds(), bound)), context)
       nextAction = end + 1
       previous = `duck at ${start}-${end}`
       continue
     }
 
     let landing: number | undefined
-    for (let launch = Math.max(nextAction, start - 90); launch <= start; launch++) {
+    for (let launch = Math.max(nextAction, visible); launch <= start; launch++) {
       const dino = new Dino(groundY, config)
       assert.equal(dino.jump(), true)
       for (let frame = launch; frame < timeline.timeScales.length; frame++) {
         dino.update(timeline.timeScales[frame])
-        if (frame >= start && frame <= end && hitsRunner(dino.getBounds(), bounds[frame - start])) break
+        if (frame >= start && frame <= end
+          && byFrame[frame - start].some((bound) => hitsRunner(dino.getBounds(), bound))) break
         if (frame >= end && dino.grounded) {
           landing = frame
           break
@@ -79,7 +94,7 @@ function assertPlayable(
       }
       if (landing !== undefined) break
     }
-    assert.ok(landing !== undefined, `${context}: no safe jump for ${JSON.stringify(bounds[0])} at ${start}-${end}; ready ${nextAction}; prev ${previous}`)
+    assert.ok(landing !== undefined, `${context}: no safe jump for ${JSON.stringify(byFrame[0])} at ${start}-${end}; ready ${nextAction}; prev ${previous}`)
     nextAction = landing + 1
     previous = `jump at ${start}-${end}; landing ${landing}`
   }
@@ -115,11 +130,31 @@ describe("team runner hazard lane", () => {
     }
   })
 
+  it("starts pressure early and produces more encounters as the score climbs", () => {
+    const width = 800
+    const canvas = { width, height: 256 } as HTMLCanvasElement
+    const counts = [0, 850, 2400].map((startingScore) => {
+      const manager = new ObstacleManager(canvas, { current: DEFAULT_CONFIG }, createRng(173))
+      let cleared = 0
+      let firstSpawn: number | undefined
+      manager.onClear = () => { cleared++ }
+      for (let frame = 1; frame <= 3600; frame++) {
+        const score = startingScore + frame * RUNNER_TUNING.scorePerFrame + cleared * RUNNER_TUNING.obstacleClearBonus
+        manager.update({ score, speed: trackSpeed(score, width), timeScale: 1 })
+        if (manager.obstacles.length > 0) firstSpawn ??= frame
+      }
+      assert.ok(firstSpawn !== undefined && firstSpawn <= RUNNER_TUNING.firstSpawnMax)
+      return cleared
+    })
+    assert.ok(counts[0] >= 65, `opening obstacle density: ${counts[0]}/min`)
+    assert.ok(counts[0] < counts[1] && counts[1] < counts[2], `density by score: ${counts}`)
+  })
+
   it("leaves real escape paths for sampled seeded tracks across scores, widths and physics", () => {
-    for (const width of [320, 800, 1600]) {
+    for (const width of [320, 375, 800, 1600]) {
       const canvas = { width, height: Math.max(180, Math.floor(width * 0.32)) } as HTMLCanvasElement
-      for (const score of [0, 850, 2200]) {
-        for (const seed of [1, 798]) {
+      for (const score of [0, 850, 2200, 4000]) {
+        for (const seed of [1, 2, 17, 131, 421, 798]) {
           const manager = new ObstacleManager(canvas, { current: DEFAULT_CONFIG }, createRng(seed))
           const timeline = recordWindows(width, score, (step) => {
             manager.update(step)

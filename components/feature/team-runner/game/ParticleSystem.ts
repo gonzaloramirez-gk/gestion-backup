@@ -13,6 +13,8 @@ interface Particle {
 export class ParticleSystem {
   private particles: Particle[] = [];
 
+  constructor(private readonly enabled = true) {}
+
   private emit(
     x: number,
     y: number,
@@ -24,6 +26,7 @@ export class ParticleSystem {
     spreadAngle: { minA: number; maxA: number },
     gravity = 0.1
   ): void {
+    if (!this.enabled) return;
     for (let i = 0; i < count; i++) {
       const angle =
         spreadAngle.minA + Math.random() * (spreadAngle.maxA - spreadAngle.minA);

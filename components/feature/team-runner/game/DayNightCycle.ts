@@ -4,8 +4,9 @@ import { PALETTE } from "./theme";
 /** Ciclo día/noche simplificado: solo gradiente, sin luna, sol ni estrellas. */
 export class DayNightCycle {
   private frame = 0;
-  private isNight = false;
   private transitionT = 0;
+  private gradient: CanvasGradient | null = null;
+  private gradientPhase = -1;
   private canvas: HTMLCanvasElement;
 
   private readonly CYCLE_LENGTH = 700;
@@ -17,25 +18,22 @@ export class DayNightCycle {
 
   update(): void {
     this.frame++;
-    if (this.frame > 0 && this.frame % this.CYCLE_LENGTH === 0) this.isNight = !this.isNight;
-    const phaseFrame = this.frame % this.CYCLE_LENGTH;
-    if (phaseFrame < this.TRANSITION_FRAMES) {
-      this.transitionT = this.isNight
-        ? phaseFrame / this.TRANSITION_FRAMES
-        : 1 - phaseFrame / this.TRANSITION_FRAMES;
-    } else {
-      this.transitionT = this.isNight ? 1 : 0;
-    }
+    const cycle = Math.floor(this.frame / this.CYCLE_LENGTH);
+    if (cycle === 0) return;
+    const progress = Math.min(1, (this.frame % this.CYCLE_LENGTH) / this.TRANSITION_FRAMES);
+    this.transitionT = cycle % 2 === 1 ? progress : 1 - progress;
   }
 
   drawBackground(ctx: CanvasRenderingContext2D): void {
     const { canvas } = this;
-    const top = lerpColor(PALETTE.skyTop, PALETTE.nightTop, this.transitionT);
-    const bottom = lerpColor(PALETTE.skyBottom, PALETTE.nightBottom, this.transitionT);
-    const grad = ctx.createLinearGradient(0, 0, 0, canvas.height * 0.85);
-    grad.addColorStop(0, top);
-    grad.addColorStop(1, bottom);
-    ctx.fillStyle = grad;
+    if (!this.gradient || this.gradientPhase !== this.transitionT) {
+      this.gradientPhase = this.transitionT;
+      const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height * 0.85);
+      gradient.addColorStop(0, lerpColor(PALETTE.skyTop, PALETTE.nightTop, this.transitionT));
+      gradient.addColorStop(1, lerpColor(PALETTE.skyBottom, PALETTE.nightBottom, this.transitionT));
+      this.gradient = gradient;
+    }
+    ctx.fillStyle = this.gradient;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
@@ -44,6 +42,6 @@ export class DayNightCycle {
   }
 
   resize(): void {
-    // El gradiente no depende del tamaño.
+    this.gradient = null;
   }
 }

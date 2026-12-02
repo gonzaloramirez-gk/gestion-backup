@@ -1,101 +1,112 @@
-export class SoundManager {
-  private ctx: AudioContext | null = null;
-  private enabled = true;
+const MASTER_VOLUME = 0.28;
+const ATTACK_SECONDS = 0.012;
 
-  private getCtx(): AudioContext {
-    if (!this.ctx) {
-      this.ctx = new AudioContext();
+type Tone = "sine" | "triangle";
+
+export class SoundManager {
+  private audio: { ctx: AudioContext; master: GainNode } | null = null;
+  private muted = false;
+
+  private getAudio(): { ctx: AudioContext; master: GainNode } {
+    if (!this.audio) {
+      const ctx = new AudioContext();
+      const master = ctx.createGain();
+      master.gain.value = this.muted ? 0 : MASTER_VOLUME;
+      master.connect(ctx.destination);
+      this.audio = { ctx, master };
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
+
+    const { ctx } = this.audio;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    return this.audio;
+  }
+
+  prime(): void {
+    if (this.muted) return;
+    try {
+      this.getAudio();
+    } catch {
+      // El juego sigue si el navegador no puede habilitar Web Audio.
     }
-    return this.ctx;
   }
 
   private playTone(
     freq: number,
     endFreq: number,
     duration: number,
-    type: OscillatorType = 'sine',
-    volume = 0.3,
-    delay = 0
+    level: number,
+    delay = 0,
+    type: Tone = "sine",
   ): void {
-    if (!this.enabled) return;
+    if (this.muted) return;
     try {
-      const ctx = this.getCtx();
+      const { ctx, master } = this.getAudio();
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.type = type;
       const t = ctx.currentTime + delay;
+
+      osc.type = type;
+      osc.connect(gain);
+      gain.connect(master);
       osc.frequency.setValueAtTime(freq, t);
       osc.frequency.linearRampToValueAtTime(endFreq, t + duration);
-      gain.gain.setValueAtTime(volume, t);
+      gain.gain.setValueAtTime(0, t);
+      gain.gain.linearRampToValueAtTime(level, t + ATTACK_SECONDS);
       gain.gain.linearRampToValueAtTime(0, t + duration);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
       osc.start(t);
-      osc.stop(t + duration + 0.01);
+      osc.stop(t + duration);
     } catch {
-      // Audio unavailable
+      // No se bloquea el input si no hay audio disponible.
     }
   }
 
   jump(): void {
-    this.playTone(300, 600, 0.12, 'sine', 0.2);
+    this.playTone(300, 410, 0.18, 0.24);
   }
 
   land(): void {
-    this.playTone(150, 80, 0.08, 'triangle', 0.25);
+    this.playTone(165, 132, 0.12, 0.17, 0, "triangle");
   }
 
   gameOver(): void {
-    this.playTone(500, 150, 0.18, 'sawtooth', 0.3);
-    this.playTone(300, 80, 0.25, 'sawtooth', 0.25, 0.15);
-    this.playTone(180, 60, 0.3, 'sawtooth', 0.2, 0.35);
+    this.playTone(330, 312, 0.29, 0.24);
+    this.playTone(247, 228, 0.38, 0.20, 0.19);
   }
 
   milestone(): void {
-    [0, 0.08, 0.16].forEach((delay, i) => {
-      this.playTone(
-        [523, 659, 784][i],
-        [659, 784, 1047][i],
-        0.12,
-        'sine',
-        0.2,
-        delay
-      );
+    [392, 494, 587].forEach((note, i) => {
+      this.playTone(note, note, 0.22, 0.23, i * 0.12);
     });
-  }
-
-  powerUp(): void {
-    this.playTone(600, 1200, 0.15, 'sine', 0.25);
-    this.playTone(800, 1400, 0.12, 'sine', 0.15, 0.05);
   }
 
   bossArrive(): void {
-    this.playTone(60, 40, 0.5, 'sawtooth', 0.35);
-    this.playTone(100, 200, 0.8, 'triangle', 0.25, 0.3);
-    this.playTone(200, 400, 0.5, 'sine', 0.2, 0.8);
+    this.playTone(147, 138, 0.42, 0.27, 0, "triangle");
+    this.playTone(220, 208, 0.36, 0.21, 0.21);
+    this.playTone(294, 277, 0.34, 0.19, 0.41);
   }
 
   bossDefeat(): void {
-    [0, 0.1, 0.2, 0.35].forEach((delay, i) => {
-      this.playTone(
-        [523, 659, 784, 1047][i],
-        [659, 784, 1047, 1319][i],
-        0.15,
-        'sine',
-        0.25,
-        delay
-      );
+    [392, 494, 587, 784].forEach((note, i) => {
+      this.playTone(note, note, 0.28, 0.23, i * 0.13);
     });
   }
 
-  setEnabled(v: boolean): void {
-    this.enabled = v;
+  setMuted(value: boolean): void {
+    this.muted = value;
+    if (!this.audio) return;
+    const { ctx, master } = this.audio;
+    master.gain.setTargetAtTime(value ? 0 : MASTER_VOLUME, ctx.currentTime, 0.015);
   }
 
-  setMuted(value: boolean): void {
-    this.enabled = !value;
+  destroy(): void {
+    if (!this.audio) return;
+    const { ctx, master } = this.audio;
+    this.audio = null;
+    master.disconnect();
+    void ctx.close().catch(() => undefined);
   }
 }

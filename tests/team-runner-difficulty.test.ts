@@ -14,18 +14,23 @@ describe("team runner difficulty curve", () => {
     assert.equal(start.spawnMax, RUNNER_TUNING.startSpawnMax)
     assert.equal(cap.spawnMin, RUNNER_TUNING.endSpawnMin)
     assert.equal(cap.spawnMax, RUNNER_TUNING.endSpawnMax)
+    assert.equal(start.pairChance, RUNNER_TUNING.startPairChance)
+    assert.equal(cap.pairChance, RUNNER_TUNING.endPairChance)
   })
 
   it("never goes backwards and clamps above the cap", () => {
     const scores = [0, 100, 250, 400, 550, 700, 1200]
     let previousSpeed = 0
     let previousSpawn = Number.POSITIVE_INFINITY
+    let previousPairChance = 0
     for (const score of scores) {
       const curve = difficultyAt(score)
       assert.ok(curve.speed >= previousSpeed)
       assert.ok(curve.spawnMin <= previousSpawn)
+      assert.ok(curve.pairChance >= previousPairChance)
       previousSpeed = curve.speed
       previousSpawn = curve.spawnMin
+      previousPairChance = curve.pairChance
     }
     assert.deepEqual(difficultyAt(4000), difficultyAt(RUNNER_TUNING.difficultyScore))
   })

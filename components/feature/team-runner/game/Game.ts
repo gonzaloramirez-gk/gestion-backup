@@ -18,6 +18,7 @@ import { PALETTE } from './theme';
 export type GameState = 'idle' | 'running' | 'gameover' | 'paused' | 'boss';
 
 const STEP_MS = 1000 / 60;
+const CLOCK_EPSILON_MS = 1e-8;
 const BOSS_INTERMISSION = 180;
 
 export class Game {
@@ -27,11 +28,13 @@ export class Game {
   private rafId: number | null = null;
   private lastTs: number | null = null;
   private stepBudget = 0;
+  private nextPaintTs: number | null = null;
 
   // State
   state: GameState = 'idle';
   score = 0;
   highScore = 0;
+  private lastScoreSent = 0;
   private crouching = false;
   private flashFrames = 0;
   private hitFlash = 0;
@@ -92,8 +95,7 @@ export class Game {
 
     this.resizeObserver = new ResizeObserver(() => {
       const previousGround = this.groundY;
-      this.resizeCanvas();
-      this.onResize(this.groundY - previousGround);
+      if (this.resizeCanvas()) this.onResize(this.groundY - previousGround);
     });
     this.resizeObserver.observe(canvas);
 
@@ -108,9 +110,13 @@ export class Game {
     return this.canvas.height - 40;
   }
 
-  private resizeCanvas(): void {
-    this.canvas.width = Math.max(MIN_TRACK_WIDTH, this.canvas.offsetWidth || 800);
-    this.canvas.height = Math.min(520, Math.max(180, Math.floor(this.canvas.width * 0.32)));
+  private resizeCanvas(): boolean {
+    const width = Math.max(MIN_TRACK_WIDTH, this.canvas.offsetWidth || 800);
+    const height = Math.min(520, Math.max(180, Math.floor(width * 0.32)));
+    if (this.canvas.width === width && this.canvas.height === height) return false;
+    if (this.canvas.width !== width) this.canvas.width = width;
+    if (this.canvas.height !== height) this.canvas.height = height;
+    return true;
   }
 
   private onResize(groundDelta: number): void {
@@ -124,14 +130,14 @@ export class Game {
   }
 
   private initEntities(): void {
-    this.particles = new ParticleSystem();
+    this.particles = new ParticleSystem(!this.reducedMotion);
     this.ground = new Ground(this.canvas);
     this.dayNight = new DayNightCycle(this.canvas);
     this.dino = new Dino(this.groundY, this.configRef);
     this.obstacleManager = new ObstacleManager(this.canvas, this.configRef, this.rng);
     this.bossManager = new BossManager(this.canvas, this.particles);
 
-    this.obstacleManager.onClear = (hazard) => {
+    this.obstacleManager.onClear = () => {
       this.score += RUNNER_TUNING.obstacleClearBonus;
     };
 
@@ -170,6 +176,7 @@ export class Game {
 
   private startGame(): void {
     this.score = 0;
+    this.lastScoreSent = 0;
     this.speedLimitWidth = this.canvas.width;
     this.stepBudget = 0;
     this.crouching = false;
@@ -178,9 +185,10 @@ export class Game {
     this.nextBoss = 0;
     this.bossIntermission = 0;
 
-    this.dino = new Dino(this.groundY, this.configRef);
+    this.dino.reset();
     this.obstacleManager.reset();
     this.bossManager.reset();
+    this.sound.prime();
 
     this.state = 'running';
     this.onStateChange(this.state);
@@ -220,7 +228,7 @@ export class Game {
     // La lógica corre a 60 Hz, independientemente del refresh del monitor.
     if (dt >= 0 && dt <= 100 && (this.state === 'running' || this.state === 'boss')) {
       this.stepBudget += dt;
-      while (this.stepBudget + 1e-8 >= STEP_MS) {
+      while (this.stepBudget + CLOCK_EPSILON_MS >= STEP_MS) {
         this.stepBudget -= STEP_MS;
         this.update();
       }
@@ -228,7 +236,16 @@ export class Game {
       this.stepBudget = 0;
     }
 
-    this.draw();
+    // Un cuadro por ventana de 60 FPS como máximo. En monitores lentos
+    // descartamos cuadros perdidos, no los pasos de simulación de ese rAF.
+    if (this.nextPaintTs === null || dt < 0 || dt > 100) this.nextPaintTs = timestamp;
+    const paintOverdue = timestamp - this.nextPaintTs + CLOCK_EPSILON_MS;
+    if (paintOverdue >= 0) {
+      this.nextPaintTs += (Math.floor(paintOverdue / STEP_MS) + 1) * STEP_MS;
+      const playing = this.state === 'running' || this.state === 'boss';
+      const substep = playing ? Math.max(0, Math.min(1, this.stepBudget / STEP_MS)) : 0;
+      this.draw(substep);
+    }
     this.rafId = requestAnimationFrame(this.tick);
   }
 
@@ -251,7 +268,7 @@ export class Game {
 
     const prevGrounded = this.dino.grounded;
     this.dino.setCrouching(this.crouching);
-    this.dino.update(step.timeScale);
+    this.dino.update(step.timeScale, step.speed);
 
     if (!prevGrounded && this.dino.grounded) {
       this.sound.land();
@@ -283,7 +300,10 @@ export class Game {
       this.sound.milestone();
       if (!this.reducedMotion) this.particles.scoreSparkle(this.canvas.width / 2, this.canvas.height / 2);
     }
-    this.onScoreChange(scoreInt);
+    if (scoreInt !== this.lastScoreSent) {
+      this.lastScoreSent = scoreInt;
+      this.onScoreChange(scoreInt);
+    }
     this.checkCollisions();
   }
 
@@ -314,23 +334,26 @@ export class Game {
     this.onStateChange(this.state);
   }
 
-  private draw(): void {
+  private draw(substep = 0): void {
     const { ctx, canvas } = this;
+    // El remanente del reloj sólo mueve la presentación: no modifica
+    // posiciones de simulación, hitboxes ni el puntaje.
+    const ahead = substep * trackSpeed(this.score, this.speedLimitWidth);
 
     // Background
     this.dayNight.drawBackground(ctx);
 
     // Ground
-    this.ground.draw(ctx);
+    this.ground.draw(ctx, ahead);
 
     // Particles (behind dino)
     if (!this.reducedMotion) this.particles.draw(ctx);
 
     // Obstacles
-    this.obstacleManager.draw(ctx);
+    this.obstacleManager.draw(ctx, ahead);
 
     // Boss
-    this.bossManager.draw(ctx);
+    this.bossManager.draw(ctx, ahead);
 
     // Boss intro banner (first frames of entry)
     const boss = this.bossManager.currentBoss;
@@ -351,7 +374,7 @@ export class Game {
 
 
     // Dino
-    this.dino.draw(ctx);
+    this.dino.draw(ctx, substep);
 
     // Flash overlay
     if (this.flashFrames > 0) {
@@ -428,5 +451,6 @@ export class Game {
     }
     this.resizeObserver.disconnect();
     this.input.destroy();
+    this.sound.destroy();
   }
 }

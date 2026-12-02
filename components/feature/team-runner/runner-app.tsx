@@ -27,6 +27,7 @@ type Props = {
   playerKey: string;
   playerName: string;
   playDate: string;
+  resetAt?: string;
   backHref: string;
   initialRanking: RunnerRanking;
   offsetMain?: boolean;
@@ -61,7 +62,7 @@ function writeDayState(key: string, state: DayState): void {
   }
 }
 
-export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true, seed }: Props) {
+export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true, seed, resetAt }: Props) {
   const prefersReducedMotion = useReducedMotion();
   const [screen, setScreen] = useState<"lobby" | "game">("lobby");
   const [score, setScore] = useState(0);
@@ -80,6 +81,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   });
   const [bossLevel, setBossLevel] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [resetCountdown, setResetCountdown] = useState<string>("");
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
@@ -196,10 +198,28 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     return () => window.removeEventListener("keydown", handler);
   }, [countdown]);
 
+  // Countdown to the next 9am reset when attempts are exhausted.
+  useEffect(() => {
+    if (!resetAt) return;
+    const target = new Date(resetAt).getTime();
+    const tick = () => {
+      const diff = Math.max(0, target - Date.now());
+      const h = Math.floor(diff / 3_600_000);
+      const m = Math.floor((diff % 3_600_000) / 60_000);
+      const s = Math.floor((diff % 60_000) / 1000);
+      setResetCountdown(
+        `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`,
+      );
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [resetAt]);
+
   const play = useCallback(() => {
     const current = day ?? readDayState(key);
     if (current.used >= MAX_ATTEMPTS) {
-      setNotice("Usaste los dos intentos de hoy. Volvé mañana.");
+      setNotice("Usaste los dos intentos. Se renuevan a las 09:00.");
       return;
     }
     const next = { used: current.used + 1, best: current.best };
@@ -290,24 +310,43 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                   </p>
                 </div>
                 {notice ? <p className="text-sm text-destructive">{notice}</p> : null}
-                <div className="flex flex-wrap items-center justify-center gap-2">
+                {remaining === 0 ? (
+                  <div className="flex flex-col items-center gap-3 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-6 py-5 text-center">
+                    <p className="text-sm font-semibold text-amber-300">Usaste los 2 intentos de hoy</p>
+                    <p className="text-xs text-muted-foreground">Próximo intento disponible en</p>
+                    <span className="font-mono text-3xl font-bold tabular-nums text-foreground">{resetCountdown}</span>
+                    <p className="text-[11px] text-muted-foreground">Los intentos se renuevan a las 09:00</p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      size="lg"
+                      onClick={play}
+                      disabled={remaining === 0}
+                      className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
+                    >
+                      {remaining === 0 ? "Sin intentos" : "Jugar"}
+                    </Button>
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      onClick={() => setTutorialOpen(true)}
+                      className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
+                    >
+                      Cómo jugar
+                    </Button>
+                  </div>
+                )}
+                {remaining > 0 ? (
                   <Button
-                    size="lg"
-                    onClick={play}
-                    disabled={remaining === 0}
-                    className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
-                  >
-                    {remaining === 0 ? "Sin intentos hoy" : "Jugar"}
-                  </Button>
-                  <Button
-                    size="lg"
-                    variant="outline"
+                    size="sm"
+                    variant="ghost"
                     onClick={() => setTutorialOpen(true)}
                     className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
                   >
                     Cómo jugar
                   </Button>
-                </div>
+                ) : null}
               </motion.div>
             ) : (
               <div className="w-full space-y-3">
@@ -328,23 +367,40 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                     {score}
                   </div>
                   {gameState === "gameover" ? (
-                    <div className="absolute inset-x-0 bottom-4 flex justify-center gap-2">
-                      <Button
-                        size="sm"
-                        onClick={play}
-                        disabled={remaining === 0}
-                        className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
-                      >
-                        Reintentar
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={backToLobby}
-                        className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
-                      >
-                        Volver
-                      </Button>
+                    <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
+                      <div className="flex w-full max-w-md flex-col gap-3 rounded-2xl border border-white/10 bg-background/85 p-4 backdrop-blur">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs uppercase tracking-wide text-muted-foreground">Partida terminada</span>
+                          <span className="text-xs tabular-nums text-muted-foreground">Mejor {day?.best ?? 0}</span>
+                        </div>
+                        <div className="flex items-baseline justify-between">
+                          <span className="text-3xl font-bold tabular-nums">{score}</span>
+                          <span className="text-xs text-muted-foreground">puntos</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {remaining > 0 ? (
+                            <Button
+                              size="sm"
+                              onClick={play}
+                              className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
+                            >
+                              Reintentar ({remaining} {remaining === 1 ? "intento" : "intentos"})
+                            </Button>
+                          ) : (
+                            <span className="rounded-lg bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 ring-1 ring-amber-400/30">
+                              Sin intentos · {resetCountdown}
+                            </span>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={backToLobby}
+                            className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
+                          >
+                            Volver al lobby
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                   ) : null}
                 </div>

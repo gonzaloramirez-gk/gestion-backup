@@ -78,6 +78,34 @@ export function todayISO(): string {
   return argDateFormatter.format(new Date())
 }
 
+/**
+ * "Día de juego" del Team Runner: el día se reinicia a las 09:00 ART (no a
+ * medianoche). Antes de las 09:00, el día de juego sigue siendo el anterior.
+ */
+export function runnerPlayDate(now: Date = new Date()): string {
+  const hour = toArgHour(now)
+  const today = todayISOFor(now)
+  if (hour >= 9) return today
+  return addDays(today, -1)
+}
+
+/**
+ * Próximo reset de intentos del Team Runner (09:00 ART) como ISO timestamp.
+ */
+export function nextRunnerResetISO(now: Date = new Date()): string {
+  const today = todayISOFor(now)
+  const [y, m, d] = today.split("-").map(Number)
+  const todayReset = Date.UTC(y, m - 1, d, 12, 0, 0) // 09:00 ART = 12:00 UTC
+  if (now.getTime() < todayReset) return new Date(todayReset).toISOString()
+  const tomorrow = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0))
+  return tomorrow.toISOString()
+}
+
+/** Today as an ISO YYYY-MM-DD value in Argentina time for a given instant. */
+function todayISOFor(now: Date): string {
+  return argDateFormatter.format(now)
+}
+
 /** Wall-clock time (HH:MM, 24h) in Argentina time. */
 export function toArgTime(date: Date): string {
   return argTimeFormatter.format(date)

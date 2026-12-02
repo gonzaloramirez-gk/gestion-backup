@@ -13,6 +13,7 @@ function withGame(
     dino: Dino
     obstacleManager: ObstacleManager
     update(): void
+    draw(substep?: number): void
     checkCollisions(): void
   }, frame: FrameRequestCallback) => void,
   onBossLevel?: (level: BossLevel | null) => void,
@@ -57,13 +58,29 @@ function withGame(
 }
 
 describe("team runner engine transitions", () => {
-  it("earns the same passive score at 60 Hz and 120 Hz", () => {
-    for (const hz of [60, 120]) {
-      withGame((game, _, frame) => {
-        for (let index = 0; index <= hz; index++) frame(index * 1000 / hz)
+  it("simulates at 60 Hz and renders no more than 60 FPS across refresh rates", () => {
+    for (const hz of [24, 30, 60, 90, 120, 144, 240]) {
+      withGame((game, engine, frame) => {
+        let paints = 0
+        engine.draw = () => { paints++ }
+        frame(0)
+        paints = 0
+        for (let index = 1; index <= hz; index++) frame(index * 1000 / hz)
         assert.ok(Math.abs(game.score - 60 * RUNNER_TUNING.scorePerFrame) < 1e-9)
+        assert.equal(paints, Math.min(60, hz), `${hz} Hz`)
       })
     }
+  })
+
+  it("passes the fractional simulation remainder to paints on uneven refresh slots", () => {
+    withGame((game, engine, frame) => {
+      const drawn: number[] = []
+      engine.draw = (substep = 0) => drawn.push(substep)
+      for (let i = 0; i <= 3; i++) frame(i * 1000 / 144)
+      assert.equal(game.score, RUNNER_TUNING.scorePerFrame)
+      assert.equal(drawn.length, 2)
+      assert.ok(Math.abs(drawn[1] - 0.25) < 1e-9)
+    })
   })
 
   it("kills the player on the first collision (no shield)", () => {

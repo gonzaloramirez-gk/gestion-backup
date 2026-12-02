@@ -10,6 +10,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { isISODate } from "@/lib/domain/date";
+import { RUNNER_RANKING_LIMIT } from "./limits";
 import { getRunnerRankingDb, insertRunnerRunDb } from "./ranking-db";
 
 export type RunnerRankingEntry = {
@@ -84,7 +85,7 @@ function rankingFromStore(store: Store, player: string): RunnerRanking {
       b.score - a.score ||
       (a.createdAt ?? a.date).localeCompare(b.createdAt ?? b.date),
   );
-  const top = sorted.slice(0, 10).map((entry, index) => ({
+  const top = sorted.slice(0, RUNNER_RANKING_LIMIT).map((entry, index) => ({
     rank: index + 1,
     player: entry.player,
     score: entry.score,

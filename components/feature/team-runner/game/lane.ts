@@ -31,20 +31,23 @@ export function hasPassedRunner(obstacle: Bounds): boolean {
 export function hasRecoveryGap(
   previous: Bounds,
   dodge: Dodge,
+  nextDodge: Dodge,
   spawnX: number,
   width: number,
   score: number,
 ): boolean {
-  // Da tiempo a aterrizar incluso si el salto anterior empezó tarde,
-  // más el ascenso necesario para el siguiente obstáculo (hasta 84 px).
-  const recoveryFrames = dodge === "jump" ? LONGEST_JUMP + JUMP_LEAD_IN : 18;
+  // Un salto necesita aterrizaje. Otro salto añade el despegue siguiente;
+  // dos agachadas pueden mantener la postura sin ese costo.
+  const recoveryFrames = dodge === "jump"
+    ? LONGEST_JUMP + (nextDodge === "jump" ? JUMP_LEAD_IN : 3)
+    : nextDodge === "jump" ? 18 : 10;
   const framesToPass = (spawnX - RUNNER_BODY.x + previous.w) / trackSpeed(score, width);
   // El mundo acelera al sumar puntos. Doble puntaje con estrella y
   // medio paso durante slowmo son el peor caso para un hueco ya generado.
   const maxPointsPerStep = (2 * RUNNER_TUNING.scorePerFrame) / SLOW_MOTION_SCALE
-    + RUNNER_TUNING.obstacleClearBonus / 18;
+    + 2 * RUNNER_TUNING.obstacleClearBonus / 10;
   const futureScore = score + (framesToPass + recoveryFrames) * maxPointsPerStep
-    + RUNNER_TUNING.obstacleClearBonus;
+    + 2 * RUNNER_TUNING.obstacleClearBonus;
   const gap = spawnX - (previous.x + previous.w) - RUNNER_BODY.w;
   return gap >= recoveryFrames * trackSpeed(futureScore, width);
 }
@@ -56,8 +59,8 @@ export class HazardLane {
     if (this.last) this.last.bounds.x -= distance;
   }
 
-  canSpawn(spawnX: number, width: number, score: number): boolean {
-    return !this.last || hasRecoveryGap(this.last.bounds, this.last.dodge, spawnX, width, score);
+  canSpawn(spawnX: number, width: number, score: number, nextDodge: Dodge): boolean {
+    return !this.last || hasRecoveryGap(this.last.bounds, this.last.dodge, nextDodge, spawnX, width, score);
   }
 
   record(bounds: Bounds, dodge: Dodge): void {

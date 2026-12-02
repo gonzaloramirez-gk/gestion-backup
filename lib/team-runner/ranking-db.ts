@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { mutate, query, queryOne } from "@/lib/db/query-switch";
+import { RUNNER_RANKING_LIMIT } from "./limits";
 import type { RunnerRanking, RunnerRankingEntry } from "./ranking";
 
 type RunRow = {
@@ -38,7 +39,7 @@ export async function getRunnerRankingDb(playerKey: string): Promise<RunnerRanki
     `SELECT player_name AS player, score, played_date AS date, created_at
        FROM team_runner_runs
       ORDER BY score DESC, created_at ASC
-      LIMIT 10`,
+      LIMIT ${RUNNER_RANKING_LIMIT}`,
   );
   const best = await queryOne<RunRow>(
     `SELECT player_name AS player, score, played_date AS date, created_at

@@ -1,9 +1,24 @@
 import type { RefObject } from "react";
-import { difficultyAt, type GameConfig } from "./config";
+import { difficultyAt, RUNNER_TUNING, type GameConfig } from "./config";
 import { HAZARDS, type ObstacleKind } from "./hazards";
-import { HazardLane, hasPassedRunner, SPAWN_MARGIN, type TrackStep } from "./lane";
+import { HazardLane, hasPassedRunner, SPAWN_MARGIN, type Dodge, type TrackStep } from "./lane";
 import type { Obstacle } from "./obstacles/Obstacle";
-import { randomInt, type Rng } from "./rng";
+import { pick, randomInt, type Rng } from "./rng";
+
+type Wave = readonly [ObstacleKind, ...ObstacleKind[]];
+
+const SOLO = {
+  jump: ["package", "cart", "stack", "ground-sign", "drone-low"],
+  duck: ["drone-high", "arm", "banned"],
+} as const;
+
+// Las parejas se resuelven con una sola maniobra. Salto: dos figuras bajas
+// caben en el arco más corto a la velocidad inicial; duck: mantené la postura.
+const PAIRS = {
+  jump: [["package", "cart"], ["cart", "drone-low"], ["drone-low", "package"]],
+  duck: [["drone-high", "banned"], ["arm", "drone-high"], ["banned", "arm"]],
+} as const satisfies Record<Dodge, readonly Wave[]>;
+const PAIR_GAP = 8;
 
 export class ObstacleManager {
   obstacles: Obstacle[] = [];
@@ -11,47 +26,48 @@ export class ObstacleManager {
 
   private readonly lane = new HazardLane();
   private spawnTimer = 0;
-  private spawnInterval = 80;
-  private lastKind: ObstacleKind | null = null;
+  private spawnInterval: number = RUNNER_TUNING.firstSpawnMin;
+  private lastDodge: Dodge | null = null;
+  private queuedWave: Wave | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly configRef: RefObject<GameConfig>,
     private readonly rng: Rng,
   ) {
-    this.resetSpawnTimer(0);
+    this.resetSpawnTimer(0, true);
   }
 
-  private resetSpawnTimer(score: number): void {
+  private resetSpawnTimer(score: number, first = false): void {
     const config = this.configRef.current!;
     const frequency = config.customFrequency;
     const { spawnMin, spawnMax } = config.difficulty === "custom"
       ? { spawnMin: Math.floor(110 - frequency * 8), spawnMax: Math.floor(160 - frequency * 5) }
-      : difficultyAt(score);
+      : first
+        ? { spawnMin: RUNNER_TUNING.firstSpawnMin, spawnMax: RUNNER_TUNING.firstSpawnMax }
+        : difficultyAt(score);
     this.spawnInterval = randomInt(this.rng, spawnMin, spawnMax);
     this.spawnTimer = 0;
   }
 
-  private pickKind(): ObstacleKind {
+  private pickWave(score: number): Wave {
     const parcel = () => this.rng() < 0.6 ? "package" : "stack";
     const drone = () => this.rng() < 0.5 ? "drone-low" : "drone-high";
     const urban = () => this.rng() < 0.5 ? "cart" : "ground-sign";
 
     switch (this.configRef.current!.obstacleTheme) {
-      case "birds": return drone();
-      case "mixed": return this.rng() < 0.5 ? parcel() : drone();
-      case "urban": return urban();
+      case "birds": return [drone()];
+      case "mixed": return [this.rng() < 0.5 ? parcel() : drone()];
+      case "urban": return [urban()];
       case "runner": {
-        if (this.lastKind && HAZARDS[this.lastKind].dodge === "duck") {
-          return this.rng() < 0.7 ? parcel() : "drone-low";
+        // Favorecé cambios de maniobra sin volver predecible el recorrido.
+        const dodge = this.rng() < (this.lastDodge === "duck" ? 0.16 : 0.4) ? "duck" : "jump";
+        if (this.rng() < difficultyAt(score).pairChance) {
+          return dodge === "duck" ? pick(this.rng, PAIRS.duck) : pick(this.rng, PAIRS.jump);
         }
-        const roll = this.rng();
-        if (roll < 0.35) return parcel();
-        if (roll < 0.55) return this.rng() < 0.5 ? "arm" : "banned";
-        if (roll < 0.75) return drone();
-        return urban();
+        return [dodge === "duck" ? pick(this.rng, SOLO.duck) : pick(this.rng, SOLO.jump)];
       }
-      default: return parcel();
+      default: return [parcel()];
     }
   }
 
@@ -74,15 +90,21 @@ export class ObstacleManager {
     this.spawnTimer += step.timeScale;
     if (this.spawnTimer < this.spawnInterval) return;
 
+    const wave = this.queuedWave ??= this.pickWave(step.score);
+    const dodge = HAZARDS[wave[0]].dodge;
     const spawnX = this.canvas.width + SPAWN_MARGIN;
-    if (!this.lane.canSpawn(spawnX, this.canvas.width, step.score)) return;
+    if (!this.lane.canSpawn(spawnX, this.canvas.width, step.score, dodge)) return;
 
-    const kind = this.pickKind();
-    const { create, dodge } = HAZARDS[kind];
-    const obstacle = create(spawnX, this.canvas.height - 40);
-    this.obstacles.push(obstacle);
-    this.lane.record(obstacle.getBounds(), dodge);
-    this.lastKind = kind;
+    let x = spawnX;
+    for (const kind of wave) {
+      const obstacle = HAZARDS[kind].create(x, this.canvas.height - 40);
+      this.obstacles.push(obstacle);
+      x += obstacle.w + PAIR_GAP;
+    }
+    // Recién después de la cola de la oleada empieza la recuperación.
+    this.lane.record(this.obstacles[this.obstacles.length - 1].getBounds(), dodge);
+    this.lastDodge = dodge;
+    this.queuedWave = null;
     this.resetSpawnTimer(step.score);
   }
 
@@ -90,14 +112,22 @@ export class ObstacleManager {
     for (const obstacle of this.obstacles) obstacle.y += delta;
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
-    for (const obstacle of this.obstacles) obstacle.draw(ctx);
+  draw(ctx: CanvasRenderingContext2D, ahead = 0): void {
+    if (ahead > 0) {
+      ctx.save();
+      ctx.translate(-ahead, 0);
+    }
+    for (const obstacle of this.obstacles) {
+      if (obstacle.x - ahead < this.canvas.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
+    }
+    if (ahead > 0) ctx.restore();
   }
 
   reset(score = 0): void {
     this.obstacles = [];
     this.lane.reset();
-    this.lastKind = null;
-    this.resetSpawnTimer(score);
+    this.lastDodge = null;
+    this.queuedWave = null;
+    this.resetSpawnTimer(score, score === 0);
   }
 }

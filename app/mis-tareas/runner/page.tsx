@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 
 import { RunnerApp } from "@/components/feature/team-runner/runner-app";
 import { getRunnerViewer } from "@/lib/team-runner/identity";
-import { todayISO } from "@/lib/domain/date";
+import { runnerPlayDate, nextRunnerResetISO } from "@/lib/domain/date";
 import { getRunnerRanking } from "@/lib/team-runner/ranking";
 
 export const metadata = {
@@ -17,7 +17,8 @@ export default async function MisTareasRunnerPage() {
   const viewer = await getRunnerViewer();
   if (!viewer) redirect("/mis-tareas/login");
 
-  const playDate = todayISO();
+  const playDate = runnerPlayDate();
+  const resetAt = nextRunnerResetISO();
   const ranking = await getRunnerRanking(viewer.playerName);
 
   return (
@@ -25,6 +26,7 @@ export default async function MisTareasRunnerPage() {
       playerKey={viewer.playerKey}
       playerName={viewer.playerName}
       playDate={playDate}
+      resetAt={resetAt}
       backHref="/mis-tareas"
       initialRanking={ranking}
       offsetMain={false}

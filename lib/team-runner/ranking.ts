@@ -1,15 +1,16 @@
 /**
- * Ranking GLOBAL de partidas de Team Runner — almacenamiento LOCAL de dev.
+ * Ranking GLOBAL de partidas de Team Runner.
  *
- * Guarda un JSON en `data/team-runner-ranking.json`. Cada partida terminada es
- * una entrada; el top 10 es global (todas las fechas) y `me` es la mejor
- * partida del jugador. En producción esto pasa a DB; el filesystem serverless
- * es efímero y no se comparte entre instancias.
+ * Producción: Postgres/Supabase (`team_runner_runs`), una fila por partida.
+ * Desarrollo local: si la DB configurada no está disponible, cae a un JSON en
+ * `data/team-runner-ranking.json` para poder iterar sin Postgres. El fallback
+ * NUNCA se usa en producción.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { isISODate } from "@/lib/domain/date";
+import { getRunnerRankingDb, insertRunnerRunDb } from "./ranking-db";
 
 export type RunnerRankingEntry = {
   rank: number;
@@ -37,10 +38,6 @@ type Store = { scores: StoredScore[] };
 
 let writeQueue: Promise<unknown> = Promise.resolve();
 
-function filePath(): string {
-  return process.env.TEAM_RUNNER_RANKING_FILE ?? path.join(process.cwd(), "data", "team-runner-ranking.json");
-}
-
 function normalizeName(name: string): string {
   return name.trim().toLowerCase();
 }
@@ -53,6 +50,14 @@ function cleanScore(score: number): number {
   const parsed = Number(score);
   if (!Number.isFinite(parsed)) return 0;
   return Math.max(0, Math.min(100_000, Math.floor(parsed)));
+}
+
+function shouldFallbackToJson(): boolean {
+  return process.env.NODE_ENV !== "production" && process.env.TEAM_RUNNER_RANKING_NO_FALLBACK !== "1";
+}
+
+function filePath(): string {
+  return process.env.TEAM_RUNNER_RANKING_FILE ?? path.join(process.cwd(), "data", "team-runner-ranking.json");
 }
 
 async function readStore(): Promise<Store> {
@@ -110,7 +115,7 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export async function submitRunnerScore(input: {
+async function submitRunnerScoreJson(input: {
   player: string;
   score: number;
   date: string;
@@ -141,7 +146,45 @@ export async function submitRunnerScore(input: {
   });
 }
 
-export async function getRunnerRanking(player: string): Promise<RunnerRanking> {
+async function getRunnerRankingJson(player: string): Promise<RunnerRanking> {
   const store = await readStore();
   return rankingFromStore(store, player);
+}
+
+export async function submitRunnerScore(input: {
+  player: string;
+  score: number;
+  date: string;
+  runKey?: string;
+}): Promise<RunnerRanking> {
+  const date = isISODate(input.date) ? input.date : new Date().toISOString().slice(0, 10);
+  const player = cleanName(input.player);
+  const key = normalizeName(player);
+  const score = cleanScore(input.score);
+  const runKey = input.runKey?.trim() || `${key}:${date}:${Date.now()}`;
+
+  try {
+    await insertRunnerRunDb({
+      playerKey: key,
+      playerName: player,
+      score,
+      runKey,
+      playedDate: date,
+      createdAt: new Date().toISOString(),
+    });
+    return await getRunnerRankingDb(key);
+  } catch (error) {
+    if (!shouldFallbackToJson()) throw error;
+    return submitRunnerScoreJson({ player, score, date, runKey });
+  }
+}
+
+export async function getRunnerRanking(player: string): Promise<RunnerRanking> {
+  const key = normalizeName(player);
+  try {
+    return await getRunnerRankingDb(key);
+  } catch (error) {
+    if (!shouldFallbackToJson()) throw error;
+    return getRunnerRankingJson(player);
+  }
 }

@@ -2,6 +2,7 @@ import { drawRoundRect } from "./utils";
 import type { ParticleSystem } from "./ParticleSystem";
 import { PALETTE } from "./theme";
 import { BOSS_LEVELS, type BossLevel } from "./config";
+import type { Rng } from "./rng";
 import type { Obstacle } from "./obstacles/Obstacle";
 import { SmallCactus, LargeCactus } from "./obstacles/CactusObstacle";
 import { HangingBarrierObstacle } from "./obstacles/CrouchObstacle";
@@ -39,9 +40,12 @@ export class BossManager {
   onBossDefeat?: (bonusPoints: number) => void;
   onBossArrive?: (level: BossLevel) => void;
 
-  constructor(canvas: HTMLCanvasElement, particles: ParticleSystem) {
+  private rng: Rng;
+
+  constructor(canvas: HTMLCanvasElement, particles: ParticleSystem, rng: Rng) {
     this.canvas = canvas;
     this.particles = particles;
+    this.rng = rng;
   }
 
   private get groundY(): number {
@@ -140,7 +144,7 @@ export class BossManager {
     const x = this.canvas.width + 20;
     const hazard = crouch
       ? new HangingBarrierObstacle(x, this.groundY)
-      : Math.random() < 0.5
+      : this.rng() < 0.5
         ? new SmallCactus(x, this.groundY)
         : new LargeCactus(x, this.groundY);
     this.hazards.push(hazard);

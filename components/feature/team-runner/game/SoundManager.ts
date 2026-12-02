@@ -94,4 +94,8 @@ export class SoundManager {
   setEnabled(v: boolean): void {
     this.enabled = v;
   }
+
+  setMuted(value: boolean): void {
+    this.enabled = !value;
+  }
 }

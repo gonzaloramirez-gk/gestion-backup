@@ -3,16 +3,17 @@
 /**
  * Team Runner — shell de Next para el motor puro (`./game`).
  *
- * Layout inmersivo: canvas grande + ranking diario al costado. Por ahora el
- * estado de intentos/mejor puntaje vive en localStorage y el ranking en un JSON
- * local del server; se migran a DB en la siguiente iteración.
+ * Layout inmersivo: canvas grande + ranking global al costado. El estado de
+ * intentos/mejor puntaje vive en localStorage y el ranking en un JSON local del
+ * server; se migran a DB en la siguiente iteración.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { motion } from "motion/react";
-import { ArrowLeftIcon, TrophyIcon } from "lucide-react";
+import { motion, useReducedMotion } from "motion/react";
+import { ArrowLeftIcon, TrophyIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 
+import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card";
 import { Button } from "@/components/ui/button";
 import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
@@ -28,8 +29,8 @@ type Props = {
   playDate: string;
   backHref: string;
   initialRanking: RunnerRanking;
-  /** Staff: el root layout envuelve en <main> con py-8; empleado va sin wrapper. */
   offsetMain?: boolean;
+  seed?: string;
 };
 
 const MAX_ATTEMPTS = 2;
@@ -60,7 +61,8 @@ function writeDayState(key: string, state: DayState): void {
   }
 }
 
-export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true }: Props) {
+export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true, seed }: Props) {
+  const prefersReducedMotion = useReducedMotion();
   const [screen, setScreen] = useState<"lobby" | "game">("lobby");
   const [score, setScore] = useState(0);
   const [day, setDay] = useState<DayState | null>(null);
@@ -69,6 +71,16 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   const [runId, setRunId] = useState(0);
   const [ranking, setRanking] = useState<RunnerRanking>(initialRanking);
   const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [muted, setMuted] = useState(() => {
+    try {
+      return localStorage.getItem("team-runner:muted") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [bossLevel, setBossLevel] = useState<string | null>(null);
+  const [power, setPower] = useState<{ type: "shield" | "slowmo" | "star"; seconds: number } | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
@@ -92,6 +104,18 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     }
   }, []);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("team-runner:muted", muted ? "1" : "0");
+    } catch {
+      // Sin storage: el mute no persiste, pero el juego sigue.
+    }
+  }, [muted]);
+
+  useEffect(() => {
+    gameRef.current?.setMuted(muted);
+  }, [muted]);
+
   const closeTutorial = useCallback((open: boolean) => {
     setTutorialOpen(open);
     if (!open) {
@@ -103,10 +127,23 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     }
   }, []);
 
+  const remaining = Math.max(0, MAX_ATTEMPTS - (day?.used ?? 0));
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || screen !== "game") return;
-    const game = new Game(canvas, configRef, (value) => setScore(value), (state) => setGameState(state));
+    const game = new Game(canvas, configRef, (value) => setScore(value), (state) => setGameState(state), {
+      seed: seed ?? playDate,
+      reducedMotion: prefersReducedMotion ?? false,
+      muted,
+      onBossLevel: (level) => {
+        setBossLevel(level?.label ?? null);
+        if (level) {
+          window.setTimeout(() => setBossLevel(null), 2000);
+        }
+      },
+      onPowerChange: (next) => setPower(next),
+    });
     game.setHighScore(day?.best ?? 0);
     gameRef.current = game;
     game.start();
@@ -139,6 +176,29 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState]);
 
+  useEffect(() => {
+    if (countdown === null) return;
+    if (countdown <= 0) {
+      gameRef.current?.begin();
+      return;
+    }
+    const id = window.setTimeout(() => setCountdown((value) => (value === null ? null : value - 1)), 1000);
+    return () => window.clearTimeout(id);
+  }, [countdown]);
+
+  useEffect(() => {
+    if (countdown === null) return;
+    const handler = (event: KeyboardEvent) => {
+      if (event.code === "Space") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setCountdown(0);
+        gameRef.current?.begin();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [countdown]);
+
   const play = useCallback(() => {
     const current = day ?? readDayState(key);
     if (current.used >= MAX_ATTEMPTS) {
@@ -153,6 +213,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     setGameState("idle");
     setRunId((id) => id + 1);
     setScreen("game");
+    setCountdown(3);
   }, [day, key]);
 
   const backToLobby = useCallback(() => {
@@ -160,9 +221,14 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     gameRef.current = null;
     setScreen("lobby");
     setGameState("idle");
+    setCountdown(null);
   }, []);
 
-  const remaining = Math.max(0, MAX_ATTEMPTS - (day?.used ?? 0));
+  const historyHref = `/pm/actividad?${new URLSearchParams({
+    tab: "justificaciones",
+    desde: playDate,
+    hasta: playDate,
+  }).toString()}`;
 
   return (
     <div
@@ -187,6 +253,26 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
             </div>
           </div>
           <div className="flex items-center gap-2 text-xs">
+            {bossLevel ? (
+              <span className="rounded-full bg-amber-500/15 px-3 py-1.5 font-semibold text-amber-300 ring-1 ring-amber-400/30">
+                {bossLevel}
+              </span>
+            ) : null}
+            {power ? (
+              <span className="rounded-full bg-primary/15 px-3 py-1.5 font-semibold text-primary ring-1 ring-primary/30">
+                {power.type === "shield" ? "Escudo" : power.type === "slowmo" ? "Slow" : "x2"}{" "}
+                <span className="font-normal opacity-70">{power.seconds}s</span>
+              </span>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setMuted((value) => !value)}
+              className="inline-flex size-8 items-center justify-center rounded-full bg-white/5 text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground focus-visible:bg-white/10 focus-visible:outline-none"
+              aria-label={muted ? "Activar sonido" : "Silenciar sonido"}
+              title={muted ? "Sonido apagado" : "Sonido encendido"}
+            >
+              {muted ? <VolumeXIcon className="size-3.5" aria-hidden /> : <Volume2Icon className="size-3.5" aria-hidden />}
+            </button>
             <span className="rounded-full bg-white/5 px-3 py-1.5 tabular-nums text-muted-foreground">
               Mejor <strong className="text-foreground">{day?.best ?? 0}</strong>
             </span>
@@ -197,10 +283,10 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
         </header>
 
         <div className="grid flex-1 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
-          <main className="flex min-h-0 flex-col justify-center">
+          <main className="relative flex min-h-0 flex-col justify-center">
             {screen === "lobby" ? (
               <motion.div
-                initial={{ opacity: 0, y: 10 }}
+                initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="flex flex-col items-center justify-center gap-5 py-8 text-center"
               >
@@ -246,6 +332,13 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                     className="w-full rounded-2xl border border-white/10 bg-black/20 shadow-2xl shadow-black/40"
                     style={{ touchAction: "none" }}
                   />
+                  {countdown !== null && countdown > 0 ? (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                      <span className="text-7xl font-bold tabular-nums text-white drop-shadow-[0_0_24px_rgba(139,92,246,0.6)]">
+                        {countdown}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-background/70 px-3 py-1 text-sm font-semibold tabular-nums">
                     {score}
                   </div>

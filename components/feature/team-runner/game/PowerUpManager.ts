@@ -1,4 +1,5 @@
-import { drawRoundRect, randomIntInRange } from './utils';
+import { drawRoundRect } from './utils';
+import { randomInt, pick, type Rng } from './rng';
 
 export type PowerUpType = 'shield' | 'slowmo' | 'star';
 
@@ -21,6 +22,7 @@ export class PowerUpManager {
   private spawnTimer = 0;
   private spawnInterval: number;
   private canvas: HTMLCanvasElement;
+  private rng: Rng;
   activeEffect: ActiveEffect | null = null;
 
   // Callbacks
@@ -34,9 +36,10 @@ export class PowerUpManager {
     star: { color: "#f59e0b", icon: "x2", label: "x2" },
   };
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, rng: Rng) {
     this.canvas = canvas;
-    this.spawnInterval = randomIntInRange(800, 1500);
+    this.rng = rng;
+    this.spawnInterval = randomInt(rng, 800, 1500);
   }
 
   private get groundY(): number {
@@ -49,7 +52,7 @@ export class PowerUpManager {
     if (this.spawnTimer >= this.spawnInterval) {
       this.spawnPowerUp();
       this.spawnTimer = 0;
-      this.spawnInterval = randomIntInRange(800, 1500);
+      this.spawnInterval = randomInt(this.rng, 800, 1500);
     }
 
     this.items.forEach((item) => {
@@ -73,10 +76,10 @@ export class PowerUpManager {
 
   private spawnPowerUp(): void {
     const types: PowerUpType[] = ['shield', 'slowmo', 'star'];
-    const type = types[Math.floor(Math.random() * types.length)];
+    const type = pick(this.rng, types);
     this.items.push({
       x: this.canvas.width + 20,
-      y: this.groundY - 80 - Math.random() * 40,
+      y: this.groundY - 80 - this.rng() * 40,
       type,
       active: true,
       bobFrame: 0,
@@ -175,6 +178,6 @@ export class PowerUpManager {
     this.items = [];
     this.activeEffect = null;
     this.spawnTimer = 0;
-    this.spawnInterval = randomIntInRange(800, 1500);
+    this.spawnInterval = randomInt(this.rng, 800, 1500);
   }
 }

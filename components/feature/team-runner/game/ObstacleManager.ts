@@ -7,6 +7,7 @@ import { BirdObstacle } from './obstacles/BirdObstacle';
 import { CarObstacle, RoadSignObstacle } from './obstacles/UrbanObstacle';
 import { HangingBarrierObstacle, LaserGateObstacle } from './obstacles/CrouchObstacle';
 import { randomIntInRange } from './utils';
+import { randomInt, type Rng } from './rng';
 
 type ObstacleFactory = (x: number, groundY: number) => Obstacle;
 
@@ -16,10 +17,13 @@ export class ObstacleManager {
   private spawnInterval = 80;
   private configRef: RefObject<GameConfig>;
   private canvas: HTMLCanvasElement;
+  private rng: Rng;
+  private lastSpawnedKind: "ground" | "crouch" | "air" | "urban" | null = null;
 
-  constructor(canvas: HTMLCanvasElement, configRef: RefObject<GameConfig>) {
+  constructor(canvas: HTMLCanvasElement, configRef: RefObject<GameConfig>, rng: Rng) {
     this.canvas = canvas;
     this.configRef = configRef;
+    this.rng = rng;
     this.resetSpawnTimer(0);
   }
 
@@ -39,8 +43,20 @@ export class ObstacleManager {
       minSpawn = curve.spawnMin;
       maxSpawn = curve.spawnMax;
     }
-    this.spawnInterval = randomIntInRange(minSpawn, maxSpawn);
+    this.spawnInterval = randomInt(this.rng, minSpawn, maxSpawn);
     this.spawnTimer = 0;
+  }
+
+  private pickRunnerKind(): "ground" | "crouch" | "air" | "urban" {
+    // Evita dos puertas de agacharse seguidas y da más peso al piso.
+    if (this.lastSpawnedKind === "crouch") {
+      return this.rng() < 0.7 ? "ground" : "air";
+    }
+    const roll = this.rng();
+    if (roll < 0.35) return "ground";
+    if (roll < 0.55) return "crouch";
+    if (roll < 0.75) return "air";
+    return "urban";
   }
 
   private OBSTACLE_FACTORIES: Record<string, ObstacleFactory> = {
@@ -58,14 +74,12 @@ export class ObstacleManager {
      * ~22% de los spawns obligan a agacharse.
      */
     runner: (x, gy) => {
-      const roll = Math.random();
-      if (roll < 0.22) return new SmallCactus(x, gy);
-      if (roll < 0.42) return new LargeCactus(x, gy);
-      if (roll < 0.58) return new BirdObstacle(x, gy);
-      if (roll < 0.68) return new CarObstacle(x, gy);
-      if (roll < 0.78) return new RoadSignObstacle(x, gy);
-      if (roll < 0.89) return new HangingBarrierObstacle(x, gy);
-      return new LaserGateObstacle(x, gy);
+      const kind = this.pickRunnerKind();
+      this.lastSpawnedKind = kind;
+      if (kind === "ground") return this.rng() < 0.6 ? new SmallCactus(x, gy) : new LargeCactus(x, gy);
+      if (kind === "air") return new BirdObstacle(x, gy);
+      if (kind === "urban") return this.rng() < 0.5 ? new CarObstacle(x, gy) : new RoadSignObstacle(x, gy);
+      return this.rng() < 0.5 ? new HangingBarrierObstacle(x, gy) : new LaserGateObstacle(x, gy);
     },
   };
 
@@ -75,6 +89,8 @@ export class ObstacleManager {
     if (this.spawnTimer >= this.spawnInterval) {
       this.spawnObstacle();
       this.resetSpawnTimer(score);
+      if (this.lastSpawnedKind === "crouch") this.spawnTimer = -15;
+      else this.spawnTimer = 0;
     }
     this.obstacles.forEach((o) => o.update(speed));
     this.obstacles = this.obstacles.filter((o) => o.active);

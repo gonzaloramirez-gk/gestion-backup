@@ -2209,6 +2209,24 @@ export const productivityHours = tracker.table(
   ],
 );
 
+export const teamRunnerRuns = tracker.table(
+  "team_runner_runs",
+  {
+    id: text("id").primaryKey(),
+    playerKey: text("player_key").notNull(),
+    playerName: text("player_name").notNull(),
+    score: integer("score").notNull(),
+    runKey: text("run_key").notNull(),
+    playedDate: text("played_date").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("uniq_team_runner_runs_run_key").on(t.runKey),
+    index("idx_team_runner_runs_score").on(t.score),
+    index("idx_team_runner_runs_player").on(t.playerKey),
+  ],
+);
+
 // schema_migrations: applied .sql files (lib/db/migrate.ts).
 export const schemaMigrations = tracker.table("schema_migrations", {
   version: text("version").primaryKey(),
@@ -2331,4 +2349,5 @@ export const TABLE_NAMES = [
   "ausencias_meta",
   "productivity_hours_members",
   "productivity_hours",
+  "team_runner_runs",
 ] as const;

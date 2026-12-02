@@ -15,7 +15,7 @@ function bossHarness() {
     bossBurst: () => undefined,
     powerUpCollect: () => undefined,
   } as unknown as ParticleSystem
-  return new BossManager(canvas, particles)
+  return new BossManager(canvas, particles, () => 0.5)
 }
 
 describe("team runner bosses", () => {

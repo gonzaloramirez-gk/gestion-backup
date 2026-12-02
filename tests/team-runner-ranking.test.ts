@@ -1,19 +1,15 @@
 import assert from "node:assert/strict"
 import { beforeEach, describe, it } from "node:test"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 
 import { getRunnerRanking, submitRunnerScore } from "@/lib/team-runner/ranking"
+import { resetDb, testDb } from "./helpers/db"
 
 const DATE = "2026-12-01"
-let file: string
+process.env.TEAM_RUNNER_RANKING_NO_FALLBACK = "1"
 
 beforeEach(async () => {
-  const dir = await mkdtemp(join(tmpdir(), "team-runner-ranking-"))
-  file = join(dir, "ranking.json")
-  process.env.TEAM_RUNNER_RANKING_FILE = file
-  await rm(file, { force: true })
+  await resetDb()
+  await testDb()
 })
 
 describe("team runner global ranking of runs", () => {

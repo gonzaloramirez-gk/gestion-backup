@@ -7,7 +7,7 @@
  * intentos/mejor puntaje vive en localStorage y el ranking en un JSON local del
  * server; se migran a DB en la siguiente iteración.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { motion, useReducedMotion } from "motion/react";
@@ -15,6 +15,7 @@ import { ArrowLeftIcon, TrophyIcon, Volume2Icon, VolumeXIcon } from "lucide-reac
 
 import { Button } from "@/components/ui/button";
 import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
+import { RUNNER_RANKING_LIMIT } from "@/lib/team-runner/limits";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
 import { Game, type GameState } from "./game/Game";
 import { DEFAULT_CONFIG, type GameConfig } from "./game/config";
@@ -223,7 +224,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   return (
     <div
       className={cn(
-        "team-runner-app relative left-1/2 w-screen -translate-x-1/2 bg-[radial-gradient(circle_at_50%_0%,rgba(139,92,246,0.16),transparent_55%)] text-foreground",
+        "team-runner-app relative left-1/2 w-screen -translate-x-1/2 bg-[radial-gradient(circle_at_50%_0%,oklch(0.8882_0.1981_125.5383_/_0.16),transparent_55%)] text-foreground",
         offsetMain && "-my-8",
       )}
     >
@@ -266,7 +267,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
           </div>
         </header>
 
-        <div className="grid flex-1 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
+        <div className="grid flex-1 min-h-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
           <main className="relative flex min-h-0 flex-col justify-center">
             {screen === "lobby" ? (
               <motion.div
@@ -280,7 +281,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                   width={284}
                   height={423}
                   priority
-                  className="h-40 w-auto drop-shadow-[0_0_36px_rgba(139,92,246,0.35)] sm:h-56"
+                  className="h-40 w-auto drop-shadow-[0_0_36px_oklch(0.8882_0.1981_125.5383_/_0.35)] sm:h-56"
                 />
                 <div className="max-w-xl space-y-1.5">
                   <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">¿Cuánto aguantás?</h2>
@@ -318,7 +319,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                   />
                   {countdown !== null && countdown > 0 ? (
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                      <span className="text-7xl font-bold tabular-nums text-white drop-shadow-[0_0_24px_rgba(139,92,246,0.6)]">
+                      <span className="text-7xl font-bold tabular-nums text-white drop-shadow-[0_0_24px_oklch(0.8882_0.1981_125.5383_/_0.6)]">
                         {countdown}
                       </span>
                     </div>
@@ -366,7 +367,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
             >
               Cómo jugar
             </button>
-            <span>Ranking global · top 10</span>
+            <span>Ranking global · top {RUNNER_RANKING_LIMIT}</span>
           </div>
         </footer>
       </div>
@@ -376,7 +377,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   );
 }
 
-function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerName: string }) {
+const RankingPanel = memo(function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerName: string }) {
   const normalized = playerName.trim().toLowerCase();
   const inTop = ranking.top.some((entry) => entry.player.trim().toLowerCase() === normalized);
 
@@ -439,4 +440,4 @@ function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerN
       ) : null}
     </section>
   );
-}
+});

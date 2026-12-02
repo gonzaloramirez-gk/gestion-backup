@@ -4,15 +4,19 @@ import { DIFFICULTY_PRESETS } from "./config";
 import type { Bounds } from "./utils";
 import { drawRoundRect } from "./utils";
 import { PALETTE } from "./theme";
+import { isReady, loadPlayerSprites, type PlayerSprites } from "./sprites";
 
-export type DinoState = "idle" | "jumping" | "hit" | "shielded";
+export type DinoState = "idle" | "jumping" | "crouching" | "hit" | "shielded";
 
-/** Jugador abstracto: bloque con visor. Los assets de marca se integran después. */
+/** Altura visual de referencia (run-left recortado mide 429 px). */
+const SPRITE_SCALE = 72 / 429;
+
+/** Jugador: sprites de marca con fallback vectorial mientras cargan. */
 export class Dino {
   x: number;
   y: number;
-  w = 44;
-  h = 52;
+  w = 52;
+  h = 64;
   vy = 0;
   grounded = true;
   state: DinoState = "idle";
@@ -22,6 +26,9 @@ export class Dino {
   private groundY: number;
   private legFrame = 0;
   private legToggle = false;
+  private crouching = false;
+  private runFrame = 0;
+  private sprites: PlayerSprites;
   private configRef: RefObject<GameConfig>;
   private jumpVel = -15;
   private gravity = 0.8;
@@ -31,6 +38,7 @@ export class Dino {
     this.configRef = configRef;
     this.x = 60;
     this.y = groundY - this.h;
+    this.sprites = loadPlayerSprites();
     this.updatePhysicsFromConfig();
   }
 
@@ -47,11 +55,15 @@ export class Dino {
   }
 
   jump(): void {
-    if (this.grounded) {
+    if (this.grounded && !this.crouching) {
       this.vy = this.jumpVel;
       this.grounded = false;
       this.state = "jumping";
     }
+  }
+
+  setCrouching(value: boolean): void {
+    this.crouching = value;
   }
 
   activateShield(): void {
@@ -82,7 +94,9 @@ export class Dino {
       this.grounded = true;
       if (this.state === "jumping") this.state = "idle";
     }
-    if (this.grounded && this.state !== "hit" && this.state !== "shielded") this.state = "idle";
+    if (this.grounded && this.state !== "hit" && this.state !== "shielded") {
+      this.state = this.crouching ? "crouching" : "idle";
+    }
     if (this.shieldActive) {
       this.shieldFrames--;
       if (this.shieldFrames <= 0) {
@@ -92,10 +106,12 @@ export class Dino {
     }
     this.legFrame++;
     if (this.legFrame % 8 === 0) this.legToggle = !this.legToggle;
+    this.runFrame++;
   }
 
   getBounds(): Bounds {
-    return { x: this.x, y: this.y, w: this.w, h: this.h };
+    const collisionH = this.crouching && this.grounded ? Math.round(this.h * 0.6) : this.h;
+    return { x: this.x, y: this.y + this.h - collisionH, w: this.w, h: collisionH };
   }
 
   setGroundY(groundY: number): void {
@@ -105,17 +121,36 @@ export class Dino {
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    const { x, y, w, h } = this;
-    const color = this.configRef.current!.dinoColor;
-
     if (this.shieldActive && Math.floor(this.shieldFrames / 6) % 2 === 0) {
       ctx.fillStyle = PALETTE.accentSoft;
       ctx.beginPath();
-      ctx.ellipse(x + w / 2, y + h / 2, w * 0.8, h * 0.7, 0, 0, Math.PI * 2);
+      ctx.ellipse(this.x + this.w / 2, this.y + this.h / 2, this.w * 0.8, this.h * 0.7, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Cuerpo y cabeza
+    const key =
+      this.state === "jumping"
+        ? "jump"
+        : this.state === "crouching"
+          ? "crouch"
+          : Math.floor(this.runFrame / 8) % 2 === 0
+            ? "run-left"
+            : "run-right";
+    const image = this.sprites[key];
+    if (isReady(image)) {
+      const dw = image.naturalWidth * SPRITE_SCALE;
+      const dh = image.naturalHeight * SPRITE_SCALE;
+      ctx.drawImage(image, this.x + this.w / 2 - dw / 2, this.y + this.h - dh, dw, dh);
+      return;
+    }
+
+    this.drawVector(ctx);
+  }
+
+  private drawVector(ctx: CanvasRenderingContext2D): void {
+    const { x, y, w, h } = this;
+    const color = this.configRef.current!.dinoColor;
+
     ctx.fillStyle = color;
     drawRoundRect(ctx, x + 4, y + 8, w - 8, h - 16, 8);
     ctx.fill();
@@ -123,12 +158,10 @@ export class Dino {
     ctx.fill();
     ctx.fillRect(x + 10, y + 20, w - 16, 16);
 
-    // Franja lateral (detalle neutro, sin cara)
     ctx.fillStyle = PALETTE.playerDark;
     drawRoundRect(ctx, x + 8, y + 22, w - 20, h - 34, 6);
     ctx.fill();
 
-    // Cola
     ctx.fillStyle = color;
     ctx.beginPath();
     ctx.moveTo(x + 4, y + h - 20);

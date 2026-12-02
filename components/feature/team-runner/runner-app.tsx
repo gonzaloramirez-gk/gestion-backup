@@ -139,7 +139,7 @@ export function RunnerApp({ playerKey, playDate }: Props) {
         {screen === "lobby" ? (
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-3 py-6 text-center">
             <p className="text-sm text-muted-foreground">
-              Espacio o tocar para saltar. Los poderes aparecen en el camino.
+              Espacio o tocar para saltar. Flecha abajo para agacharte. Los poderes aparecen en el camino.
             </p>
             {notice ? <p className="text-sm text-destructive">{notice}</p> : null}
             <Button onClick={play} disabled={remaining === 0}>
@@ -155,7 +155,7 @@ export function RunnerApp({ playerKey, playDate }: Props) {
               </div>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>Espacio / tocar: saltar</span>
+              <span>Espacio: saltar · Abajo: agacharse</span>
               {gameState === "gameover" ? (
                 <div className="flex items-center gap-2">
                   <Button size="sm" onClick={play} disabled={remaining === 0}>

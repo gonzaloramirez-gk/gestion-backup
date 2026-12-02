@@ -30,6 +30,7 @@ export class Game {
   private speed = 6;
   private slowMoActive = false;
   private starActive = false;
+  private crouching = false;
   private flashFrames = 0;
   private lastMilestone = 0;
   private lastBossScore = 0;
@@ -74,7 +75,10 @@ export class Game {
     });
     this.resizeObserver.observe(canvas);
 
-    this.input = new InputHandler(this.handleAction.bind(this));
+    this.input = new InputHandler(this.handleAction.bind(this), (down) => {
+      this.crouching = down;
+      this.dino.setCrouching(down);
+    });
     this.drawIdleScreen();
   }
 
@@ -163,6 +167,7 @@ export class Game {
     this.speed = this.getBaseSpeed();
     this.slowMoActive = false;
     this.starActive = false;
+    this.crouching = false;
     this.flashFrames = 0;
     this.lastMilestone = 0;
     this.lastBossScore = 0;
@@ -283,6 +288,7 @@ export class Game {
     this.ground.update(effectiveSpeed);
 
     const prevGrounded = this.dino.grounded;
+    this.dino.setCrouching(this.crouching);
     this.dino.update();
 
     if (!prevGrounded && this.dino.grounded) {
@@ -330,6 +336,8 @@ export class Game {
   }
 
   private triggerGameOver(): void {
+    this.crouching = false;
+    this.dino.setCrouching(false);
     this.dino.state = "hit";
     this.state = 'gameover';
     this.sound.gameOver();

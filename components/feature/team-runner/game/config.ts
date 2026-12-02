@@ -87,7 +87,7 @@ export const BOSS_LEVELS = [
     surviveFrames: 480,
     frequency: 0.025,
     amplitude: 0.16,
-    attackEvery: 180,
+    attackEvery: 150,
     bonus: 200,
   },
   {
@@ -96,7 +96,7 @@ export const BOSS_LEVELS = [
     surviveFrames: 540,
     frequency: 0.035,
     amplitude: 0.22,
-    attackEvery: 150,
+    attackEvery: 120,
     bonus: 300,
   },
   {
@@ -105,7 +105,7 @@ export const BOSS_LEVELS = [
     surviveFrames: 600,
     frequency: 0.045,
     amplitude: 0.28,
-    attackEvery: 120,
+    attackEvery: 90,
     bonus: 400,
   },
   {
@@ -114,7 +114,7 @@ export const BOSS_LEVELS = [
     surviveFrames: 660,
     frequency: 0.06,
     amplitude: 0.34,
-    attackEvery: 90,
+    attackEvery: 60,
     bonus: 500,
   },
 ] as const;

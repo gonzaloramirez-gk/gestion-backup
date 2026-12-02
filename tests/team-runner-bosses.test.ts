@@ -11,7 +11,10 @@ import {
 
 function bossHarness() {
   const canvas = { width: 800, height: 300 } as HTMLCanvasElement
-  const particles = { bossBurst: () => undefined } as unknown as ParticleSystem
+  const particles = {
+    bossBurst: () => undefined,
+    powerUpCollect: () => undefined,
+  } as unknown as ParticleSystem
   return new BossManager(canvas, particles)
 }
 
@@ -33,8 +36,8 @@ describe("team runner bosses", () => {
       assert.ok(BOSS_LEVELS[i].surviveFrames > BOSS_LEVELS[i - 1].surviveFrames)
       assert.ok(BOSS_LEVELS[i].attackEvery < BOSS_LEVELS[i - 1].attackEvery)
     }
-    assert.equal(BOSS_LEVELS[0].attackEvery, 180)
-    assert.equal(BOSS_LEVELS[3].attackEvery, 90)
+    assert.equal(BOSS_LEVELS[0].attackEvery, 150)
+    assert.equal(BOSS_LEVELS[3].attackEvery, 60)
   })
 
   it("crouch obstacles leave a gap lower than the standing hitbox", () => {

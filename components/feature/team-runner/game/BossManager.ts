@@ -144,20 +144,39 @@ export class BossManager {
         ? new SmallCactus(x, this.groundY)
         : new LargeCactus(x, this.groundY);
     this.hazards.push(hazard);
+    this.particles.powerUpCollect(boss.x + boss.w / 2, boss.y + boss.h / 2);
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
     if (!this.boss) return;
     const b = this.boss;
 
-    // Obstáculos invocados (detrás del jefe).
-    for (const hazard of this.hazards) hazard.draw(ctx);
+    // Obstáculos invocados (detrás del jefe), con aura para distinguirlos.
+    for (const hazard of this.hazards) {
+      const hb = hazard.getBounds();
+      ctx.fillStyle = "rgba(248,113,113,0.12)";
+      ctx.fillRect(hb.x - 4, hb.y - 4, hb.w + 8, hb.h + 8);
+      hazard.draw(ctx);
+    }
 
     if (b.framesRemaining < 60 && Math.floor(b.bossFrame / 5) % 2 === 0) ctx.globalAlpha = 0.6;
 
     if (b.type === "block") this.drawBlockBoss(ctx, b);
     else this.drawFlyerBoss(ctx, b);
     ctx.globalAlpha = 1;
+
+    // Aviso de ataque: el jefe se carga antes de invocar el obstáculo.
+    const charge = b.attackTimer >= b.level.attackEvery - 30;
+    if (charge) {
+      const cx = b.x + b.w / 2;
+      const cy = b.y + b.h / 2;
+      const pulse = 0.5 + 0.5 * Math.sin(b.bossFrame * 0.3);
+      ctx.strokeStyle = `rgba(248,113,113,${0.35 + pulse * 0.45})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(b.w, b.h) * 0.62, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Barra de tiempo restante
     const progress = b.framesRemaining / b.level.surviveFrames;

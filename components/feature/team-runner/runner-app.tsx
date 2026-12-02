@@ -78,7 +78,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     }
   });
   const [bossLevel, setBossLevel] = useState<string | null>(null);
-  const [power, setPower] = useState<{ type: "shield" | "slowmo" | "star"; seconds: number } | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -141,7 +140,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
           window.setTimeout(() => setBossLevel(null), 2000);
         }
       },
-      onPowerChange: (next) => setPower(next),
     });
     game.setHighScore(day?.best ?? 0);
     gameRef.current = game;
@@ -248,12 +246,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
             {bossLevel ? (
               <span className="rounded-full bg-amber-500/15 px-3 py-1.5 font-semibold text-amber-300 ring-1 ring-amber-400/30">
                 {bossLevel}
-              </span>
-            ) : null}
-            {power ? (
-              <span className="rounded-full bg-primary/15 px-3 py-1.5 font-semibold text-primary ring-1 ring-primary/30">
-                {power.type === "shield" ? "Escudo" : power.type === "slowmo" ? "Slow" : "x2"}{" "}
-                <span className="font-normal opacity-70">{power.seconds}s</span>
               </span>
             ) : null}
             <button

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import { RUNNER_TUNING, difficultyAt } from "@/components/feature/team-runner/game/config"
+import { RUNNER_BODY, trackSpeed } from "@/components/feature/team-runner/game/lane"
 
 describe("team runner difficulty curve", () => {
   it("starts at the base speed and reaches the cap at the tuning score", () => {
@@ -26,11 +27,19 @@ describe("team runner difficulty curve", () => {
       previousSpeed = curve.speed
       previousSpawn = curve.spawnMin
     }
-    assert.deepEqual(difficultyAt(1400), difficultyAt(700))
+    assert.deepEqual(difficultyAt(4000), difficultyAt(RUNNER_TUNING.difficultyScore))
   })
 
-  it("keeps runs short: boss every 400 points and 0.2 points per frame", () => {
-    assert.equal(RUNNER_TUNING.bossEvery, 400)
-    assert.equal(RUNNER_TUNING.scorePerFrame, 0.2)
+  it("keeps runs short: boss every 800 points and 0.35 points per frame", () => {
+    assert.equal(RUNNER_TUNING.bossEvery, 800)
+    assert.equal(RUNNER_TUNING.scorePerFrame, 0.35)
+    assert.equal(RUNNER_TUNING.obstacleClearBonus, 1)
+  })
+
+  it("reserves 18 visible frames at the speed cap on a narrow track", () => {
+    const width = 320
+    const visible = width - RUNNER_BODY.x - RUNNER_BODY.w
+    assert.ok(visible / trackSpeed(4000, width) >= 18)
+    assert.equal(trackSpeed(4000, 800), RUNNER_TUNING.maxSpeed)
   })
 })

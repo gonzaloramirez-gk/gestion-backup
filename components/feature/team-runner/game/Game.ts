@@ -1,50 +1,49 @@
 import type { RefObject } from 'react';
 import type { GameConfig } from './config';
-import { RUNNER_TUNING, bossLevelForScore, difficultyAt } from './config';
+import { BOSS_LEVELS, RUNNER_TUNING } from './config';
 import { createRng, dailySeed } from './rng';
 import type { Rng } from './rng';
 import type { BossLevel } from './config';
-import type { PowerUpType } from './PowerUpManager';
 import { Dino } from './Dino';
 import { Ground } from './Ground';
 import { InputHandler } from './InputHandler';
 import { ObstacleManager } from './ObstacleManager';
-import { PowerUpManager } from './PowerUpManager';
 import { BossManager } from './BossManager';
 import { ParticleSystem } from './ParticleSystem';
 import { SoundManager } from './SoundManager';
 import { DayNightCycle } from './DayNightCycle';
-import { checkAABB } from './utils';
+import { hitsRunner, MIN_TRACK_WIDTH, trackSpeed, type TrackStep } from './lane';
 import { PALETTE } from './theme';
 
 export type GameState = 'idle' | 'running' | 'gameover' | 'paused' | 'boss';
+
+const STEP_MS = 1000 / 60;
+const BOSS_INTERMISSION = 180;
 
 export class Game {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private configRef: RefObject<GameConfig>;
   private rafId: number | null = null;
-  private lastTs = 0;
+  private lastTs: number | null = null;
+  private stepBudget = 0;
 
   // State
   state: GameState = 'idle';
   score = 0;
   highScore = 0;
-  private frame = 0;
-  private speed = 6;
-  private slowMoActive = false;
-  private starActive = false;
   private crouching = false;
   private flashFrames = 0;
   private hitFlash = 0;
   private lastMilestone = 0;
-  private nextBossScore = RUNNER_TUNING.bossEvery;
+  private nextBoss = 0;
+  private bossIntermission = 0;
+  private speedLimitWidth = 800;
 
   // Entities
   private dino!: Dino;
   private ground!: Ground;
   private obstacleManager!: ObstacleManager;
-  private powerUpManager!: PowerUpManager;
   private bossManager!: BossManager;
   private particles!: ParticleSystem;
   private sound: SoundManager;
@@ -55,7 +54,6 @@ export class Game {
   private onScoreChange: (score: number) => void;
   private onStateChange: (state: GameState) => void;
   private onBossLevel?: (level: BossLevel | null) => void;
-  private onPowerChange?: (power: { type: PowerUpType; seconds: number } | null) => void;
 
   // Options
   private reducedMotion: boolean;
@@ -73,7 +71,6 @@ export class Game {
       reducedMotion?: boolean;
       muted?: boolean;
       onBossLevel?: (level: BossLevel | null) => void;
-      onPowerChange?: (power: { type: PowerUpType; seconds: number } | null) => void;
     },
   ) {
     this.canvas = canvas;
@@ -82,7 +79,6 @@ export class Game {
     this.onScoreChange = onScoreChange;
     this.onStateChange = onStateChange;
     this.onBossLevel = options?.onBossLevel;
-    this.onPowerChange = options?.onPowerChange;
     this.reducedMotion = options?.reducedMotion ?? false;
     this.muted = options?.muted ?? false;
     this.rng = createRng(dailySeed(options?.seed ?? ''));
@@ -95,8 +91,9 @@ export class Game {
     this.initEntities();
 
     this.resizeObserver = new ResizeObserver(() => {
+      const previousGround = this.groundY;
       this.resizeCanvas();
-      this.onResize();
+      this.onResize(this.groundY - previousGround);
     });
     this.resizeObserver.observe(canvas);
 
@@ -112,14 +109,18 @@ export class Game {
   }
 
   private resizeCanvas(): void {
-    this.canvas.width = this.canvas.offsetWidth || 800;
+    this.canvas.width = Math.max(MIN_TRACK_WIDTH, this.canvas.offsetWidth || 800);
     this.canvas.height = Math.min(520, Math.max(180, Math.floor(this.canvas.width * 0.32)));
   }
 
-  private onResize(): void {
+  private onResize(groundDelta: number): void {
+    // Expandir la ventana no acorta los huecos ya programados en esta partida.
+    this.speedLimitWidth = Math.min(this.speedLimitWidth, this.canvas.width);
     this.ground?.resize();
     this.dayNight?.resize();
     this.dino?.setGroundY(this.groundY);
+    this.obstacleManager?.shiftGround(groundDelta);
+    this.bossManager?.shiftGround(groundDelta);
   }
 
   private initEntities(): void {
@@ -128,33 +129,12 @@ export class Game {
     this.dayNight = new DayNightCycle(this.canvas);
     this.dino = new Dino(this.groundY, this.configRef);
     this.obstacleManager = new ObstacleManager(this.canvas, this.configRef, this.rng);
-    this.powerUpManager = new PowerUpManager(this.canvas, this.rng);
-    this.bossManager = new BossManager(this.canvas, this.particles, this.rng);
+    this.bossManager = new BossManager(this.canvas, this.particles);
 
-    this.powerUpManager.onShield = () => {
-      this.dino.activateShield();
-      this.sound.powerUp();
-      this.particles.powerUpCollect(this.dino.x + 22, this.dino.y);
-      this.onPowerChange?.({ type: 'shield', seconds: 3 });
+    this.obstacleManager.onClear = (hazard) => {
+      this.score += RUNNER_TUNING.obstacleClearBonus;
     };
-    this.powerUpManager.onSlowMo = (active) => {
-      this.slowMoActive = active;
-      if (active) {
-        this.sound.powerUp();
-        this.onPowerChange?.({ type: 'slowmo', seconds: 5 });
-      } else {
-        this.onPowerChange?.(null);
-      }
-    };
-    this.powerUpManager.onStar = (active) => {
-      this.starActive = active;
-      if (active) {
-        this.sound.powerUp();
-        this.onPowerChange?.({ type: 'star', seconds: 10 });
-      } else {
-        this.onPowerChange?.(null);
-      }
-    };
+
 
     this.bossManager.onBossArrive = (level) => {
       this.sound.bossArrive();
@@ -164,11 +144,11 @@ export class Game {
     };
     this.bossManager.onBossDefeat = (bonus) => {
       this.score += bonus;
-      this.onScoreChange(this.score);
+      this.bossIntermission = BOSS_INTERMISSION;
+      this.obstacleManager.reset(this.score);
       this.sound.bossDefeat();
       this.state = 'running';
       this.onBossLevel?.(null);
-      this.onPowerChange?.(null);
       this.onStateChange(this.state);
     };
   }
@@ -181,8 +161,7 @@ export class Game {
   private handleAction(): void {
     if (this.state === 'idle') {
       this.startGame();
-    } else if (this.state === 'running' || this.state === 'boss') {
-      this.dino.jump();
+    } else if ((this.state === 'running' || this.state === 'boss') && this.dino.jump()) {
       this.sound.jump();
       this.particles.dustPuff(this.dino.x + 10, this.dino.y + this.dino.h);
     }
@@ -191,63 +170,17 @@ export class Game {
 
   private startGame(): void {
     this.score = 0;
-    this.frame = 0;
-    this.speed = difficultyAt(0).speed;
-    this.slowMoActive = false;
-    this.starActive = false;
+    this.speedLimitWidth = this.canvas.width;
+    this.stepBudget = 0;
     this.crouching = false;
     this.flashFrames = 0;
     this.lastMilestone = 0;
-    this.nextBossScore = RUNNER_TUNING.bossEvery;
+    this.nextBoss = 0;
+    this.bossIntermission = 0;
 
     this.dino = new Dino(this.groundY, this.configRef);
     this.obstacleManager.reset();
-    this.powerUpManager.reset();
     this.bossManager.reset();
-    this.particles = new ParticleSystem();
-
-    // Re-wire power-up callbacks after new powerup manager
-    this.powerUpManager.onShield = () => {
-      this.dino.activateShield();
-      this.sound.powerUp();
-      this.particles.powerUpCollect(this.dino.x + 22, this.dino.y);
-      this.onPowerChange?.({ type: 'shield', seconds: 3 });
-    };
-    this.powerUpManager.onSlowMo = (active) => {
-      this.slowMoActive = active;
-      if (active) {
-        this.sound.powerUp();
-        this.onPowerChange?.({ type: 'slowmo', seconds: 5 });
-      } else {
-        this.onPowerChange?.(null);
-      }
-    };
-    this.powerUpManager.onStar = (active) => {
-      this.starActive = active;
-      if (active) {
-        this.sound.powerUp();
-        this.onPowerChange?.({ type: 'star', seconds: 10 });
-      } else {
-        this.onPowerChange?.(null);
-      }
-    };
-
-    // Re-wire boss callbacks after new BossManager
-    this.bossManager.onBossArrive = (level) => {
-      this.sound.bossArrive();
-      this.state = 'boss';
-      this.onStateChange(this.state);
-      this.onBossLevel?.(level);
-    };
-    this.bossManager.onBossDefeat = (bonus) => {
-      this.score += bonus;
-      this.onScoreChange(this.score);
-      this.sound.bossDefeat();
-      this.state = 'running';
-      this.onBossLevel?.(null);
-      this.onPowerChange?.(null);
-      this.onStateChange(this.state);
-    };
 
     this.state = 'running';
     this.onStateChange(this.state);
@@ -275,21 +208,26 @@ export class Game {
 
   resume(): void {
     if (this.state === 'paused') {
-      this.state = 'running';
+      this.state = this.bossManager.isActive ? 'boss' : 'running';
+      this.stepBudget = 0;
       this.onStateChange(this.state);
     }
   }
 
   private tick(timestamp: number): void {
-    const dt = timestamp - this.lastTs;
+    const dt = this.lastTs === null ? 0 : timestamp - this.lastTs;
     this.lastTs = timestamp;
-    // Skip huge gaps (tab hidden)
-    if (dt > 100) {
-      this.rafId = requestAnimationFrame(this.tick);
-      return;
+    // La lógica corre a 60 Hz, independientemente del refresh del monitor.
+    if (dt >= 0 && dt <= 100 && (this.state === 'running' || this.state === 'boss')) {
+      this.stepBudget += dt;
+      while (this.stepBudget + 1e-8 >= STEP_MS) {
+        this.stepBudget -= STEP_MS;
+        this.update();
+      }
+    } else {
+      this.stepBudget = 0;
     }
 
-    this.update();
     this.draw();
     this.rafId = requestAnimationFrame(this.tick);
   }
@@ -297,105 +235,69 @@ export class Game {
   private update(): void {
     if (this.state !== 'running' && this.state !== 'boss') return;
 
-    this.frame++;
-
-    // Speed and spawn density are a function of the score, not the clock.
-    this.speed = difficultyAt(this.score).speed;
-    const effectiveSpeed = this.slowMoActive ? this.speed * 0.5 : this.speed;
-
-    // Score
-    const multiplier = this.starActive ? 2 : 1;
-    this.score += multiplier * RUNNER_TUNING.scorePerFrame;
-    this.onScoreChange(Math.floor(this.score));
-
-    // Milestone check
-    const scoreInt = Math.floor(this.score);
-    if (scoreInt > 0 && scoreInt % 100 === 0 && scoreInt !== this.lastMilestone) {
-      this.lastMilestone = scoreInt;
-      this.flashFrames = 10;
-      this.sound.milestone();
-      if (!this.reducedMotion) this.particles.scoreSparkle(this.canvas.width / 2, this.canvas.height / 2);
-    }
-
-    // Boss every 400 points, up to level 4.
-    if (scoreInt >= this.nextBossScore && !this.bossManager.isActive) {
-      const level = bossLevelForScore(this.nextBossScore);
-      this.nextBossScore += RUNNER_TUNING.bossEvery;
-      this.bossManager.startBoss(level);
-      this.obstacleManager.reset(scoreInt); // clear obstacles during boss
-    }
+    const step: TrackStep = {
+      score: this.score,
+      speed: trackSpeed(this.score, this.speedLimitWidth),
+      timeScale: 1,
+    };
+    const distance = step.speed * step.timeScale;
+    this.score += RUNNER_TUNING.scorePerFrame * (this.bossManager.isActive ? 0.35 : 1);
+    if (this.bossIntermission > 0) this.bossIntermission--;
 
     if (this.flashFrames > 0) this.flashFrames--;
 
-    // Update entities
     this.dayNight.update();
-    this.ground.update(effectiveSpeed);
+    this.ground.update(distance);
 
     const prevGrounded = this.dino.grounded;
     this.dino.setCrouching(this.crouching);
-    this.dino.update();
+    this.dino.update(step.timeScale);
 
     if (!prevGrounded && this.dino.grounded) {
       this.sound.land();
       if (!this.reducedMotion) this.particles.landThud(this.dino.x + 10, this.dino.y + this.dino.h);
     }
 
-    if (!this.bossManager.isActive) {
-      this.obstacleManager.update(effectiveSpeed, false, scoreInt);
-    } else {
-      this.bossManager.update(effectiveSpeed);
+    const nextLevel = BOSS_LEVELS[this.nextBoss];
+    const bossActive = this.bossManager.isActive;
+    const bossReady = nextLevel && !bossActive && this.bossIntermission === 0
+      && this.score >= nextLevel.level * RUNNER_TUNING.bossEvery;
+    // Congelá los spawns, no los obstáculos ya anunciados. El jefe entra
+    // con el carril libre, y nunca se solapan oleadas de los dos sistemas.
+    this.obstacleManager.update(step, !bossActive && !bossReady);
+    if (bossReady && !this.obstacleManager.hasPendingHazards && this.dino.grounded) {
+      this.nextBoss++;
+      this.bossManager.startBoss(nextLevel);
     }
+    this.bossManager.update(step);
 
-    this.powerUpManager.update(effectiveSpeed);
     if (!this.reducedMotion) this.particles.update();
 
-    // Hit flash decay
     if (this.hitFlash > 0) this.hitFlash--;
 
-    // Collision detection
+    const scoreInt = Math.floor(this.score);
+    const milestone = Math.floor(scoreInt / 100);
+    if (milestone > this.lastMilestone) {
+      this.lastMilestone = milestone;
+      this.flashFrames = 10;
+      this.sound.milestone();
+      if (!this.reducedMotion) this.particles.scoreSparkle(this.canvas.width / 2, this.canvas.height / 2);
+    }
+    this.onScoreChange(scoreInt);
     this.checkCollisions();
   }
 
   private checkCollisions(): void {
     const dinoBounds = this.dino.getBounds();
 
-    // Obstacles
-    for (const obs of this.obstacleManager.obstacles) {
-      if (checkAABB(dinoBounds, obs.getBounds())) {
-        if (!this.dino.consumeShield()) {
-          this.triggerGameOver();
-          return;
-        } else {
-          this.hitFlash = 10;
-        }
-      }
+    const hazards = this.bossManager.isActive
+      ? this.bossManager.activeHazards
+      : this.obstacleManager.obstacles;
+    for (const hazard of hazards) {
+      if (!hitsRunner(dinoBounds, hazard.getBounds())) continue;
+      this.triggerGameOver();
+      return;
     }
-
-    // Boss
-    const bossBounds = this.bossManager.getBounds();
-    if (bossBounds && checkAABB(dinoBounds, bossBounds)) {
-      if (!this.dino.consumeShield()) {
-        this.triggerGameOver();
-        return;
-      } else {
-        this.hitFlash = 10;
-      }
-    }
-
-    // Boss hazards (jump/crouch obstacles invoked by the boss)
-    for (const hazard of this.bossManager.getHazardBounds()) {
-      if (checkAABB(dinoBounds, hazard)) {
-        if (!this.dino.consumeShield()) {
-          this.triggerGameOver();
-          return;
-        } else {
-          this.hitFlash = 10;
-        }
-      }
-    }
-
-    // Power-ups
-    this.powerUpManager.checkCollision(dinoBounds);
   }
 
   private triggerGameOver(): void {
@@ -432,7 +334,7 @@ export class Game {
 
     // Boss intro banner (first frames of entry)
     const boss = this.bossManager.currentBoss;
-    if (boss?.entryPhase) {
+    if (boss?.phase === 'entry') {
       const alpha = Math.min(1, (this.canvas.width - boss.x) / 200);
       if (alpha > 0) {
         ctx.globalAlpha = alpha;
@@ -440,15 +342,13 @@ export class Game {
         ctx.font = "bold 18px sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(boss.level.label, this.canvas.width / 2, this.canvas.height * 0.2);
+        ctx.fillText(`${boss.level.label} · ${boss.level.style}`, this.canvas.width / 2, this.canvas.height * 0.2);
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
         ctx.globalAlpha = 1;
       }
     }
 
-    // Power-ups
-    this.powerUpManager.draw(ctx);
 
     // Dino
     this.dino.draw(ctx);

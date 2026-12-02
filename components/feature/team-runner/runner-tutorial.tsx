@@ -27,8 +27,8 @@ const STEPS = [
     body: "Cada rival esquivado suma; la velocidad y la densidad suben.",
   },
   {
-    title: "Atrapá poderes",
-    body: "Escudo, cámara lenta y x2 aparecen en el camino. Usalos.",
+    title: "Jefes",
+    body: "Cada 800 puntos aparece un jefe; sobreviví 8 segundos y ganá bonus.",
   },
 ] as const
 
@@ -40,7 +40,7 @@ const TUTORIAL_GIFS = [
   { src: "/team-runner/tutorial/01-saltar.gif", label: "01-saltar.gif" },
   { src: "/team-runner/tutorial/02-agacharse.gif", label: "02-agacharse.gif" },
   { src: "/team-runner/tutorial/03-obstaculos.gif", label: "03-obstaculos.gif" },
-  { src: "/team-runner/tutorial/04-poderes.gif", label: "04-poderes.gif" },
+  { src: "/team-runner/tutorial/04-jefes.gif", label: "04-jefes.gif" },
 ] as const
 
 export function RunnerTutorial({

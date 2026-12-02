@@ -1,12 +1,13 @@
 import type { RefObject } from "react";
 import type { GameConfig } from "./config";
-import { DIFFICULTY_PRESETS } from "./config";
+import { JUMP_PHYSICS } from "./config";
 import type { Bounds } from "./utils";
 import { drawRoundRect } from "./utils";
 import { PALETTE } from "./theme";
+import { RUNNER_BODY } from "./lane";
 import { isReady, loadPlayerSprites, RUN_FRAME_KEYS, type PlayerSprites } from "./sprites";
 
-export type DinoState = "idle" | "jumping" | "crouching" | "hit" | "shielded";
+export type DinoState = "idle" | "jumping" | "crouching" | "hit";
 
 /** Altura visual de referencia (run-01 recortado mide 425 px). */
 const SPRITE_SCALE = 72 / 425;
@@ -15,13 +16,11 @@ const SPRITE_SCALE = 72 / 425;
 export class Dino {
   x: number;
   y: number;
-  w = 52;
-  h = 64;
+  w: number = RUNNER_BODY.w;
+  h: number = RUNNER_BODY.h;
   vy = 0;
   grounded = true;
   state: DinoState = "idle";
-  shieldActive = false;
-  shieldFrames = 0;
 
   private groundY: number;
   private legFrame = 0;
@@ -30,63 +29,43 @@ export class Dino {
   private runFrame = 0;
   private sprites: PlayerSprites;
   private configRef: RefObject<GameConfig>;
-  private jumpVel = -15;
-  private gravity = 0.8;
+  private jumpVel: number = JUMP_PHYSICS.medium.jumpVel;
+  private gravity: number = JUMP_PHYSICS.medium.gravity;
 
   constructor(groundY: number, configRef: RefObject<GameConfig>) {
     this.groundY = groundY;
     this.configRef = configRef;
-    this.x = 60;
+    this.x = RUNNER_BODY.x;
     this.y = groundY - this.h;
     this.sprites = loadPlayerSprites();
     this.updatePhysicsFromConfig();
   }
 
   private updatePhysicsFromConfig(): void {
-    const cfg = this.configRef.current!;
-    if (cfg.difficulty === "custom") {
-      this.jumpVel = -15;
-      this.gravity = 0.8;
-    } else {
-      const preset = DIFFICULTY_PRESETS[cfg.difficulty];
-      this.jumpVel = preset.jumpVel;
-      this.gravity = preset.gravity;
-    }
+    const { difficulty } = this.configRef.current!;
+    const preset = JUMP_PHYSICS[difficulty === "custom" ? "medium" : difficulty];
+    this.jumpVel = preset.jumpVel;
+    this.gravity = preset.gravity;
   }
 
-  jump(): void {
-    if (this.grounded && !this.crouching) {
-      this.vy = this.jumpVel;
-      this.grounded = false;
-      this.state = "jumping";
-    }
+  jump(): boolean {
+    if (!this.grounded || this.crouching) return false;
+    this.vy = this.jumpVel;
+    this.grounded = false;
+    this.state = "jumping";
+    return true;
   }
 
   setCrouching(value: boolean): void {
     this.crouching = value;
   }
 
-  activateShield(): void {
-    this.shieldActive = true;
-    this.shieldFrames = 180;
-    this.state = "shielded";
-  }
-
-  consumeShield(): boolean {
-    if (this.shieldActive) {
-      this.shieldActive = false;
-      this.shieldFrames = 0;
-      this.state = "idle";
-      return true;
-    }
-    return false;
-  }
-
-  update(): void {
+  update(timeScale = 1): void {
     this.updatePhysicsFromConfig();
     if (!this.grounded) {
-      this.vy += this.gravity;
-      this.y += this.vy;
+      // Misma trayectoria que el paso entero; en slowmo se recorren medios pasos.
+      this.y += this.vy * timeScale + this.gravity * timeScale * (timeScale + 1) / 2;
+      this.vy += this.gravity * timeScale;
     }
     if (this.y >= this.groundY - this.h) {
       this.y = this.groundY - this.h;
@@ -94,15 +73,8 @@ export class Dino {
       this.grounded = true;
       if (this.state === "jumping") this.state = "idle";
     }
-    if (this.grounded && this.state !== "hit" && this.state !== "shielded") {
+    if (this.grounded && this.state !== "hit") {
       this.state = this.crouching ? "crouching" : "idle";
-    }
-    if (this.shieldActive) {
-      this.shieldFrames--;
-      if (this.shieldFrames <= 0) {
-        this.shieldActive = false;
-        this.state = "idle";
-      }
     }
     this.legFrame++;
     if (this.legFrame % 8 === 0) this.legToggle = !this.legToggle;
@@ -115,23 +87,15 @@ export class Dino {
   }
 
   setGroundY(groundY: number): void {
-    const wasOnGround = this.grounded;
+    this.y += groundY - this.groundY;
     this.groundY = groundY;
-    if (wasOnGround) this.y = groundY - this.h;
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    if (this.shieldActive && Math.floor(this.shieldFrames / 6) % 2 === 0) {
-      ctx.fillStyle = PALETTE.accentSoft;
-      ctx.beginPath();
-      ctx.ellipse(this.x + this.w / 2, this.y + this.h / 2, this.w * 0.8, this.h * 0.7, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
     const key =
-      this.state === "jumping"
+      !this.grounded && this.state !== "hit"
         ? "jump"
-        : this.state === "crouching"
+        : this.crouching && this.state !== "hit"
           ? "crouch"
           : RUN_FRAME_KEYS[Math.floor(this.runFrame / 6) % RUN_FRAME_KEYS.length];
     const image = this.sprites[key];

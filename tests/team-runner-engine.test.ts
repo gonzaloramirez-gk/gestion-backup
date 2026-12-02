@@ -1,0 +1,121 @@
+import assert from "node:assert/strict"
+import { describe, it } from "node:test"
+
+import type { Dino } from "@/components/feature/team-runner/game/Dino"
+import { Game } from "@/components/feature/team-runner/game/Game"
+import type { ObstacleManager } from "@/components/feature/team-runner/game/ObstacleManager"
+import { DEFAULT_CONFIG, RUNNER_TUNING, type BossLevel } from "@/components/feature/team-runner/game/config"
+import { RUNNER_BODY } from "@/components/feature/team-runner/game/lane"
+import { SmallCactus } from "@/components/feature/team-runner/game/obstacles/CactusObstacle"
+
+function withGame(
+  run: (game: Game, engine: {
+    dino: Dino
+    obstacleManager: ObstacleManager
+    update(): void
+    checkCollisions(): void
+  }, frame: FrameRequestCallback) => void,
+  onBossLevel?: (level: BossLevel | null) => void,
+) {
+  let tick: FrameRequestCallback = () => {}
+  const overrides = {
+    document: new EventTarget(),
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (callback: FrameRequestCallback) => { tick = callback; return 1 },
+    cancelAnimationFrame: () => {},
+  }
+  const oldGlobals = Object.keys(overrides).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  for (const [key, value] of Object.entries(overrides)) {
+    Object.defineProperty(globalThis, key, { configurable: true, value })
+  }
+
+  try {
+    const canvas = { width: 800, height: 300, offsetWidth: 800, getContext: () => ctx }
+    const ctx = new Proxy({ canvas, createLinearGradient: () => ({ addColorStop() {} }) }, {
+      get: (target, key) => Reflect.get(target, key) ?? (() => undefined),
+    })
+    const game = new Game(
+      canvas as unknown as HTMLCanvasElement,
+      { current: DEFAULT_CONFIG },
+      () => {},
+      () => {},
+      { muted: true, reducedMotion: true, onBossLevel },
+    )
+    try {
+      game.start()
+      game.begin()
+      run(game, game as unknown as Parameters<typeof run>[1], (timestamp) => tick(timestamp))
+    } finally {
+      game.destroy()
+    }
+  } finally {
+    for (const [key, descriptor] of oldGlobals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+}
+
+describe("team runner engine transitions", () => {
+  it("earns the same passive score at 60 Hz and 120 Hz", () => {
+    for (const hz of [60, 120]) {
+      withGame((game, _, frame) => {
+        for (let index = 0; index <= hz; index++) frame(index * 1000 / hz)
+        assert.ok(Math.abs(game.score - 60 * RUNNER_TUNING.scorePerFrame) < 1e-9)
+      })
+    }
+  })
+
+  it("kills the player on the first collision (no shield)", () => {
+    withGame((game, engine) => {
+      const groundY = engine.dino.y + engine.dino.h
+      const parcel = new SmallCactus(0, groundY)
+      parcel.x = RUNNER_BODY.x - parcel.w + 3
+      engine.obstacleManager.obstacles.push(parcel)
+      engine.update()
+      const passive = RUNNER_TUNING.scorePerFrame
+      assert.equal(game.score, passive + RUNNER_TUNING.obstacleClearBonus)
+
+      const collision = new SmallCactus(RUNNER_BODY.x, groundY)
+      engine.obstacleManager.obstacles.push(collision)
+      engine.update()
+      assert.equal(game.state, "gameover")
+    })
+  })
+
+  it("drains the ordinary lane first, then offers four bosses once with a breather", () => {
+    let frame = 0
+    const transitions: Array<{ frame: number; level: number | null }> = []
+    withGame((game, engine) => {
+      const gameState = () => game.state
+      // The lane simulator exercises collisions; this test advances the actual
+      // Game orchestration independently of player inputs.
+      engine.checkCollisions = () => {}
+      engine.obstacleManager.obstacles.push(new SmallCactus(500, engine.dino.y + engine.dino.h))
+      game.score = RUNNER_TUNING.bossEvery - 0.1
+      engine.update()
+      assert.equal(gameState(), "running")
+      assert.equal(transitions.length, 0)
+
+      for (frame = 1; frame < 70; frame++) {
+        engine.update()
+        if (gameState() === "boss") break
+      }
+      assert.equal(game.state, "boss")
+      assert.equal(engine.obstacleManager.hasPendingHazards, false)
+
+      game.pause()
+      assert.equal(game.state, "paused")
+      game.resume()
+      assert.equal(game.state, "boss")
+
+      game.score = 3000
+      for (; frame < 5000; frame++) engine.update()
+      assert.deepEqual(transitions.map(({ level }) => level), [1, null, 2, null, 3, null, 4, null])
+      for (let i = 2; i < transitions.length; i += 2) {
+        assert.ok(transitions[i].frame - transitions[i - 1].frame >= 180)
+      }
+      assert.equal(game.state, "running")
+    }, (level) => transitions.push({ frame, level: level?.level ?? null }))
+  })
+})

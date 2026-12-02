@@ -8,8 +8,8 @@ export class HangingBarrierObstacle extends Obstacle {
   private ready = false;
 
   constructor(x: number, groundY: number) {
-    const w = 118;
-    const h = 110;
+    const h = Math.min(110, groundY - 62 - 8);
+    const w = Math.round(118 * h / 110);
     super(x, groundY - 62 - h, w, h);
     this.image = (typeof Image === "undefined" ? (null as unknown as HTMLImageElement) : new Image());
     if (this.image) this.image.onload = () => {
@@ -39,8 +39,8 @@ export class LaserGateObstacle extends Obstacle {
   private ready = false;
 
   constructor(x: number, groundY: number) {
-    const w = 77;
-    const h = 110;
+    const h = Math.min(110, groundY - 62 - 8);
+    const w = Math.round(77 * h / 110);
     super(x, groundY - 62 - h, w, h);
     this.image = (typeof Image === "undefined" ? (null as unknown as HTMLImageElement) : new Image());
     if (this.image) this.image.onload = () => {

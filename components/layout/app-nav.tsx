@@ -103,7 +103,7 @@ const WORDLE_ITEM = {
 
 /** Team Runner: ícono al lado de Wordle, sin agrandar el rail. */
 const RUNNER_ITEM = {
-  href: "/runner",
+  href: "/mis-tareas/runner",
   label: "Team Runner",
   icon: Gamepad2Icon,
 } as const
@@ -478,7 +478,7 @@ export function AppNav({
   // sign out), recovering ~40px of vertical room for the no-scroll fit.
   const onGuardiasRoute = pathname === "/guardias" || pathname.startsWith("/guardias/")
   // Team Runner es inmersivo: oculta el nav global; la página trae su propio header.
-  if (pathname === "/runner") return null
+  if (pathname === "/runner" || pathname === "/mis-tareas/runner") return null
   if (onGuardiasRoute) {
     return (
       <header className="sticky top-0 z-40 border-b border-foreground/10 bg-background/80 backdrop-blur-xl">

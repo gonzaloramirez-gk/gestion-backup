@@ -1,6 +1,7 @@
+import { redirect } from "next/navigation";
+
 import { RunnerApp } from "@/components/feature/team-runner/runner-app";
-import { requirePerson } from "@/lib/auth-guard";
-import { getPersonById } from "@/lib/db/repos/people-switch";
+import { getRunnerViewer } from "@/lib/team-runner/identity";
 import { todayISO } from "@/lib/domain/date";
 import { getRunnerRanking } from "@/lib/team-runner/ranking";
 
@@ -11,18 +12,18 @@ export const metadata = {
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-/** Juego para empleados, dentro del shell de /mis-tareas. */
+/** Juego para empleados y staff, dentro del shell de /mis-tareas. */
 export default async function MisTareasRunnerPage() {
-  const personId = await requirePerson();
-  const person = await getPersonById(personId);
-  const playerName = person?.displayName ?? "Empleado";
+  const viewer = await getRunnerViewer();
+  if (!viewer) redirect("/mis-tareas/login");
+
   const playDate = todayISO();
-  const ranking = await getRunnerRanking(playerName);
+  const ranking = await getRunnerRanking(viewer.playerName);
 
   return (
     <RunnerApp
-      playerKey={`person:${personId}`}
-      playerName={playerName}
+      playerKey={viewer.playerKey}
+      playerName={viewer.playerName}
       playDate={playDate}
       backHref="/mis-tareas"
       initialRanking={ranking}

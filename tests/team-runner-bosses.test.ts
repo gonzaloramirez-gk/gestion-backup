@@ -26,15 +26,15 @@ describe("team runner bosses", () => {
     assert.equal(bossLevelForScore(2400).level, 4)
   })
 
-  it("escalates bonus, duration and projectiles", () => {
+  it("escalates bonus, duration and attack rate", () => {
     assert.equal(BOSS_LEVELS.length, 4)
     for (let i = 1; i < BOSS_LEVELS.length; i += 1) {
       assert.ok(BOSS_LEVELS[i].bonus > BOSS_LEVELS[i - 1].bonus)
       assert.ok(BOSS_LEVELS[i].surviveFrames > BOSS_LEVELS[i - 1].surviveFrames)
-      assert.ok(BOSS_LEVELS[i].projectilesPerBurst >= BOSS_LEVELS[i - 1].projectilesPerBurst)
+      assert.ok(BOSS_LEVELS[i].attackEvery < BOSS_LEVELS[i - 1].attackEvery)
     }
-    assert.equal(BOSS_LEVELS[0].projectilesPerBurst, 0)
-    assert.equal(BOSS_LEVELS[3].projectilesPerBurst, 2)
+    assert.equal(BOSS_LEVELS[0].attackEvery, 180)
+    assert.equal(BOSS_LEVELS[3].attackEvery, 90)
   })
 
   it("crouch obstacles leave a gap lower than the standing hitbox", () => {
@@ -53,27 +53,19 @@ describe("team runner bosses", () => {
     assert.ok(laserGap < 64)
   })
 
-  it("level 1 has no projectiles, level 2 fires, level 4 fires a burst", () => {
+  it("summons jump/crouch hazards, faster at higher levels", () => {
     const level1 = bossHarness()
     level1.startBoss(BOSS_LEVELS[0])
     for (let i = 0; i < 30; i += 1) level1.update(10)
-    for (let i = 0; i < 200; i += 1) level1.update(10)
-    assert.equal(level1.getProjectileBounds().length, 0)
-
-    const level2 = bossHarness()
-    level2.startBoss(BOSS_LEVELS[1])
-    for (let i = 0; i < 30; i += 1) level2.update(10)
-    for (let i = 0; i < BOSS_LEVELS[1].projectileEvery + 5; i += 1) level2.update(10)
-    const level2Projectiles = level2.getProjectileBounds()
-    assert.ok(level2Projectiles.length >= 1)
-    assert.ok([226, 208].includes(level2Projectiles[0].y))
+    for (let i = 0; i < BOSS_LEVELS[0].attackEvery + 5; i += 1) level1.update(10)
+    assert.ok(level1.getHazardBounds().length >= 1)
 
     const level4 = bossHarness()
     level4.startBoss(BOSS_LEVELS[3])
     for (let i = 0; i < 30; i += 1) level4.update(10)
-    for (let i = 0; i < BOSS_LEVELS[3].projectileEvery + 3; i += 1) level4.update(10)
-    const level4Projectiles = level4.getProjectileBounds()
-    assert.equal(level4Projectiles.length, 2)
-    assert.equal(level4Projectiles[0].y, level4Projectiles[1].y)
+    for (let i = 0; i < BOSS_LEVELS[3].attackEvery + 5; i += 1) level4.update(10)
+    assert.ok(level4.getHazardBounds().length >= 1)
+    for (let i = 0; i < BOSS_LEVELS[3].attackEvery; i += 1) level4.update(10)
+    assert.ok(level4.getHazardBounds().length >= 1)
   })
 })

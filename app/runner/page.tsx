@@ -30,7 +30,7 @@ export default async function RunnerPage({ searchParams }: Props) {
   const player = (params.player ?? "local").trim().slice(0, 40) || "local";
   const playerName = displayName(player);
   const playDate = todayISO();
-  const ranking = await getRunnerRanking(playDate, playerName);
+  const ranking = await getRunnerRanking(playerName);
 
   return (
     <RunnerApp

@@ -139,13 +139,14 @@ export class Game {
   }
 
   private handleAction(): void {
-    if (this.state === 'idle' || this.state === 'gameover') {
+    if (this.state === 'idle') {
       this.startGame();
     } else if (this.state === 'running' || this.state === 'boss') {
       this.dino.jump();
       this.sound.jump();
       this.particles.dustPuff(this.dino.x + 10, this.dino.y + this.dino.h);
     }
+    // gameover: lo decide el shell (Reintentar/Volver y límite de intentos).
   }
 
   private startGame(): void {
@@ -311,9 +312,9 @@ export class Game {
       }
     }
 
-    // Boss projectile
-    for (const projectile of this.bossManager.getProjectileBounds()) {
-      if (checkAABB(dinoBounds, projectile)) {
+    // Boss hazards (jump/crouch obstacles invoked by the boss)
+    for (const hazard of this.bossManager.getHazardBounds()) {
+      if (checkAABB(dinoBounds, hazard)) {
         if (!this.dino.consumeShield()) {
           this.triggerGameOver();
           return;
@@ -419,7 +420,7 @@ export class Game {
 
     ctx.fillStyle = PALETTE.text;
     ctx.font = '13px sans-serif';
-    ctx.fillText('Espacio / tocar para reintentar', canvas.width / 2, by + 52);
+    ctx.fillText('Reintentar o Volver', canvas.width / 2, by + 52);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   }

@@ -2,17 +2,11 @@ import { drawRoundRect } from "./utils";
 import type { ParticleSystem } from "./ParticleSystem";
 import { PALETTE } from "./theme";
 import { BOSS_LEVELS, type BossLevel } from "./config";
+import type { Obstacle } from "./obstacles/Obstacle";
+import { SmallCactus, LargeCactus } from "./obstacles/CactusObstacle";
+import { HangingBarrierObstacle } from "./obstacles/CrouchObstacle";
 
 type BossType = "block" | "flyer";
-
-type BossProjectile = {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  speed: number;
-  active: boolean;
-};
 
 interface BossState {
   type: BossType;
@@ -24,16 +18,20 @@ interface BossState {
   entryPhase: boolean;
   bossFrame: number;
   framesRemaining: number;
-  projectileTimer: number;
-  projectilePattern: number;
+  attackTimer: number;
+  attackPattern: number;
   defeated: boolean;
   exitPhase: boolean;
 }
 
-/** Jefes con 4 niveles: más movimiento, más proyectiles y más bonus. */
+/**
+ * Jefes con 4 niveles. Cada `attackEvery` frames invocan un obstáculo:
+ * alternan uno de piso (saltar) y una puerta de agacharse. A más nivel,
+ * menos frames entre ataques.
+ */
 export class BossManager {
   private boss: BossState | null = null;
-  private projectiles: BossProjectile[] = [];
+  private hazards: Obstacle[] = [];
   private canvas: HTMLCanvasElement;
   private particles: ParticleSystem;
   private nextBossType: BossType = "block";
@@ -55,7 +53,7 @@ export class BossManager {
     this.nextBossType = type === "block" ? "flyer" : "block";
     const w = type === "block" ? 90 : 120;
     const h = type === "block" ? 110 : 80;
-    this.projectiles = [];
+    this.hazards = [];
     this.boss = {
       type,
       level,
@@ -66,8 +64,8 @@ export class BossManager {
       entryPhase: true,
       bossFrame: 0,
       framesRemaining: level.surviveFrames,
-      projectileTimer: 0,
-      projectilePattern: 0,
+      attackTimer: 0,
+      attackPattern: 0,
       defeated: false,
       exitPhase: false,
     };
@@ -87,10 +85,9 @@ export class BossManager {
     return { x: this.boss.x, y: this.boss.y, w: this.boss.w, h: this.boss.h };
   }
 
-  getProjectileBounds(): Array<{ x: number; y: number; w: number; h: number }> {
-    return this.projectiles
-      .filter((projectile) => projectile.active)
-      .map(({ x, y, w, h }) => ({ x, y, w, h }));
+  /** Hitboxes de los obstáculos que invocó el jefe. */
+  getHazardBounds(): Array<{ x: number; y: number; w: number; h: number }> {
+    return this.hazards.filter((hazard) => hazard.active).map((hazard) => hazard.getBounds());
   }
 
   update(speed: number): void {
@@ -98,12 +95,9 @@ export class BossManager {
     const b = this.boss;
     b.bossFrame++;
 
-    // Proyectiles siempre avanzan, incluso durante la entrada/salida.
-    for (const projectile of this.projectiles) {
-      projectile.x -= projectile.speed;
-      if (projectile.x + projectile.w < -20) projectile.active = false;
-    }
-    this.projectiles = this.projectiles.filter((projectile) => projectile.active);
+    // Los obstáculos invocados siguen avanzando aunque el jefe esté saliendo.
+    for (const hazard of this.hazards) hazard.update(speed);
+    this.hazards = this.hazards.filter((hazard) => hazard.active);
 
     if (b.entryPhase) {
       b.x -= speed * 1.5;
@@ -125,12 +119,10 @@ export class BossManager {
     const centerY = this.groundY - b.h - amplitude * 0.5;
     b.y = centerY + amplitude * Math.sin(b.bossFrame * b.level.frequency);
 
-    if (b.level.projectilesPerBurst > 0 && b.level.projectileEvery > 0) {
-      b.projectileTimer++;
-      if (b.projectileTimer >= b.level.projectileEvery) {
-        b.projectileTimer = 0;
-        this.fireProjectiles(b, speed);
-      }
+    b.attackTimer++;
+    if (b.attackTimer >= b.level.attackEvery) {
+      b.attackTimer = 0;
+      this.spawnHazard(b);
     }
 
     b.framesRemaining--;
@@ -142,53 +134,30 @@ export class BossManager {
     }
   }
 
-  private fireProjectiles(boss: BossState, speed: number): void {
-    // Alterna bajo (saltar) y alto (agacharse). El nivel 4 dispara dos
-    // proyectiles a la MISMA altura para que un solo salto/agachado alcance.
-    const high = boss.projectilePattern % 2 === 1;
-    boss.projectilePattern++;
-    const y = high ? this.groundY - 52 : this.groundY - 34;
-    const xOffsets = boss.level.projectilesPerBurst >= 2 ? [0, -36] : [0];
-    for (const xOffset of xOffsets) {
-      this.projectiles.push({
-        x: boss.x + xOffset,
-        y,
-        w: 12,
-        h: 12,
-        speed: speed * 0.65 + boss.level.projectileSpeed,
-        active: true,
-      });
-    }
+  private spawnHazard(boss: BossState): void {
+    const crouch = boss.attackPattern % 2 === 1;
+    boss.attackPattern++;
+    const x = this.canvas.width + 20;
+    const hazard = crouch
+      ? new HangingBarrierObstacle(x, this.groundY)
+      : Math.random() < 0.5
+        ? new SmallCactus(x, this.groundY)
+        : new LargeCactus(x, this.groundY);
+    this.hazards.push(hazard);
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
     if (!this.boss) return;
     const b = this.boss;
 
+    // Obstáculos invocados (detrás del jefe).
+    for (const hazard of this.hazards) hazard.draw(ctx);
+
     if (b.framesRemaining < 60 && Math.floor(b.bossFrame / 5) % 2 === 0) ctx.globalAlpha = 0.6;
 
     if (b.type === "block") this.drawBlockBoss(ctx, b);
     else this.drawFlyerBoss(ctx, b);
     ctx.globalAlpha = 1;
-
-    // Proyectiles
-    for (const projectile of this.projectiles) {
-      if (!projectile.active) continue;
-      const cx = projectile.x + projectile.w / 2;
-      const cy = projectile.y + projectile.h / 2;
-      ctx.fillStyle = "rgba(248,113,113,0.22)";
-      ctx.beginPath();
-      ctx.arc(cx, cy, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = PALETTE.danger;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = "#fecaca";
-      ctx.beginPath();
-      ctx.arc(cx - 1, cy - 1, 2, 0, Math.PI * 2);
-      ctx.fill();
-    }
 
     // Barra de tiempo restante
     const progress = b.framesRemaining / b.level.surviveFrames;
@@ -260,6 +229,6 @@ export class BossManager {
 
   reset(): void {
     this.boss = null;
-    this.projectiles = [];
+    this.hazards = [];
   }
 }

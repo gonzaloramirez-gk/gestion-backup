@@ -1,24 +1,24 @@
 /**
- * Ranking diario de Team Runner — almacenamiento LOCAL de desarrollo.
+ * Ranking GLOBAL de partidas de Team Runner — almacenamiento LOCAL de dev.
  *
- * Guarda un JSON en `data/team-runner-ranking.json` para poder probar el top
- * 10 y la posición propia sin depender de la BD (que hoy no está levantada).
- * En producción esto tiene que pasar a una tabla/Storage compartido: el
- * filesystem serverless es efímero y no se comparte entre instancias.
+ * Guarda un JSON en `data/team-runner-ranking.json`. Cada partida terminada es
+ * una entrada; el top 10 es global (todas las fechas) y `me` es la mejor
+ * partida del jugador. En producción esto pasa a DB; el filesystem serverless
+ * es efímero y no se comparte entre instancias.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import { addDays, isISODate } from "@/lib/domain/date";
+import { isISODate } from "@/lib/domain/date";
 
 export type RunnerRankingEntry = {
   rank: number;
   player: string;
   score: number;
+  date: string;
 };
 
 export type RunnerRanking = {
-  date: string;
   top: RunnerRankingEntry[];
   me: RunnerRankingEntry | null;
   total: number;
@@ -29,16 +29,17 @@ type StoredScore = {
   key: string;
   score: number;
   date: string;
-  updatedAt: string;
+  runKey?: string;
+  createdAt: string;
 };
 
 type Store = { scores: StoredScore[] };
 
+let writeQueue: Promise<unknown> = Promise.resolve();
+
 function filePath(): string {
   return process.env.TEAM_RUNNER_RANKING_FILE ?? path.join(process.cwd(), "data", "team-runner-ranking.json");
 }
-const KEEP_DAYS = 7;
-let writeQueue: Promise<unknown> = Promise.resolve();
 
 function normalizeName(name: string): string {
   return name.trim().toLowerCase();
@@ -72,24 +73,32 @@ async function writeStore(store: Store): Promise<void> {
   await fs.rename(tmp, file);
 }
 
-function prune(store: Store, date: string): Store {
-  const cutoff = addDays(date, -KEEP_DAYS);
-  return { scores: store.scores.filter((entry) => entry.date >= cutoff) };
-}
-
-function rankingFromStore(store: Store, date: string, player: string): RunnerRanking {
-  const day = store.scores
-    .filter((entry) => entry.date === date)
-    .sort((a, b) => b.score - a.score || a.player.localeCompare(b.player, "es"));
-  const top = day.slice(0, 10).map((entry, index) => ({
+function rankingFromStore(store: Store, player: string): RunnerRanking {
+  const sorted = [...store.scores].sort(
+    (a, b) =>
+      b.score - a.score ||
+      (a.createdAt ?? a.date).localeCompare(b.createdAt ?? b.date),
+  );
+  const top = sorted.slice(0, 10).map((entry, index) => ({
     rank: index + 1,
     player: entry.player,
     score: entry.score,
+    date: entry.date,
   }));
+
   const key = normalizeName(player);
-  const index = day.findIndex((entry) => entry.key === key);
-  const me = index >= 0 ? { rank: index + 1, player: day[index].player, score: day[index].score } : null;
-  return { date, top, me, total: day.length };
+  const bestIndex = sorted.findIndex((entry) => entry.key === key);
+  const me =
+    bestIndex >= 0
+      ? {
+          rank: bestIndex + 1,
+          player: sorted[bestIndex].player,
+          score: sorted[bestIndex].score,
+          date: sorted[bestIndex].date,
+        }
+      : null;
+
+  return { top, me, total: sorted.length };
 }
 
 function withLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -105,6 +114,7 @@ export async function submitRunnerScore(input: {
   player: string;
   score: number;
   date: string;
+  runKey?: string;
 }): Promise<RunnerRanking> {
   const date = isISODate(input.date) ? input.date : new Date().toISOString().slice(0, 10);
   const player = cleanName(input.player);
@@ -112,24 +122,26 @@ export async function submitRunnerScore(input: {
   const score = cleanScore(input.score);
 
   return withLock(async () => {
-    const store = prune(await readStore(), date);
-    const existing = store.scores.find((entry) => entry.key === key && entry.date === date);
-    if (existing) {
-      if (score > existing.score) {
-        existing.score = score;
-        existing.player = player;
-        existing.updatedAt = new Date().toISOString();
-      }
-    } else {
-      store.scores.push({ player, key, score, date, updatedAt: new Date().toISOString() });
+    const store = await readStore();
+    const duplicated = input.runKey
+      ? store.scores.some((entry) => entry.runKey === input.runKey)
+      : false;
+    if (!duplicated) {
+      store.scores.push({
+        player,
+        key,
+        score,
+        date,
+        runKey: input.runKey,
+        createdAt: new Date().toISOString(),
+      });
+      await writeStore(store);
     }
-    await writeStore(store);
-    return rankingFromStore(store, date, player);
+    return rankingFromStore(store, player);
   });
 }
 
-export async function getRunnerRanking(date: string, player: string): Promise<RunnerRanking> {
-  const safeDate = isISODate(date) ? date : new Date().toISOString().slice(0, 10);
-  const store = prune(await readStore(), safeDate);
-  return rankingFromStore(store, safeDate, player);
+export async function getRunnerRanking(player: string): Promise<RunnerRanking> {
+  const store = await readStore();
+  return rankingFromStore(store, player);
 }

@@ -1,7 +1,7 @@
 "use server";
 
 /**
- * Acciones del ranking local de Team Runner.
+ * Acciones del ranking global de Team Runner.
  *
  * TEMPORAL: `/runner` no tiene auth en desarrollo y el ranking vive en un JSON
  * local. Antes de producción, mover a DB y derivar el jugador de la sesión
@@ -18,15 +18,17 @@ export async function submitRunnerScoreAction(input: {
   player: string;
   score: number;
   date: string;
+  runKey?: string;
 }): Promise<RunnerRanking> {
   const date = isISODate(input.date) ? input.date : new Date().toISOString().slice(0, 10);
-  return submitRunnerScore({ player: input.player, score: input.score, date });
+  return submitRunnerScore({
+    player: input.player,
+    score: input.score,
+    date,
+    runKey: input.runKey,
+  });
 }
 
-export async function getRunnerRankingAction(input: {
-  player: string;
-  date: string;
-}): Promise<RunnerRanking> {
-  const date = isISODate(input.date) ? input.date : new Date().toISOString().slice(0, 10);
-  return getRunnerRanking(date, input.player);
+export async function getRunnerRankingAction(input: { player: string }): Promise<RunnerRanking> {
+  return getRunnerRanking(input.player);
 }

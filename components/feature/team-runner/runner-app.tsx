@@ -127,7 +127,12 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     writeDayState(key, next);
     gameRef.current?.setHighScore(best);
     if (score > 0) {
-      void submitRunnerScoreAction({ player: playerName, score, date: playDate })
+      void submitRunnerScoreAction({
+        player: playerName,
+        score,
+        date: playDate,
+        runKey: `${playerKey}:${playDate}:${runId}`,
+      })
         .then((updated) => setRanking(updated))
         .catch(() => undefined);
     }
@@ -284,7 +289,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
             >
               Cómo jugar
             </button>
-            <span>Ranking diario · top 10</span>
+            <span>Ranking global · top 10</span>
           </div>
         </footer>
       </div>
@@ -303,14 +308,14 @@ function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerN
       <div className="flex items-center justify-between gap-2">
         <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold">
           <TrophyIcon className="size-4 text-amber-400" aria-hidden />
-          Ranking de hoy
+          Ranking de partidas
         </h2>
-        <span className="text-[11px] tabular-nums text-muted-foreground">{ranking.total} jugadores</span>
+        <span className="text-[11px] tabular-nums text-muted-foreground">{ranking.total} partidas</span>
       </div>
 
       {ranking.top.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          Todavía no hay puntajes. Jugá y entrá al top.
+          Todavía no hay partidas. Jugá y entrá al top.
         </p>
       ) : (
         <ol className="mt-3 space-y-1">
@@ -318,14 +323,17 @@ function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerN
             const isMe = entry.player.trim().toLowerCase() === normalized;
             return (
               <li
-                key={`${entry.rank}-${entry.player}`}
+                key={`${entry.rank}-${entry.player}-${entry.date}`}
                 className={cn(
                   "flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm",
                   isMe ? "bg-primary/15 text-foreground ring-1 ring-primary/30" : "text-muted-foreground",
                 )}
               >
                 <span className="w-5 shrink-0 text-right text-xs font-semibold tabular-nums">{entry.rank}</span>
-                <span className="min-w-0 flex-1 truncate font-medium">{entry.player}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {entry.player}
+                  <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">{entry.date}</span>
+                </span>
                 <span className="shrink-0 text-xs font-semibold tabular-nums text-foreground">{entry.score}</span>
               </li>
             );
@@ -335,10 +343,13 @@ function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerN
 
       {ranking.me && !inTop ? (
         <div className="mt-3 border-t border-white/10 pt-3">
-          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Tu posición</p>
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Tu mejor partida</p>
           <div className="mt-1 flex items-center gap-2 rounded-lg bg-primary/15 px-2 py-1.5 text-sm ring-1 ring-primary/30">
             <span className="w-5 shrink-0 text-right text-xs font-semibold tabular-nums">{ranking.me.rank}</span>
-            <span className="min-w-0 flex-1 truncate font-medium">{ranking.me.player}</span>
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {ranking.me.player}
+              <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">{ranking.me.date}</span>
+            </span>
             <span className="shrink-0 text-xs font-semibold tabular-nums">{ranking.me.score}</span>
           </div>
         </div>
@@ -346,7 +357,7 @@ function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerN
 
       {!ranking.me ? (
         <p className="mt-3 border-t border-white/10 pt-3 text-[11px] text-muted-foreground">
-          Tu puntaje de hoy aparece acá al terminar una partida.
+          Tu mejor partida aparece acá al terminar una.
         </p>
       ) : null}
     </section>

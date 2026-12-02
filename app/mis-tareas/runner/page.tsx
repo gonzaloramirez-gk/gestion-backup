@@ -17,7 +17,7 @@ export default async function MisTareasRunnerPage() {
   const person = await getPersonById(personId);
   const playerName = person?.displayName ?? "Empleado";
   const playDate = todayISO();
-  const ranking = await getRunnerRanking(playDate, playerName);
+  const ranking = await getRunnerRanking(playerName);
 
   return (
     <RunnerApp

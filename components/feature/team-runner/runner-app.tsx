@@ -228,7 +228,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
         offsetMain && "-my-8",
       )}
     >
-      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[1500px] flex-col px-4 py-4 sm:px-6">
+      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[1500px] flex-col justify-center px-4 py-4 sm:px-6">
         <header className="flex flex-wrap items-center justify-between gap-3 pb-3">
           <div className="flex min-w-0 items-center gap-3">
             <Link
@@ -267,7 +267,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
           </div>
         </header>
 
-        <div className="grid flex-1 min-h-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
+        <div className="grid min-h-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_330px]">
           <main className="relative flex min-h-0 flex-col justify-center">
             {screen === "lobby" ? (
               <motion.div

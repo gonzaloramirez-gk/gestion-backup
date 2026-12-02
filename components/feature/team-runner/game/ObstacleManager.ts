@@ -6,7 +6,6 @@ import { SmallCactus, LargeCactus } from './obstacles/CactusObstacle';
 import { BirdObstacle } from './obstacles/BirdObstacle';
 import { CarObstacle, RoadSignObstacle } from './obstacles/UrbanObstacle';
 import { HangingBarrierObstacle, LaserGateObstacle } from './obstacles/CrouchObstacle';
-import { randomIntInRange } from './utils';
 import { randomInt, type Rng } from './rng';
 
 type ObstacleFactory = (x: number, groundY: number) => Obstacle;

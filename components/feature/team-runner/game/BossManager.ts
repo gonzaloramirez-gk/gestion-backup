@@ -2,6 +2,7 @@ import { drawRoundRect } from "./utils";
 import type { ParticleSystem } from "./ParticleSystem";
 import { PALETTE } from "./theme";
 import { BOSS_LEVELS, type BossLevel } from "./config";
+import { loadBossImages, isReady } from "./sprites";
 import type { Rng } from "./rng";
 import type { Obstacle } from "./obstacles/Obstacle";
 import { SmallCactus, LargeCactus } from "./obstacles/CactusObstacle";
@@ -12,6 +13,7 @@ type BossType = "block" | "flyer";
 interface BossState {
   type: BossType;
   level: BossLevel;
+  image: HTMLImageElement | null;
   x: number;
   y: number;
   w: number;
@@ -36,6 +38,7 @@ export class BossManager {
   private canvas: HTMLCanvasElement;
   private particles: ParticleSystem;
   private nextBossType: BossType = "block";
+  private images: HTMLImageElement[] = [];
 
   onBossDefeat?: (bonusPoints: number) => void;
   onBossArrive?: (level: BossLevel) => void;
@@ -46,6 +49,7 @@ export class BossManager {
     this.canvas = canvas;
     this.particles = particles;
     this.rng = rng;
+    this.images = loadBossImages();
   }
 
   private get groundY(): number {
@@ -55,12 +59,15 @@ export class BossManager {
   startBoss(level: BossLevel = BOSS_LEVELS[0]): void {
     const type = this.nextBossType;
     this.nextBossType = type === "block" ? "flyer" : "block";
-    const w = type === "block" ? 90 : 120;
-    const h = type === "block" ? 110 : 80;
+    const image = this.images[level.level - 1] ?? null;
+    const aspect = image && image.naturalWidth > 0 ? image.naturalWidth / image.naturalHeight : 0.7;
+    const w = Math.round(130 * aspect);
+    const h = 130;
     this.hazards = [];
     this.boss = {
       type,
       level,
+      image,
       x: this.canvas.width + 10,
       y: this.groundY - h,
       w,
@@ -165,8 +172,13 @@ export class BossManager {
 
     if (b.framesRemaining < 60 && Math.floor(b.bossFrame / 5) % 2 === 0) ctx.globalAlpha = 0.6;
 
-    if (b.type === "block") this.drawBlockBoss(ctx, b);
-    else this.drawFlyerBoss(ctx, b);
+    if (b.image && isReady(b.image)) {
+      ctx.drawImage(b.image, b.x, b.y, b.w, b.h);
+    } else if (b.type === "block") {
+      this.drawBlockBoss(ctx, b);
+    } else {
+      this.drawFlyerBoss(ctx, b);
+    }
     ctx.globalAlpha = 1;
 
     // Aviso de ataque: el jefe se carga antes de invocar el obstáculo.

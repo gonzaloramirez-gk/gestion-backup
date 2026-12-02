@@ -13,7 +13,6 @@ import Link from "next/link";
 import { motion, useReducedMotion } from "motion/react";
 import { ArrowLeftIcon, TrophyIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 
-import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card";
 import { Button } from "@/components/ui/button";
 import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
@@ -190,7 +189,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     if (countdown === null) return;
     const handler = (event: KeyboardEvent) => {
       if (event.code === "Space") {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
         setCountdown(0);
         gameRef.current?.begin();
       }
@@ -223,12 +221,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     setGameState("idle");
     setCountdown(null);
   }, []);
-
-  const historyHref = `/pm/actividad?${new URLSearchParams({
-    tab: "justificaciones",
-    desde: playDate,
-    hasta: playDate,
-  }).toString()}`;
 
   return (
     <div

@@ -27,6 +27,7 @@ export const PLAYER_SPRITE_URLS: Record<PlayerSpriteKey, string> = {
 };
 
 function load(src: string): HTMLImageElement {
+  if (typeof Image === "undefined") return null as unknown as HTMLImageElement;
   const image = new Image();
   image.src = src;
   return image;
@@ -46,6 +47,19 @@ export function loadPlayerSprites(): PlayerSprites {
   };
 }
 
+export const BOSS_IMAGE_URLS: string[] = [
+  "/team-runner/bosses/boss-01.png",
+  "/team-runner/bosses/boss-02.png",
+  "/team-runner/bosses/boss-03.png",
+  "/team-runner/bosses/boss-04.png",
+];
+
+export function loadBossImages(): HTMLImageElement[] {
+  if (typeof Image === "undefined") return [];
+  return BOSS_IMAGE_URLS.map(load);
+}
+
 export function isReady(image: HTMLImageElement): boolean {
+  if (!image) return false;
   return image.complete && image.naturalWidth > 0;
 }

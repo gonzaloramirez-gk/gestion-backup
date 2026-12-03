@@ -22,7 +22,6 @@ import {
   LogOutIcon,
   LuggageIcon,
   MessageSquareTextIcon,
-  PuzzleIcon,
   ShieldCheckIcon,
   UserIcon,
   UsersIcon,
@@ -91,20 +90,10 @@ const CAPTCHA_ITEM = {
   icon: BotIcon,
 } as const
 
-/**
- * Wordle: vista de test en produccion. Solo cuentas internas (supervisores y
- * PM). Mismo formato solo-ícono para no desbordar el rail.
- */
-const WORDLE_ITEM = {
-  href: "/wordle",
-  label: "Wordle",
-  icon: PuzzleIcon,
-} as const
-
 /** Team Runner: ícono al lado de Wordle, sin agrandar el rail. */
 const RUNNER_ITEM = {
   href: "/mis-tareas/runner",
-  label: "Team Runner",
+  label: "Runner",
   icon: Gamepad2Icon,
 } as const
 
@@ -465,8 +454,6 @@ export function AppNav({
   const GuardiasIcon = GUARDIAS_ITEM.icon
   const captchasActive = isActive(pathname, CAPTCHA_ITEM.href)
   const CaptchaIcon = CAPTCHA_ITEM.icon
-  const wordleActive = isActive(pathname, WORDLE_ITEM.href)
-  const WordleIcon = WORDLE_ITEM.icon
   const runnerActive = isActive(pathname, RUNNER_ITEM.href)
   const RunnerIcon = RUNNER_ITEM.icon
 
@@ -618,23 +605,6 @@ export function AppNav({
           </Link>
           {isStaffRole(role) ? (
             <Link
-              href={WORDLE_ITEM.href}
-              prefetch={false}
-              aria-label={WORDLE_ITEM.label}
-              aria-current={wordleActive ? "page" : undefined}
-              title={WORDLE_ITEM.label}
-              className={cn(
-                "inline-flex size-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-foreground/5 active:scale-95",
-                wordleActive
-                  ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <WordleIcon className="size-3.5" aria-hidden="true" />
-            </Link>
-          ) : null}
-          {isStaffRole(role) ? (
-            <Link
               href={RUNNER_ITEM.href}
               prefetch={false}
               aria-label={RUNNER_ITEM.label}
@@ -647,7 +617,7 @@ export function AppNav({
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              <RunnerIcon className="size-3.5" aria-hidden="true" />
+              <img src="/robot_navbar_white.ico" alt="" className="size-3.5 object-contain" aria-hidden="true" />
             </Link>
           ) : null}
           <NotificationBell />

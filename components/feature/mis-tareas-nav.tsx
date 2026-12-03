@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CalendarDaysIcon, ClipboardListIcon, Gamepad2Icon, LuggageIcon, PuzzleIcon, ShieldCheckIcon, SunIcon } from "lucide-react"
+import { CalendarDaysIcon, ClipboardListIcon, LuggageIcon, PuzzleIcon, ShieldCheckIcon, SunIcon } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
@@ -24,7 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/mis-tareas/carga-manual", label: "Carga manual", icon: ClipboardListIcon },
   { href: "/mis-tareas/captchas", label: "Captchas", icon: ShieldCheckIcon },
   { href: "/mis-tareas/wordle", label: "Wordle", icon: PuzzleIcon },
-  { href: "/mis-tareas/runner", label: "Team Runner", icon: Gamepad2Icon },
+  { href: "/mis-tareas/runner", label: "Runner", icon: CalendarDaysIcon },
   { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
   { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
 ]
@@ -83,7 +83,12 @@ export function MisTareasNav({
                   : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
             )}
           >
+            {item.href === "/mis-tareas/runner" ? (
+            <img src="/robot_navbar_white.ico" alt="" className="size-4 object-contain" aria-hidden />
+          ) : (
             <item.icon className="size-4" aria-hidden />
+          )}
+
             {item.label}
             {item.soon ? (
               <span className="ml-auto rounded-full bg-foreground/5 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">

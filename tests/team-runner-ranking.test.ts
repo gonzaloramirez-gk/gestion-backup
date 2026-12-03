@@ -15,11 +15,11 @@ beforeEach(async () => {
 
 describe("team runner global ranking of runs", () => {
   it("orders all runs globally and returns the player's best position", async () => {
-    await submitRunnerScore({ player: "Gonzalo", score: 120, date: DATE })
-    await submitRunnerScore({ player: "Martin", score: 150, date: DATE })
-    await submitRunnerScore({ player: "Ana", score: 200, date: DATE })
+    await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 120, date: DATE })
+    await submitRunnerScore({ playerKey: "martin", player: "Martin", score: 150, date: DATE })
+    await submitRunnerScore({ playerKey: "ana", player: "Ana", score: 200, date: DATE })
 
-    const ranking = await getRunnerRanking("Gonzalo")
+    const ranking = await getRunnerRanking("gonzalo")
     assert.deepEqual(
       ranking.top.map((entry) => [entry.rank, entry.player, entry.score]),
       [
@@ -38,11 +38,11 @@ describe("team runner global ranking of runs", () => {
   })
 
   it("keeps every run, not only the best, and me is the player's best", async () => {
-    await submitRunnerScore({ player: "Gonzalo", score: 120, date: DATE })
-    await submitRunnerScore({ player: "Gonzalo", score: 80, date: DATE })
-    await submitRunnerScore({ player: "Gonzalo", score: 180, date: DATE })
+    await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 120, date: DATE })
+    await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 80, date: DATE })
+    await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 180, date: DATE })
 
-    const ranking = await getRunnerRanking("Gonzalo")
+    const ranking = await getRunnerRanking("gonzalo")
     assert.equal(ranking.total, 3)
     assert.equal(ranking.top.length, 3)
     assert.equal(ranking.me?.score, 180)
@@ -51,9 +51,9 @@ describe("team runner global ranking of runs", () => {
 
   it("returns the top 20 and preserves the current player below the cutoff", async () => {
     for (let i = 1; i <= 22; i += 1) {
-      await submitRunnerScore({ player: `Jugador ${i}`, score: 200 - i, date: DATE })
+      await submitRunnerScore({ playerKey: `jugador-${i}`, player: `Jugador ${i}`, score: 200 - i, date: DATE })
     }
-    const ranking = await getRunnerRanking("Jugador 22")
+    const ranking = await getRunnerRanking("jugador-22")
     assert.equal(RUNNER_RANKING_LIMIT, 20)
     assert.equal(ranking.top.length, 20)
     assert.equal(ranking.top.at(-1)?.rank, 20)
@@ -63,19 +63,19 @@ describe("team runner global ranking of runs", () => {
   })
 
   it("is global across dates", async () => {
-    await submitRunnerScore({ player: "Gonzalo", score: 120, date: "2026-12-01" })
-    await submitRunnerScore({ player: "Martin", score: 150, date: "2026-12-02" })
-    const ranking = await getRunnerRanking("Gonzalo")
+    await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 120, date: "2026-12-01" })
+    await submitRunnerScore({ playerKey: "martin", player: "Martin", score: 150, date: "2026-12-02" })
+    const ranking = await getRunnerRanking("gonzalo")
     assert.equal(ranking.total, 2)
     assert.equal(ranking.top[0].player, "Martin")
     assert.equal(ranking.me?.rank, 2)
   })
 
   it("deduplicates the same run key (StrictMode double submit)", async () => {
-    const input = { player: "Gonzalo", score: 120, date: DATE, runKey: "run-1" }
+    const input = { playerKey: "gonzalo", player: "Gonzalo", score: 120, date: DATE, runKey: "run-1" }
     await submitRunnerScore(input)
     await submitRunnerScore(input)
-    const ranking = await getRunnerRanking("Gonzalo")
+    const ranking = await getRunnerRanking("gonzalo")
     assert.equal(ranking.total, 1)
   })
 })

@@ -28,7 +28,7 @@ export default async function RunnerPage({ searchParams }: Props) {
   const playerName = displayName(player);
   const playDate = runnerPlayDate();
   const resetAt = nextRunnerResetISO();
-  const ranking = await getRunnerRanking(playerName);
+  const ranking = await getRunnerRanking(`dev:${player.toLowerCase()}`);
 
   return (
     <RunnerApp

@@ -165,6 +165,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     gameRef.current?.setHighScore(best);
     if (score > 0) {
       void submitRunnerScoreAction({
+        playerKey,
         player: playerName,
         score,
         date: playDate,

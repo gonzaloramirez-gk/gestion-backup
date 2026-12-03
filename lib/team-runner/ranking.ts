@@ -5,6 +5,10 @@
  * Desarrollo local: si la DB configurada no está disponible, cae a un JSON en
  * `data/team-runner-ranking.json` para poder iterar sin Postgres. El fallback
  * NUNCA se usa en producción.
+ *
+ * La clave del jugador (`playerKey`) es la identidad de la CUENTA (user:<id> o
+ * person:<id>), nunca el nombre visible: así cada cuenta logueada tiene su
+ * propio juego/resultado y dos personas con el mismo nombre no colisionan.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -39,12 +43,12 @@ type Store = { scores: StoredScore[] };
 
 let writeQueue: Promise<unknown> = Promise.resolve();
 
-function normalizeName(name: string): string {
-  return name.trim().toLowerCase();
-}
-
 function cleanName(name: string): string {
   return name.trim().slice(0, 40) || "Jugador";
+}
+
+function cleanKey(key: string): string {
+  return key.trim().toLowerCase().slice(0, 80) || "anon";
 }
 
 function cleanScore(score: number): number {
@@ -79,7 +83,7 @@ async function writeStore(store: Store): Promise<void> {
   await fs.rename(tmp, file);
 }
 
-function rankingFromStore(store: Store, player: string): RunnerRanking {
+function rankingFromStore(store: Store, playerKey: string): RunnerRanking {
   const sorted = [...store.scores].sort(
     (a, b) =>
       b.score - a.score ||
@@ -92,8 +96,7 @@ function rankingFromStore(store: Store, player: string): RunnerRanking {
     date: entry.date,
   }));
 
-  const key = normalizeName(player);
-  const bestIndex = sorted.findIndex((entry) => entry.key === key);
+  const bestIndex = sorted.findIndex((entry) => entry.key === playerKey);
   const me =
     bestIndex >= 0
       ? {
@@ -117,6 +120,7 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 async function submitRunnerScoreJson(input: {
+  playerKey: string;
   player: string;
   score: number;
   date: string;
@@ -124,7 +128,7 @@ async function submitRunnerScoreJson(input: {
 }): Promise<RunnerRanking> {
   const date = isISODate(input.date) ? input.date : new Date().toISOString().slice(0, 10);
   const player = cleanName(input.player);
-  const key = normalizeName(player);
+  const key = cleanKey(input.playerKey);
   const score = cleanScore(input.score);
 
   return withLock(async () => {
@@ -143,16 +147,17 @@ async function submitRunnerScoreJson(input: {
       });
       await writeStore(store);
     }
-    return rankingFromStore(store, player);
+    return rankingFromStore(store, key);
   });
 }
 
-async function getRunnerRankingJson(player: string): Promise<RunnerRanking> {
+async function getRunnerRankingJson(playerKey: string): Promise<RunnerRanking> {
   const store = await readStore();
-  return rankingFromStore(store, player);
+  return rankingFromStore(store, cleanKey(playerKey));
 }
 
 export async function submitRunnerScore(input: {
+  playerKey: string;
   player: string;
   score: number;
   date: string;
@@ -160,32 +165,32 @@ export async function submitRunnerScore(input: {
 }): Promise<RunnerRanking> {
   const date = isISODate(input.date) ? input.date : new Date().toISOString().slice(0, 10);
   const player = cleanName(input.player);
-  const key = normalizeName(player);
+  const playerKey = cleanKey(input.playerKey);
   const score = cleanScore(input.score);
-  const runKey = input.runKey?.trim() || `${key}:${date}:${Date.now()}`;
+  const runKey = input.runKey?.trim() || `${playerKey}:${date}:${Date.now()}`;
 
   try {
     await insertRunnerRunDb({
-      playerKey: key,
+      playerKey,
       playerName: player,
       score,
       runKey,
       playedDate: date,
       createdAt: new Date().toISOString(),
     });
-    return await getRunnerRankingDb(key);
+    return await getRunnerRankingDb(playerKey);
   } catch (error) {
     if (!shouldFallbackToJson()) throw error;
-    return submitRunnerScoreJson({ player, score, date, runKey });
+    return submitRunnerScoreJson({ playerKey, player, score, date, runKey });
   }
 }
 
-export async function getRunnerRanking(player: string): Promise<RunnerRanking> {
-  const key = normalizeName(player);
+export async function getRunnerRanking(playerKey: string): Promise<RunnerRanking> {
+  const key = cleanKey(playerKey);
   try {
     return await getRunnerRankingDb(key);
   } catch (error) {
     if (!shouldFallbackToJson()) throw error;
-    return getRunnerRankingJson(player);
+    return getRunnerRankingJson(key);
   }
 }

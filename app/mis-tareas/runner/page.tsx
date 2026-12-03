@@ -19,7 +19,7 @@ export default async function MisTareasRunnerPage() {
 
   const playDate = runnerPlayDate();
   const resetAt = nextRunnerResetISO();
-  const ranking = await getRunnerRanking(viewer.playerName);
+  const ranking = await getRunnerRanking(viewer.playerKey);
 
   return (
     <RunnerApp

@@ -21,6 +21,7 @@ import {
   ListChecksIcon,
   LogOutIcon,
   LuggageIcon,
+  MenuIcon,
   MessageSquareTextIcon,
   ShieldCheckIcon,
   UserIcon,
@@ -432,6 +433,94 @@ function PmSeguimientoMenu() {
 }
 
 /**
+ * Menú compacto para pantallas chicas: colapsa todo el raíl en un dropdown,
+ * así no se aprietan 11+ íconos en una fila. En desktop no se muestra.
+ */
+type MobileNavItems = readonly { href: string; label: string; icon: LucideIcon; exact?: boolean }[]
+
+function MobileNavMenu({
+  items,
+  role,
+  celulas,
+}: {
+  items: MobileNavItems
+  role: UserRole
+  celulas: NavCelula[]
+}) {
+  const pathname = usePathname()
+  const router = useRouter()
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        aria-label="Abrir menú"
+        title="Menú"
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground"
+      >
+        <MenuIcon className="size-4" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        sideOffset={8}
+        className="max-h-(--available-height) w-60 overflow-y-auto rounded-2xl bg-popover/90 p-1.5 shadow-xl shadow-foreground/10 backdrop-blur-xl"
+      >
+        {items.map((item) => {
+          const active = isActive(pathname, item.href, item.exact)
+          return (
+            <DropdownMenuItem
+              key={item.href}
+              onClick={() => router.push(item.href)}
+              className={cn("gap-2.5 rounded-xl px-2 py-2", active && "bg-foreground/8")}
+            >
+              <item.icon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                {item.label}
+              </span>
+              {active ? (
+                <span className="shrink-0 rounded-full bg-foreground/8 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  Actual
+                </span>
+              ) : null}
+            </DropdownMenuItem>
+          )
+        })}
+        {role === "pm" && celulas.length > 0 ? (
+          <>
+            <DropdownMenuSeparator className="-mx-1.5" />
+            <div
+              role="presentation"
+              className="px-2 py-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
+            >
+              Células
+            </div>
+            {celulas.map((celula) => {
+              const label = celula.celula ?? prettyName(celula.username)
+              return (
+                <DropdownMenuItem
+                  key={celula.userId}
+                  onClick={() => router.push(`/pm/${celula.userId}`)}
+                  className="gap-2.5 rounded-xl px-2 py-2"
+                >
+                  <span
+                    className="flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/8 text-[10px] font-semibold text-foreground/80"
+                    aria-hidden
+                  >
+                    {initialsOf(label)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                    {label}
+                  </span>
+                </DropdownMenuItem>
+              )
+            })}
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
  * Barra de navegación estilo iOS (pill flotante con glassmorphism).
  *
  * Raíl más ALTO (no más ancho): labels visibles desde lg. Debajo de lg el
@@ -455,7 +544,10 @@ export function AppNav({
   const captchasActive = isActive(pathname, CAPTCHA_ITEM.href)
   const CaptchaIcon = CAPTCHA_ITEM.icon
   const runnerActive = isActive(pathname, RUNNER_ITEM.href)
-  const RunnerIcon = RUNNER_ITEM.icon
+  const activeLabel =
+    (items.find((item) => isActive(pathname, item.href, "exact" in item && item.exact)) as
+      | { label: string }
+      | undefined)?.label ?? ""
 
   // /guardias gets a slim sheet-style bar instead of the full pill rail:
   // route-scoped here (pathname check), so no other page is affected. The
@@ -465,7 +557,7 @@ export function AppNav({
   // sign out), recovering ~40px of vertical room for the no-scroll fit.
   const onGuardiasRoute = pathname === "/guardias" || pathname.startsWith("/guardias/")
   // Team Runner es inmersivo: oculta el nav global; la página trae su propio header.
-  if (pathname === "/kelrun" || pathname === "/mis-tareas/kelrun") return null
+  if (pathname === "/kelrun" || pathname === "/mis-tareas/kelrun" || pathname === "/kelrun-preview") return null
   if (onGuardiasRoute) {
     return (
       <header className="sticky top-0 z-40 border-b border-foreground/10 bg-background/80 backdrop-blur-xl">
@@ -520,11 +612,18 @@ export function AppNav({
         aria-label="Navegación principal"
         className="flex min-w-0 flex-nowrap items-center justify-center gap-0 overflow-hidden rounded-2xl border border-foreground/10 bg-background/70 px-1.5 py-2 shadow-lg shadow-foreground/5 backdrop-blur-xl sm:gap-0.5 sm:px-2 sm:py-2.5"
       >
-        {/* Spacer izquierdo: equilibra el cluster de usuario para centrar el raíl con márgenes iguales. */}
-        <div aria-hidden="true" className="min-w-0 flex-1" />
+        {/* En pantallas chicas: menú colapsado + label activo; en xl: espaciador para centrar el raíl. */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="xl:hidden">
+            <MobileNavMenu items={items as MobileNavItems} role={role} celulas={celulas} />
+          </div>
+          <span className="truncate text-[13px] font-medium text-foreground xl:hidden">
+            {activeLabel}
+          </span>
+        </div>
         <div
           className={cn(
-            "mx-auto flex min-w-0 flex-nowrap items-center justify-center-safe gap-0 overflow-x-auto whitespace-nowrap px-1 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-0.5 sm:px-1.5 [&::-webkit-scrollbar]:hidden",
+            "mx-auto hidden min-w-0 flex-nowrap items-center justify-center-safe gap-0 overflow-x-auto whitespace-nowrap px-1 [-ms-overflow-style:none] [scrollbar-width:none] sm:gap-0.5 sm:px-1.5 xl:flex [&::-webkit-scrollbar]:hidden",
             // PM: raíl corto, mismo centrado con un poco más de aire.
             // justify-center-safe: centrado en desktop + mobile, pero sin
             // recortar la izquierda cuando el raíl desborda (scroll).

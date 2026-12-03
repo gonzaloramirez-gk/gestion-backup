@@ -6,6 +6,7 @@ import type { ParticleSystem } from "./ParticleSystem";
 import { isReady, loadBossImages } from "./sprites";
 import { PALETTE } from "./theme";
 import { drawRoundRect } from "./utils";
+import type { Viewport } from "./viewport";
 
 type BossPhase = "entry" | "windup" | "drain" | "exit";
 
@@ -39,7 +40,7 @@ class ChargingBoss extends Obstacle {
 
   draw(ctx: CanvasRenderingContext2D): void {
     if (this.image && isReady(this.image)) {
-      ctx.drawImage(this.image, this.x, this.y, this.w, this.h);
+      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
     } else {
       ctx.fillStyle = PALETTE.rival;
       drawRoundRect(ctx, this.x, this.y, this.w, this.h, 8);
@@ -59,7 +60,7 @@ export class BossManager {
   onBossArrive?: (level: BossLevel) => void;
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
+    private readonly viewport: Viewport,
     private readonly particles: ParticleSystem,
   ) {}
 
@@ -68,7 +69,7 @@ export class BossManager {
     this.boss = {
       level,
       image: this.images[level.level - 1],
-      x: this.canvas.width + SPAWN_MARGIN,
+      x: this.viewport.width + SPAWN_MARGIN,
       y: 0,
       w: 0,
       h: 0,
@@ -94,7 +95,7 @@ export class BossManager {
   }
 
   private get groundY(): number {
-    return this.canvas.height - 40;
+    return this.viewport.height - 40;
   }
 
   update(step: TrackStep): void {
@@ -142,10 +143,10 @@ export class BossManager {
   }
 
   private launchNextAttack(b: BossState, score: number): void {
-    const spawnX = this.canvas.width + SPAWN_MARGIN;
+    const spawnX = this.viewport.width + SPAWN_MARGIN;
     const attack = b.level.attacks[b.nextAttack];
     const dodge = attack === "charge" ? "jump" : HAZARDS[attack].dodge;
-    if (!this.lane.canSpawn(spawnX, this.canvas.width, score, dodge)) return;
+    if (!this.lane.canSpawn(spawnX, this.viewport.width, score, dodge)) return;
 
     const obstacle = attack === "charge"
       ? new ChargingBoss(spawnX, this.groundY, b.image)
@@ -162,8 +163,8 @@ export class BossManager {
   private placeBoss(b: BossState): void {
     b.h = Math.min(130, this.groundY - 30);
     b.w = Math.round(b.h * 0.72);
-    const laneX = this.canvas.width - b.w - 32;
-    const offscreenX = this.canvas.width + SPAWN_MARGIN;
+    const laneX = this.viewport.width - b.w - 32;
+    const offscreenX = this.viewport.width + SPAWN_MARGIN;
     const offset = b.phase === "entry" ? b.timer / ENTRY_FRAMES
       : b.phase === "exit" ? 1 - b.timer / EXIT_FRAMES : 0;
     b.x = laneX + offset * (offscreenX - laneX);
@@ -186,7 +187,7 @@ export class BossManager {
       ctx.translate(-ahead, 0);
     }
     for (const { obstacle } of this.hazards) {
-      if (obstacle.x - ahead < this.canvas.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
+      if (obstacle.x - ahead < this.viewport.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
     }
     if (ahead > 0) ctx.restore();
 
@@ -194,7 +195,7 @@ export class BossManager {
     const bossCenter = b.x + b.w / 2;
     if (!charging) {
       if (b.image && isReady(b.image)) {
-        ctx.drawImage(b.image, b.x, b.y, b.w, b.h);
+        ctx.drawImage(b.image, Math.round(b.x), Math.round(b.y), b.w, b.h);
       } else {
         ctx.fillStyle = PALETTE.rival;
         drawRoundRect(ctx, b.x, b.y, b.w, b.h, 8);
@@ -220,13 +221,13 @@ export class BossManager {
       if (b.phase === "windup" && b.timer <= 26) {
         const dodge = attack === "charge" ? "jump" : HAZARDS[attack].dodge;
         const warning = dodge === "jump" ? "PRÓXIMO: SALTO" : "PRÓXIMO: AGACHARSE";
-        const y = ctx.canvas.height * 0.16;
+        const y = this.viewport.height * 0.16;
         ctx.fillStyle = "rgba(15,23,42,0.85)";
-        drawRoundRect(ctx, ctx.canvas.width / 2 - 95, y - 13, 190, 26, 6);
+        drawRoundRect(ctx, this.viewport.width / 2 - 95, y - 13, 190, 26, 6);
         ctx.fill();
         ctx.fillStyle = dodge === "jump" ? "#fbbf24" : PALETTE.accent;
         ctx.font = "bold 14px sans-serif";
-        ctx.fillText(warning, ctx.canvas.width / 2, y);
+        ctx.fillText(warning, this.viewport.width / 2, y);
       }
     }
 

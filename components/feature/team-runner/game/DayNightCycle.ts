@@ -1,5 +1,6 @@
 import { lerpColor } from "./utils";
 import { PALETTE } from "./theme";
+import type { Viewport } from "./viewport";
 
 /** Ciclo día/noche simplificado: solo gradiente, sin luna, sol ni estrellas. */
 export class DayNightCycle {
@@ -7,14 +8,11 @@ export class DayNightCycle {
   private transitionT = 0;
   private gradient: CanvasGradient | null = null;
   private gradientPhase = -1;
-  private canvas: HTMLCanvasElement;
 
   private readonly CYCLE_LENGTH = 700;
   private readonly TRANSITION_FRAMES = 80;
 
-  constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas;
-  }
+  constructor(private readonly viewport: Viewport) {}
 
   update(): void {
     this.frame++;
@@ -25,16 +23,16 @@ export class DayNightCycle {
   }
 
   drawBackground(ctx: CanvasRenderingContext2D): void {
-    const { canvas } = this;
+    const { width, height } = this.viewport;
     if (!this.gradient || this.gradientPhase !== this.transitionT) {
       this.gradientPhase = this.transitionT;
-      const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height * 0.85);
+      const gradient = ctx.createLinearGradient(0, 0, 0, height * 0.85);
       gradient.addColorStop(0, lerpColor(PALETTE.skyTop, PALETTE.nightTop, this.transitionT));
       gradient.addColorStop(1, lerpColor(PALETTE.skyBottom, PALETTE.nightBottom, this.transitionT));
       this.gradient = gradient;
     }
     ctx.fillStyle = this.gradient;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, width, height);
   }
 
   get nightAmount(): number {

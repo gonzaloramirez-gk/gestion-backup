@@ -14,6 +14,7 @@ import { SoundManager } from './SoundManager';
 import { DayNightCycle } from './DayNightCycle';
 import { hitsRunner, MIN_TRACK_WIDTH, trackSpeed, type TrackStep } from './lane';
 import { PALETTE } from './theme';
+import type { Viewport } from './viewport';
 
 export type GameState = 'idle' | 'running' | 'gameover' | 'paused' | 'boss';
 
@@ -42,6 +43,8 @@ export class Game {
   private nextBoss = 0;
   private bossIntermission = 0;
   private speedLimitWidth = 800;
+  /** Dimensiones lógicas (CSS px) del juego. El backing store puede ser mayor. */
+  private viewport: Viewport = { width: 800, height: 320 };
 
   // Entities
   private dino!: Dino;
@@ -95,7 +98,12 @@ export class Game {
 
     this.resizeObserver = new ResizeObserver(() => {
       const previousGround = this.groundY;
-      if (this.resizeCanvas()) this.onResize(this.groundY - previousGround);
+      if (this.resizeCanvas()) {
+        this.onResize(this.groundY - previousGround);
+        // Cambiar el backing store limpia el canvas: fuera de running/boss
+        // el loop está detenido, así que repintamos el frame estático.
+        if (this.state !== 'running' && this.state !== 'boss') this.draw(0);
+      }
     });
     this.resizeObserver.observe(canvas);
 
@@ -103,25 +111,46 @@ export class Game {
       this.crouching = down;
       this.dino.setCrouching(down);
     });
+    this.tick = this.tick.bind(this);
     this.drawIdleScreen();
   }
 
   private get groundY(): number {
-    return this.canvas.height - 40;
+    return this.viewport.height - 40;
   }
 
   private resizeCanvas(): boolean {
-    const width = Math.max(MIN_TRACK_WIDTH, this.canvas.offsetWidth || 800);
-    const height = Math.min(520, Math.max(180, Math.floor(width * 0.32)));
-    if (this.canvas.width === width && this.canvas.height === height) return false;
-    if (this.canvas.width !== width) this.canvas.width = width;
-    if (this.canvas.height !== height) this.canvas.height = height;
+    // `clientWidth` = área de contenido (sin borde); el backing store se
+    // agranda por devicePixelRatio (cap 2) para que no se vea borroso.
+    const cssWidth = Math.max(MIN_TRACK_WIDTH, this.canvas.clientWidth || 800);
+    const cssHeight = Math.min(520, Math.max(180, Math.floor(cssWidth * 0.32)));
+    const dpr = Math.min(2, Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+    const pxWidth = Math.round(cssWidth * dpr);
+    const pxHeight = Math.round(cssHeight * dpr);
+    if (
+      this.canvas.width === pxWidth &&
+      this.canvas.height === pxHeight &&
+      this.viewport.width === cssWidth &&
+      this.viewport.height === cssHeight
+    ) {
+      return false;
+    }
+    this.canvas.width = pxWidth;
+    this.canvas.height = pxHeight;
+    this.viewport.width = cssWidth;
+    this.viewport.height = cssHeight;
+    // Cambiar el tamaño del canvas resetea el contexto: reaplicamos la escala
+    // (todo el dibujo sigue en px CSS) y la calidad de suavizado.
+    const ctx = this.ctx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     return true;
   }
 
   private onResize(groundDelta: number): void {
     // Expandir la ventana no acorta los huecos ya programados en esta partida.
-    this.speedLimitWidth = Math.min(this.speedLimitWidth, this.canvas.width);
+    this.speedLimitWidth = Math.min(this.speedLimitWidth, this.viewport.width);
     this.ground?.resize();
     this.dayNight?.resize();
     this.dino?.setGroundY(this.groundY);
@@ -131,11 +160,11 @@ export class Game {
 
   private initEntities(): void {
     this.particles = new ParticleSystem(!this.reducedMotion);
-    this.ground = new Ground(this.canvas);
-    this.dayNight = new DayNightCycle(this.canvas);
+    this.ground = new Ground(this.viewport);
+    this.dayNight = new DayNightCycle(this.viewport);
     this.dino = new Dino(this.groundY, this.configRef);
-    this.obstacleManager = new ObstacleManager(this.canvas, this.configRef, this.rng);
-    this.bossManager = new BossManager(this.canvas, this.particles);
+    this.obstacleManager = new ObstacleManager(this.viewport, this.configRef, this.rng);
+    this.bossManager = new BossManager(this.viewport, this.particles);
 
     this.obstacleManager.onClear = () => {
       this.score += RUNNER_TUNING.obstacleClearBonus;
@@ -160,7 +189,14 @@ export class Game {
   }
 
   start(): void {
-    this.tick = this.tick.bind(this);
+    this.ensureLoop();
+  }
+
+  /** Arranca el rAF si no está corriendo (idle/gameover lo detienen). */
+  private ensureLoop(): void {
+    if (this.rafId !== null) return;
+    this.lastTs = null;
+    this.nextPaintTs = null;
     this.rafId = requestAnimationFrame(this.tick);
   }
 
@@ -177,7 +213,7 @@ export class Game {
   private startGame(): void {
     this.score = 0;
     this.lastScoreSent = 0;
-    this.speedLimitWidth = this.canvas.width;
+    this.speedLimitWidth = this.viewport.width;
     this.stepBudget = 0;
     this.crouching = false;
     this.flashFrames = 0;
@@ -192,6 +228,7 @@ export class Game {
 
     this.state = 'running';
     this.onStateChange(this.state);
+    this.ensureLoop();
   }
 
   setHighScore(score: number): void {
@@ -219,6 +256,7 @@ export class Game {
       this.state = this.bossManager.isActive ? 'boss' : 'running';
       this.stepBudget = 0;
       this.onStateChange(this.state);
+      this.ensureLoop();
     }
   }
 
@@ -246,7 +284,14 @@ export class Game {
       const substep = playing ? Math.max(0, Math.min(1, this.stepBudget / STEP_MS)) : 0;
       this.draw(substep);
     }
-    this.rafId = requestAnimationFrame(this.tick);
+
+    // Fuera de running/boss no hay animación: pintamos el último frame y
+    // detenemos el rAF para no gastar CPU en idle/gameover/pausa.
+    if (this.state === 'running' || this.state === 'boss') {
+      this.rafId = requestAnimationFrame(this.tick);
+    } else {
+      this.rafId = null;
+    }
   }
 
   private update(): void {
@@ -298,7 +343,7 @@ export class Game {
       this.lastMilestone = milestone;
       this.flashFrames = 10;
       this.sound.milestone();
-      if (!this.reducedMotion) this.particles.scoreSparkle(this.canvas.width / 2, this.canvas.height / 2);
+      if (!this.reducedMotion) this.particles.scoreSparkle(this.viewport.width / 2, this.viewport.height / 2);
     }
     if (scoreInt !== this.lastScoreSent) {
       this.lastScoreSent = scoreInt;
@@ -335,7 +380,8 @@ export class Game {
   }
 
   private draw(substep = 0): void {
-    const { ctx, canvas } = this;
+    const { ctx } = this;
+    const { width, height } = this.viewport;
     // El remanente del reloj sólo mueve la presentación: no modifica
     // posiciones de simulación, hitboxes ni el puntaje.
     const ahead = substep * trackSpeed(this.score, this.speedLimitWidth);
@@ -358,14 +404,14 @@ export class Game {
     // Boss intro banner (first frames of entry)
     const boss = this.bossManager.currentBoss;
     if (boss?.phase === 'entry') {
-      const alpha = Math.min(1, (this.canvas.width - boss.x) / 200);
+      const alpha = Math.min(1, (width - boss.x) / 200);
       if (alpha > 0) {
         ctx.globalAlpha = alpha;
         ctx.fillStyle = PALETTE.text;
         ctx.font = "bold 18px sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(`${boss.level.label} · ${boss.level.style}`, this.canvas.width / 2, this.canvas.height * 0.2);
+        ctx.fillText(`${boss.level.label} · ${boss.level.style}`, width / 2, height * 0.2);
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
         ctx.globalAlpha = 1;
@@ -379,13 +425,13 @@ export class Game {
     // Flash overlay
     if (this.flashFrames > 0) {
       ctx.fillStyle = `rgba(255,255,255,${this.flashFrames * 0.06})`;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, width, height);
     }
 
     // Hit flash (shield absorb / damage)
     if (this.hitFlash > 0) {
       ctx.fillStyle = `rgba(100,180,255,${this.hitFlash * 0.025})`;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, width, height);
     }
 
     // State overlays
@@ -404,11 +450,12 @@ export class Game {
   }
 
   private drawIdleOverlay(): void {
-    const { ctx, canvas } = this;
+    const { ctx } = this;
+    const { width, height } = this.viewport;
     ctx.fillStyle = 'rgba(15,23,42,0.72)';
     const bw = 240, bh = 46;
-    const bx = canvas.width / 2 - bw / 2;
-    const by = canvas.height / 2 - bh / 2 + 10;
+    const bx = width / 2 - bw / 2;
+    const by = height / 2 - bh / 2 + 10;
     ctx.beginPath();
     ctx.roundRect(bx, by, bw, bh, 12);
     ctx.fill();
@@ -416,17 +463,18 @@ export class Game {
     ctx.font = 'bold 15px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('Espacio / tocar para empezar', canvas.width / 2, by + bh / 2);
+    ctx.fillText('Espacio / tocar para empezar', width / 2, by + bh / 2);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   }
 
   private drawGameOverOverlay(): void {
-    const { ctx, canvas } = this;
+    const { ctx } = this;
+    const { width, height } = this.viewport;
     ctx.fillStyle = 'rgba(15,23,42,0.78)';
     const bw = 240, bh = 72;
-    const bx = canvas.width / 2 - bw / 2;
-    const by = canvas.height / 2 - bh / 2;
+    const bx = width / 2 - bw / 2;
+    const by = height / 2 - bh / 2;
     ctx.beginPath();
     ctx.roundRect(bx, by, bw, bh, 14);
     ctx.fill();
@@ -435,11 +483,11 @@ export class Game {
     ctx.font = 'bold 20px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('Partida terminada', canvas.width / 2, by + 24);
+    ctx.fillText('Partida terminada', width / 2, by + 24);
 
     ctx.fillStyle = PALETTE.text;
     ctx.font = '13px sans-serif';
-    ctx.fillText('Reintentar o Volver', canvas.width / 2, by + 52);
+    ctx.fillText('Reintentar o Volver', width / 2, by + 52);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
   }

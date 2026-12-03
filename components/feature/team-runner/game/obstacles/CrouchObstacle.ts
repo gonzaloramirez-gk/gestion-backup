@@ -1,26 +1,21 @@
 import { Obstacle } from "./Obstacle";
 import { drawRoundRect } from "../utils";
+import { isReady, sharedImage } from "../sprites";
 import { PALETTE } from "../theme";
 
 /** Brazo clasificador: obstáculo de agacharse (colgante). */
 export class HangingBarrierObstacle extends Obstacle {
-  private image: HTMLImageElement;
-  private ready = false;
+  private image = sharedImage("/team-runner/obstacles/arm.png");
 
   constructor(x: number, groundY: number) {
     const h = Math.min(110, groundY - 62 - 8);
     const w = Math.round(118 * h / 110);
     super(x, groundY - 62 - h, w, h);
-    this.image = (typeof Image === "undefined" ? (null as unknown as HTMLImageElement) : new Image());
-    if (this.image) this.image.onload = () => {
-      this.ready = true;
-    };
-    if (this.image) this.image.src = "/team-runner/obstacles/arm.png";
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    if (this.ready) {
-      ctx.drawImage(this.image, this.x, this.y, this.w, this.h);
+    if (isReady(this.image)) {
+      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
       return;
     }
     const { x, y, w, h } = this;
@@ -35,23 +30,17 @@ export class HangingBarrierObstacle extends Obstacle {
 
 /** Cartel BANNED: obstáculo de agacharse (colgante). */
 export class LaserGateObstacle extends Obstacle {
-  private image: HTMLImageElement;
-  private ready = false;
+  private image = sharedImage("/team-runner/obstacles/banned.png");
 
   constructor(x: number, groundY: number) {
     const h = Math.min(110, groundY - 62 - 8);
     const w = Math.round(77 * h / 110);
     super(x, groundY - 62 - h, w, h);
-    this.image = (typeof Image === "undefined" ? (null as unknown as HTMLImageElement) : new Image());
-    if (this.image) this.image.onload = () => {
-      this.ready = true;
-    };
-    if (this.image) this.image.src = "/team-runner/obstacles/banned.png";
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    if (this.ready) {
-      ctx.drawImage(this.image, this.x, this.y, this.w, this.h);
+    if (isReady(this.image)) {
+      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
       return;
     }
     const { x, y, w, h } = this;

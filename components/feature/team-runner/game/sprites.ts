@@ -63,3 +63,21 @@ export function isReady(image: HTMLImageElement): boolean {
   if (!image) return false;
   return image.complete && image.naturalWidth > 0;
 }
+
+/**
+ * Cache de imágenes compartidas: una sola `HTMLImageElement` por URL para
+ * todos los obstáculos de ese tipo. Antes cada obstáculo instanciaba su propia
+ * Image y re-seteaba `src` (decode/GC repetido en partidas largas).
+ */
+const sharedImages = new Map<string, HTMLImageElement>();
+
+export function sharedImage(src: string): HTMLImageElement {
+  if (typeof Image === "undefined") return null as unknown as HTMLImageElement;
+  const cached = sharedImages.get(src);
+  if (cached) return cached;
+  const image = new Image();
+  image.decoding = "async";
+  image.src = src;
+  sharedImages.set(src, image);
+  return image;
+}

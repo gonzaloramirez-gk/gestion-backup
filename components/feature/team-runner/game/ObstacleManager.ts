@@ -4,6 +4,7 @@ import { HAZARDS, type ObstacleKind } from "./hazards";
 import { HazardLane, hasPassedRunner, SPAWN_MARGIN, type Dodge, type TrackStep } from "./lane";
 import type { Obstacle } from "./obstacles/Obstacle";
 import { pick, randomInt, type Rng } from "./rng";
+import type { Viewport } from "./viewport";
 
 type Wave = readonly [ObstacleKind, ...ObstacleKind[]];
 
@@ -31,7 +32,7 @@ export class ObstacleManager {
   private queuedWave: Wave | null = null;
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
+    private readonly viewport: Viewport,
     private readonly configRef: RefObject<GameConfig>,
     private readonly rng: Rng,
   ) {
@@ -92,12 +93,12 @@ export class ObstacleManager {
 
     const wave = this.queuedWave ??= this.pickWave(step.score);
     const dodge = HAZARDS[wave[0]].dodge;
-    const spawnX = this.canvas.width + SPAWN_MARGIN;
-    if (!this.lane.canSpawn(spawnX, this.canvas.width, step.score, dodge)) return;
+    const spawnX = this.viewport.width + SPAWN_MARGIN;
+    if (!this.lane.canSpawn(spawnX, this.viewport.width, step.score, dodge)) return;
 
     let x = spawnX;
     for (const kind of wave) {
-      const obstacle = HAZARDS[kind].create(x, this.canvas.height - 40);
+      const obstacle = HAZARDS[kind].create(x, this.viewport.height - 40);
       this.obstacles.push(obstacle);
       x += obstacle.w + PAIR_GAP;
     }
@@ -118,7 +119,7 @@ export class ObstacleManager {
       ctx.translate(-ahead, 0);
     }
     for (const obstacle of this.obstacles) {
-      if (obstacle.x - ahead < this.canvas.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
+      if (obstacle.x - ahead < this.viewport.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
     }
     if (ahead > 0) ctx.restore();
   }

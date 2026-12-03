@@ -36,6 +36,8 @@ type Props = {
   initialRanking: RunnerRanking;
   offsetMain?: boolean;
   seed?: string;
+  /** TEMP: preview sin auth — sin server actions (solo estado local). */
+  preview?: boolean;
 };
 
 const MAX_ATTEMPTS = RUNNER_MAX_ATTEMPTS;
@@ -58,7 +60,7 @@ function readDayState(key: string): DayState {
   }
 }
 
-export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true, seed, resetAt }: Props) {
+export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRanking, offsetMain = true, seed, resetAt, preview = false }: Props) {
   const prefersReducedMotion = useReducedMotion();
   const [screen, setScreen] = useState<"lobby" | "game">("lobby");
   const [score, setScore] = useState(0);
@@ -90,6 +92,11 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     // Fallback instantáneo desde localStorage; el server manda.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDay(readDayState(key));
+    if (preview) {
+      return () => {
+        active = false;
+      };
+    }
     void getRunnerDayStateAction({ playDate })
       .then((state) => {
         if (active) setDay(state);
@@ -98,7 +105,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     return () => {
       active = false;
     };
-  }, [playerKey, playDate, key]);
+  }, [playerKey, playDate, key, preview]);
 
   useEffect(() => {
     try {
@@ -146,6 +153,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDay((prev) => ({ used: prev?.used ?? day.used, best }));
     gameRef.current?.setHighScore(best);
+    if (preview) return;
     const runKey = runKeyRef.current || `${playerKey}:${playDate}:${Date.now()}`;
     void finishRunnerAttemptAction({
       playDate,
@@ -202,6 +210,19 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     startingRef.current = true;
     setNotice(null);
     const runKey = `${playerKey}:${playDate}:${crypto.randomUUID()}`;
+
+    // Preview sin auth: sin límite de intentos ni server actions.
+    if (preview) {
+      runKeyRef.current = runKey;
+      setScore(0);
+      setGameState("idle");
+      setRunId((id) => id + 1);
+      setScreen("game");
+      setCountdown(3);
+      startingRef.current = false;
+      return;
+    }
+
     let result: { allowed: boolean; used: number };
     try {
       result = await startRunnerAttemptAction({ playDate, runKey });

@@ -124,9 +124,15 @@ export class Dino {
           : RUN_FRAME_KEYS[runPose % RUN_FRAME_KEYS.length];
     const image = this.sprites[key];
     if (isReady(image)) {
-      const dw = image.naturalWidth * SPRITE_SCALE;
-      const dh = image.naturalHeight * SPRITE_SCALE;
-      ctx.drawImage(image, this.x + this.w / 2 - dw / 2, y + this.h - dh, dw, dh);
+      const dw = Math.round(image.naturalWidth * SPRITE_SCALE);
+      const dh = Math.round(image.naturalHeight * SPRITE_SCALE);
+      ctx.drawImage(
+        image,
+        Math.round(this.x + this.w / 2 - dw / 2),
+        Math.round(y + this.h - dh),
+        dw,
+        dh,
+      );
       return;
     }
 

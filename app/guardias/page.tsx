@@ -18,7 +18,7 @@ import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links-switch"
 import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch"
 import { isSanctionedForGuardias } from "@/lib/services/timeoff"
 import { pollWindowDates, weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
-import { getHolidaysSet } from "@/lib/services/holidays"
+import { getGuardiasHolidaysSet } from "@/lib/services/holidays"
 import { todayISO, addDays, isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board-switch"
@@ -132,7 +132,7 @@ export default async function GuardiasPage({
   let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), pollDayDates)
   if (isISODate(saturdayDate) && isISODate(sundayDate)) {
     try {
-      const holidayDates = await getHolidaysSet(
+      const holidayDates = await getGuardiasHolidaysSet(
         addDays(saturdayDate, -1),
         addDays(sundayDate, 1),
       )
@@ -143,9 +143,12 @@ export default async function GuardiasPage({
   }
   // Wave 3 — todo lo que depende de las fechas efectivas, en paralelo.
   const weekendKey = guardiasWindow.weekendKey
-  const windowDates = guardiasWindow.days.map((_, index) =>
-    addDays(guardiasWindow.startDate, index),
-  )
+  // Las fechas reales vienen del window (NO son startDate+index: puede haber
+  // huecos, ej. sáb/dom/mar sin lunes). Evita que la 3ª columna quede con la
+  // fecha del lunes etiquetada como "martes".
+  const windowDates = guardiasWindow.dates.length > 0
+    ? guardiasWindow.dates
+    : guardiasWindow.days.map((_, index) => addDays(guardiasWindow.startDate, index))
   // El finde está terminado cuando hoy supera la ÚLTIMA fecha real de la
   // ventana: con lunes feriado sigue activo hasta el lunes inclusive.
   const weekendOver = isWeekendOver(today, guardiasWindow.endDate)

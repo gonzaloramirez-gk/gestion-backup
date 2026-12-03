@@ -36,7 +36,7 @@ import {
   clearWeekendReactionPerson,
 } from "@/lib/db/repos/weekend-switch"
 import { buildWeekendPollText } from "@/lib/services/slack-weekend-poll"
-import { getHolidaysSet } from "@/lib/services/holidays"
+import { getGuardiasHolidaysSet } from "@/lib/services/holidays"
 import { addDays, isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { listGuardiasPreloadedUsers } from "@/lib/db/repos/users-switch"
@@ -100,7 +100,7 @@ export async function postWeekendPollAction(
     let extraDay: "friday" | "monday" | null = null
     if (isISODate(saturdayDate) && isISODate(sundayDate)) {
       try {
-        const holidayDates = await getHolidaysSet(
+        const holidayDates = await getGuardiasHolidaysSet(
           addDays(saturdayDate, -1),
           addDays(sundayDate, 1),
         )

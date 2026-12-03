@@ -151,6 +151,14 @@ async function submitRunnerScoreJson(input: {
   });
 }
 
+function isMissingTableError(error: unknown): boolean {
+  const code = (error as { cause?: { code?: string }; code?: string })?.cause?.code
+    ?? (error as { code?: string })?.code;
+  return code === "42P01" || /relation .* does not exist/i.test(String((error as Error)?.message ?? ""));
+}
+
+const EMPTY_RANKING: RunnerRanking = { top: [], me: null, total: 0 };
+
 async function getRunnerRankingJson(playerKey: string): Promise<RunnerRanking> {
   const store = await readStore();
   return rankingFromStore(store, cleanKey(playerKey));
@@ -180,6 +188,7 @@ export async function submitRunnerScore(input: {
     });
     return await getRunnerRankingDb(playerKey);
   } catch (error) {
+    if (isMissingTableError(error)) return EMPTY_RANKING;
     if (!shouldFallbackToJson()) throw error;
     return submitRunnerScoreJson({ playerKey, player, score, date, runKey });
   }
@@ -190,6 +199,7 @@ export async function getRunnerRanking(playerKey: string): Promise<RunnerRanking
   try {
     return await getRunnerRankingDb(key);
   } catch (error) {
+    if (isMissingTableError(error)) return EMPTY_RANKING;
     if (!shouldFallbackToJson()) throw error;
     return getRunnerRankingJson(key);
   }

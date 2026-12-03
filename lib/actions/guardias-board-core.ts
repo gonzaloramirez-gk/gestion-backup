@@ -401,8 +401,11 @@ export function resolveGuardiasWindow(
   const tuesday = addDays(sundayISO, 2)
   const hasFriday = marked(friday)
   const hasMonday = marked(monday)
-  // El martes solo estira si el lunes también está en la ventana (contigüidad).
-  const hasTuesday = hasMonday && marked(tuesday)
+  // El martes estira si está marcado (feriado o día de la encuesta), aunque el
+  // lunes NO lo esté: el pedido Meli puede pedir guardias un martes feriado
+  // saltándose el lunes (que se trabaja normal). Antes exigía contigüidad con
+  // el lunes, lo que impedía el caso sáb/dom/mar sin lunes.
+  const hasTuesday = marked(tuesday)
 
   const entries: Array<[GuardiasDayKey, string]> = [
     ...(hasFriday ? ([["friday", friday]] as Array<[GuardiasDayKey, string]>) : []),
@@ -413,7 +416,7 @@ export function resolveGuardiasWindow(
   ]
   if (entries.length === 2) return normal
   return {
-    extraDay: hasFriday ? "friday" : "monday",
+    extraDay: hasFriday ? "friday" : hasMonday ? "monday" : null,
     startDate: entries[0]![1],
     endDate: entries[entries.length - 1]![1],
     days: entries.map(([key]) => key),

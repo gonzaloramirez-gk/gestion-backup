@@ -18,7 +18,7 @@ import { listSlackPersonLinks } from "@/lib/db/repos/slack-person-links-switch"
 import { listSanctionsUpTo } from "@/lib/db/repos/timeoff-switch"
 import { isSanctionedForGuardias } from "@/lib/services/timeoff"
 import { pollWindowDates, weekendGeneralChannelId } from "@/lib/services/slack-weekend-poll"
-import { getHolidaysSet } from "@/lib/services/holidays"
+import { getGuardiasHolidaysSet } from "@/lib/services/holidays"
 import { todayISO, addDays, isISODate } from "@/lib/domain/date"
 import { normalizePersonName } from "@/lib/domain/person"
 import { ensureWeekendLifecycle } from "@/lib/db/repos/weekend-board-switch"
@@ -132,7 +132,7 @@ export default async function GuardiasPage({
   let guardiasWindow = resolveGuardiasWindow(saturdayDate, sundayDate, new Set(), pollDayDates)
   if (isISODate(saturdayDate) && isISODate(sundayDate)) {
     try {
-      const holidayDates = await getHolidaysSet(
+      const holidayDates = await getGuardiasHolidaysSet(
         addDays(saturdayDate, -1),
         addDays(sundayDate, 1),
       )

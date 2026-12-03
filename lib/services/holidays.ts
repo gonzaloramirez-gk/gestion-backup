@@ -130,6 +130,26 @@ export async function getHolidaysSet(from: string, to: string): Promise<Set<stri
   return set
 }
 
+/**
+ * Set de feriados en un rango EXCLUYENDO los "puente" turísticos: para el
+ * armado de guardias, un puente (ej. 7/12) NO cuenta como feriado cuando se
+ * trabaja ese día. Los feriados reales (inamovible/trasladable) sí extienden
+ * la ventana. Mismo cache/fallback que getHolidaysSet.
+ */
+export async function getGuardiasHolidaysSet(from: string, to: string): Promise<Set<string>> {
+  await ensureHolidaysCached()
+  const holidays = await getHolidaysByRange(from, to)
+  const source =
+    holidays.length > 0 ? holidays : [...FALLBACK_DATASET, ...HOLIDAY_OVERRIDES].filter(
+      (holiday) => holiday.date >= from && holiday.date <= to,
+    )
+  return new Set(
+    source
+      .filter((holiday) => holiday.type !== "puente")
+      .map((holiday) => holiday.date),
+  )
+}
+
 /** Todos los feriados cacheados (para el form: días a marcar/deshabilitar). */
 export async function getAllHolidaysCached(): Promise<Holiday[]> {
   await ensureHolidaysCached()

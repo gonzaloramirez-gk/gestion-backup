@@ -81,6 +81,21 @@ describe("resolveGuardiasWindow", () => {
     assert.equal(window.extraDay, null)
     assert.deepEqual(window.days, ["saturday", "sunday"])
   })
+
+it("martes feriado sin lunes: ventana sáb..dom..mar (pedido Meli dic)", () => {
+    // 5/12 sáb, 6/12 dom, 8/12 mar feriado; el lunes 7/12 se trabaja.
+    const window = resolveGuardiasWindow(
+      "2026-12-05",
+      "2026-12-06",
+      new Set(), // el puente 7/12 se excluye para guardias; 8/12 queda fuera del rango de holidays
+      ["2026-12-05", "2026-12-06", "2026-12-08"],
+    )
+    assert.deepEqual(window.days, ["saturday", "sunday", "tuesday"])
+    assert.equal(window.startDate, "2026-12-05")
+    assert.equal(window.endDate, "2026-12-08")
+    assert.equal(window.extraDay, null)
+    assert.equal(isValidWeekendKey(window.weekendKey), true)
+  })
 })
 
 

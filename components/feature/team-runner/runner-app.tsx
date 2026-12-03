@@ -14,8 +14,12 @@ import { motion, useReducedMotion } from "motion/react";
 import { ArrowLeftIcon, TrophyIcon, Volume2Icon, VolumeXIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
-import { RUNNER_RANKING_LIMIT } from "@/lib/team-runner/limits";
+import {
+  finishRunnerAttemptAction,
+  getRunnerDayStateAction,
+  startRunnerAttemptAction,
+} from "@/lib/actions/team-runner";
+import { RUNNER_MAX_ATTEMPTS, RUNNER_RANKING_LIMIT } from "@/lib/team-runner/limits";
 import { formatPlayerName } from "@/lib/team-runner/format";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
 import { Game, type GameState } from "./game/Game";
@@ -34,7 +38,7 @@ type Props = {
   seed?: string;
 };
 
-const MAX_ATTEMPTS = 2;
+const MAX_ATTEMPTS = RUNNER_MAX_ATTEMPTS;
 
 function storageKey(playerKey: string, playDate: string): string {
   return `team-runner:${playerKey}:${playDate}`;
@@ -51,14 +55,6 @@ function readDayState(key: string): DayState {
     };
   } catch {
     return { used: 0, best: 0 };
-  }
-}
-
-function writeDayState(key: string, state: DayState): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(state));
-  } catch {
-    // Modo privado / storage lleno: el juego sigue andando en memoria.
   }
 }
 
@@ -85,13 +81,24 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
   const configRef = useRef<GameConfig>(DEFAULT_CONFIG);
+  const runKeyRef = useRef<string>("");
+  const startingRef = useRef(false);
   const key = storageKey(playerKey, playDate);
 
   useEffect(() => {
-    const initial = readDayState(key);
+    let active = true;
+    // Fallback instantáneo desde localStorage; el server manda.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDay(initial);
-  }, [key]);
+    setDay(readDayState(key));
+    void getRunnerDayStateAction({ playDate })
+      .then((state) => {
+        if (active) setDay(state);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [playerKey, playDate, key]);
 
   useEffect(() => {
     try {
@@ -135,22 +142,18 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   useEffect(() => {
     if (gameState !== "gameover" || !day) return;
     const best = Math.max(day.best, score);
-    const next = { used: Math.max(day.used, 1), best };
+    // El intento ya se reservó al empezar: sólo actualizamos el mejor score.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDay(next);
-    writeDayState(key, next);
+    setDay((prev) => ({ used: prev?.used ?? day.used, best }));
     gameRef.current?.setHighScore(best);
-    if (score > 0) {
-      void submitRunnerScoreAction({
-        playerKey,
-        player: playerName,
-        score,
-        date: playDate,
-        runKey: `${playerKey}:${playDate}:${runId}`,
-      })
-        .then((updated) => setRanking(updated))
-        .catch(() => undefined);
-    }
+    const runKey = runKeyRef.current || `${playerKey}:${playDate}:${Date.now()}`;
+    void finishRunnerAttemptAction({
+      playDate,
+      runKey,
+      score,
+    })
+      .then((updated) => setRanking(updated))
+      .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gameState]);
 
@@ -194,22 +197,36 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     return () => window.clearInterval(id);
   }, [resetAt]);
 
-  const play = useCallback(() => {
-    const current = day ?? readDayState(key);
-    if (current.used >= MAX_ATTEMPTS) {
+  const play = useCallback(async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setNotice(null);
+    const runKey = `${playerKey}:${playDate}:${crypto.randomUUID()}`;
+    let result: { allowed: boolean; used: number };
+    try {
+      result = await startRunnerAttemptAction({ playDate, runKey });
+    } catch {
+      // Si el server falla, caemos al estado local para no bloquear el juego.
+      const current = day ?? readDayState(key);
+      result = { allowed: current.used < MAX_ATTEMPTS, used: current.used + 1 };
+    }
+    if (!result.allowed) {
       setNotice("Usaste los dos intentos. Se renuevan a las 09:00.");
+      void getRunnerDayStateAction({ playDate })
+        .then((state) => setDay(state))
+        .catch(() => undefined);
+      startingRef.current = false;
       return;
     }
-    const next = { used: current.used + 1, best: current.best };
-    setDay(next);
-    writeDayState(key, next);
-    setNotice(null);
+    runKeyRef.current = runKey;
+    setDay((prev) => ({ used: result.used, best: prev?.best ?? 0 }));
     setScore(0);
     setGameState("idle");
     setRunId((id) => id + 1);
     setScreen("game");
     setCountdown(3);
-  }, [day, key]);
+    startingRef.current = false;
+  }, [day, key, playerKey, playDate]);
 
   const backToLobby = useCallback(() => {
     gameRef.current?.destroy();

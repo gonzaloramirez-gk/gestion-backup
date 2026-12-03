@@ -14,9 +14,15 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { isISODate } from "@/lib/domain/date";
-import { RUNNER_RANKING_LIMIT } from "./limits";
+import { RUNNER_MAX_ATTEMPTS, RUNNER_RANKING_LIMIT } from "./limits";
 import { formatPlayerName } from "./format";
-import { getRunnerRankingDb, insertRunnerRunDb } from "./ranking-db";
+import {
+  finishRunnerRunDb,
+  getRunnerDayStateDb,
+  getRunnerRankingDb,
+  insertRunnerRunDb,
+  reserveRunnerAttemptDb,
+} from "./ranking-db";
 
 export type RunnerRankingEntry = {
   rank: number;
@@ -218,3 +224,131 @@ export async function getRunnerRanking(playerKey: string): Promise<RunnerRanking
     return getRunnerRankingJson(key);
   }
 }
+
+export type RunnerDayState = { used: number; best: number };
+
+// ---- Intentos server-side (reserva al empezar, score al terminar) ----
+
+async function getRunnerDayStateJson(playerKey: string, playDate: string): Promise<RunnerDayState> {
+  const store = await readStore();
+  const key = cleanKey(playerKey);
+  const used = store.scores.filter((entry) => entry.key === key && entry.date === playDate).length;
+  const best = store.scores
+    .filter((entry) => entry.key === key)
+    .reduce((max, entry) => Math.max(max, entry.score), 0);
+  return { used, best };
+}
+
+async function reserveRunnerAttemptJson(input: {
+  playerKey: string;
+  player: string;
+  playDate: string;
+  runKey: string;
+  maxAttempts: number;
+}): Promise<{ used: number; reserved: boolean }> {
+  const key = cleanKey(input.playerKey);
+  return withLock(async () => {
+    const store = await readStore();
+    const used = store.scores.filter((entry) => entry.key === key && entry.date === input.playDate).length;
+    if (used >= input.maxAttempts) return { used, reserved: false };
+    if (!store.scores.some((entry) => entry.runKey === input.runKey)) {
+      store.scores.push({
+        player: cleanName(input.player),
+        key,
+        score: 0,
+        date: input.playDate,
+        runKey: input.runKey,
+        createdAt: new Date().toISOString(),
+      });
+      await writeStore(store);
+    }
+    return { used: used + 1, reserved: true };
+  });
+}
+
+async function finishRunnerRunJson(input: { playerKey: string; runKey: string; score: number }): Promise<RunnerRanking> {
+  const key = cleanKey(input.playerKey);
+  const score = cleanScore(input.score);
+  return withLock(async () => {
+    const store = await readStore();
+    const entry = store.scores.find((item) => item.runKey === input.runKey && item.key === key);
+    if (entry) {
+      entry.score = score;
+      await writeStore(store);
+    }
+    return rankingFromStore(store, key);
+  });
+}
+
+export async function getRunnerDayState(playerKey: string, playDate: string): Promise<RunnerDayState> {
+  const key = cleanKey(playerKey);
+  const date = isISODate(playDate) ? playDate : new Date().toISOString().slice(0, 10);
+  try {
+    return await getRunnerDayStateDb(key, date);
+  } catch (error) {
+    if (isMissingTableError(error)) return { used: 0, best: 0 };
+    if (!shouldFallbackToJson()) throw error;
+    return getRunnerDayStateJson(key, date);
+  }
+}
+
+/**
+ * Reserva un intento del día. Devuelve `{ allowed, used }`; `allowed=false`
+ * cuando ya se usaron los dos intentos (aunque el cliente haya limpiado
+ * localStorage).
+ */
+export async function startRunnerAttempt(input: {
+  playerKey: string;
+  player: string;
+  playDate: string;
+  runKey: string;
+}): Promise<{ allowed: boolean; used: number }> {
+  const playerKey = cleanKey(input.playerKey);
+  const player = cleanName(input.player);
+  const date = isISODate(input.playDate) ? input.playDate : new Date().toISOString().slice(0, 10);
+  const runKey = input.runKey.trim() || `${playerKey}:${date}:${Date.now()}`;
+  try {
+    const result = await reserveRunnerAttemptDb({
+      playerKey,
+      playerName: player,
+      playDate: date,
+      runKey,
+      maxAttempts: RUNNER_MAX_ATTEMPTS,
+    });
+    return { allowed: result.reserved, used: result.used };
+  } catch (error) {
+    if (isMissingTableError(error)) return { allowed: true, used: 0 };
+    if (!shouldFallbackToJson()) throw error;
+    const result = await reserveRunnerAttemptJson({
+      playerKey,
+      player,
+      playDate: date,
+      runKey,
+      maxAttempts: RUNNER_MAX_ATTEMPTS,
+    });
+    return { allowed: result.reserved, used: result.used };
+  }
+}
+
+/** Guarda el score del intento reservado y devuelve el ranking actualizado. */
+export async function finishRunnerAttempt(input: {
+  playerKey: string;
+  player: string;
+  playDate: string;
+  runKey: string;
+  score: number;
+}): Promise<RunnerRanking> {
+  const playerKey = cleanKey(input.playerKey);
+  const date = isISODate(input.playDate) ? input.playDate : new Date().toISOString().slice(0, 10);
+  const runKey = input.runKey.trim() || `${playerKey}:${date}:${Date.now()}`;
+  const score = cleanScore(input.score);
+  try {
+    await finishRunnerRunDb({ playerKey, runKey, score });
+    return await getRunnerRankingDb(playerKey);
+  } catch (error) {
+    if (isMissingTableError(error)) return EMPTY_RANKING;
+    if (!shouldFallbackToJson()) throw error;
+    return finishRunnerRunJson({ playerKey, runKey, score });
+  }
+}
+

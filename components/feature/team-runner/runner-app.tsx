@@ -19,7 +19,6 @@ import { RUNNER_RANKING_LIMIT } from "@/lib/team-runner/limits";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
 import { Game, type GameState } from "./game/Game";
 import { DEFAULT_CONFIG, type GameConfig } from "./game/config";
-import { RunnerTutorial } from "./runner-tutorial";
 import { cn } from "@/lib/utils";
 
 type DayState = { used: number; best: number };
@@ -71,7 +70,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   const [notice, setNotice] = useState<string | null>(null);
   const [runId, setRunId] = useState(0);
   const [ranking, setRanking] = useState<RunnerRanking>(initialRanking);
-  const [tutorialOpen, setTutorialOpen] = useState(false);
   const [muted, setMuted] = useState(() => {
     try {
       return localStorage.getItem("team-runner:muted") === "1";
@@ -96,17 +94,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
 
   useEffect(() => {
     try {
-      if (localStorage.getItem("team-runner:tutorial") !== "1") {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
-        setTutorialOpen(true);
-      }
-    } catch {
-      // Sin storage: no abrimos automáticamente.
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
       localStorage.setItem("team-runner:muted", muted ? "1" : "0");
     } catch {
       // Sin storage: el mute no persiste, pero el juego sigue.
@@ -116,17 +103,6 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   useEffect(() => {
     gameRef.current?.setMuted(muted);
   }, [muted]);
-
-  const closeTutorial = useCallback((open: boolean) => {
-    setTutorialOpen(open);
-    if (!open) {
-      try {
-        localStorage.setItem("team-runner:tutorial", "1");
-      } catch {
-        // Sin storage: se vuelve a mostrar la próxima.
-      }
-    }
-  }, []);
 
   const remaining = Math.max(0, MAX_ATTEMPTS - (day?.used ?? 0));
 
@@ -319,35 +295,14 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                     <p className="text-[11px] text-muted-foreground">Los intentos se renuevan a las 09:00</p>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button
-                      size="lg"
-                      onClick={play}
-                      disabled={remaining === 0}
-                      className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
-                    >
-                      {remaining === 0 ? "Sin intentos" : "Jugar"}
-                    </Button>
-                    <Button
-                      size="lg"
-                      variant="outline"
-                      onClick={() => setTutorialOpen(true)}
-                      className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
-                    >
-                      Cómo jugar
-                    </Button>
-                  </div>
-                )}
-                {remaining > 0 ? (
                   <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setTutorialOpen(true)}
-                    className="focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-0"
+                    size="lg"
+                    onClick={play}
+                    className="focus-visible:bg-primary/80 focus-visible:outline-none focus-visible:ring-0"
                   >
-                    Cómo jugar
+                    Jugar
                   </Button>
-                ) : null}
+                )}
               </motion.div>
             ) : (
               <div className="w-full space-y-3">
@@ -416,20 +371,9 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
 
         <footer className="flex flex-wrap items-center justify-between gap-2 pt-3 text-xs text-muted-foreground">
           <span>Espacio / tocar: saltar · ↓ / S: agacharse</span>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setTutorialOpen(true)}
-              className="rounded-full px-2 py-1 font-medium transition-colors hover:bg-white/5 hover:text-foreground focus-visible:bg-white/10 focus-visible:outline-none"
-            >
-              Cómo jugar
-            </button>
-            <span>Ranking global · top {RUNNER_RANKING_LIMIT}</span>
-          </div>
+          <span>Ranking global · top {RUNNER_RANKING_LIMIT}</span>
         </footer>
       </div>
-
-      <RunnerTutorial open={tutorialOpen} onOpenChange={closeTutorial} />
     </div>
   );
 }

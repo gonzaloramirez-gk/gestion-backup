@@ -27,6 +27,7 @@ describe("resolveGuardiasWindow", () => {
       startDate: SAT,
       endDate: SUN,
       days: ["saturday", "sunday"],
+      dates: ["2026-09-12", "2026-09-13"],
       weekendKey: "2026-09-12|2026-09-13",
     })
     assert.equal(isValidWeekendKey(window.weekendKey), true)
@@ -39,6 +40,7 @@ describe("resolveGuardiasWindow", () => {
       startDate: SAT,
       endDate: MON,
       days: ["saturday", "sunday", "monday"],
+      dates: ["2026-09-12", "2026-09-13", "2026-09-14"],
       weekendKey: "2026-09-12|2026-09-13|2026-09-14",
     })
     assert.equal(isValidWeekendKey(window.weekendKey), true)
@@ -51,6 +53,7 @@ describe("resolveGuardiasWindow", () => {
       startDate: FRI,
       endDate: SUN,
       days: ["friday", "saturday", "sunday"],
+      dates: ["2026-09-11", "2026-09-12", "2026-09-13"],
       weekendKey: "2026-09-11|2026-09-12|2026-09-13",
     })
     assert.equal(isValidWeekendKey(window.weekendKey), true)

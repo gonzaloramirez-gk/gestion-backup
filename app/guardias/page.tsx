@@ -143,9 +143,12 @@ export default async function GuardiasPage({
   }
   // Wave 3 — todo lo que depende de las fechas efectivas, en paralelo.
   const weekendKey = guardiasWindow.weekendKey
-  const windowDates = guardiasWindow.days.map((_, index) =>
-    addDays(guardiasWindow.startDate, index),
-  )
+  // Las fechas reales vienen del window (NO son startDate+index: puede haber
+  // huecos, ej. sáb/dom/mar sin lunes). Evita que la 3ª columna quede con la
+  // fecha del lunes etiquetada como "martes".
+  const windowDates = guardiasWindow.dates.length > 0
+    ? guardiasWindow.dates
+    : guardiasWindow.days.map((_, index) => addDays(guardiasWindow.startDate, index))
   // El finde está terminado cuando hoy supera la ÚLTIMA fecha real de la
   // ventana: con lunes feriado sigue activo hasta el lunes inclusive.
   const weekendOver = isWeekendOver(today, guardiasWindow.endDate)

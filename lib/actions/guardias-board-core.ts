@@ -360,6 +360,12 @@ export type GuardiasWindow = {
   endDate: string
   /** Días reales de la ventana, en orden cronológico. */
   days: GuardiasDayKey[]
+  /**
+   * Fechas ISO reales de la ventana, en el mismo orden que `days`. NO es
+   * necesariamente contiguo (ej. sáb/dom/mar sin lunes): por eso NO se puede
+   * derivar como `startDate + index`.
+   */
+  dates: string[]
   /** Clave del finde: 2 partes (normal) o 3 partes (feriado pegado). */
   weekendKey: string
 }
@@ -384,6 +390,7 @@ export function resolveGuardiasWindow(
     startDate: saturdayISO,
     endDate: sundayISO,
     days: ["saturday", "sunday"],
+    dates: [saturdayISO, sundayISO],
     weekendKey: weekendKeyOf(saturdayISO, sundayISO),
   }
   if (!isISODate(saturdayISO) || !isISODate(sundayISO)) return normal
@@ -420,6 +427,7 @@ export function resolveGuardiasWindow(
     startDate: entries[0]![1],
     endDate: entries[entries.length - 1]![1],
     days: entries.map(([key]) => key),
+    dates: entries.map(([, date]) => date),
     weekendKey: entries.map(([, date]) => date).join("|"),
   }
 }

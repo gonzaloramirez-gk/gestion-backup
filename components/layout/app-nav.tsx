@@ -285,14 +285,14 @@ function MembersMenu() {
         aria-current={active ? "page" : undefined}
         title="Miembros"
         className={cn(
-          "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1.5 text-[13px] font-medium transition-all duration-200 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground active:scale-95 xl:px-2",
+          "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1.5 text-[13px] font-medium transition-all duration-200 outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:bg-foreground/5 focus-visible:text-foreground active:scale-95",
           active
             ? "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background"
             : "text-muted-foreground",
         )}
       >
         <UsersIcon className="size-3.5" aria-hidden="true" />
-        <span className="hidden 2xl:inline">Miembros</span>
+        <span className="hidden xl:inline">Miembros</span>
         <ChevronDownIcon className="size-3 opacity-60" aria-hidden="true" />
       </DropdownMenuTrigger>
 
@@ -651,13 +651,13 @@ export function AppNav({
                 aria-current={active ? "page" : undefined}
                 title={item.label}
                 className={cn(
-                  "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-all duration-200 hover:bg-foreground/5 hover:text-foreground active:scale-95 xl:px-2",
+                  "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-1.5 text-[13px] font-medium text-muted-foreground transition-all duration-200 hover:bg-foreground/5 hover:text-foreground active:scale-95",
                   active &&
                     "bg-foreground text-background shadow-sm hover:bg-foreground hover:text-background",
                 )}
               >
                 <item.icon className="size-3.5" aria-hidden="true" />
-                <span className="hidden 2xl:inline">{item.label}</span>
+                <span className="hidden xl:inline">{item.label}</span>
               </Link>
             )
           })}

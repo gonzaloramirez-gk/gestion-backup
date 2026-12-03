@@ -36,7 +36,7 @@ export default async function KelrunPage() {
       resetAt={resetAt}
       backHref="/"
       initialRanking={ranking}
-      offsetMain={false}
+      offsetMain
     />
   );
 }

@@ -15,6 +15,7 @@ import path from "node:path";
 
 import { isISODate } from "@/lib/domain/date";
 import { RUNNER_RANKING_LIMIT } from "./limits";
+import { formatPlayerName } from "./format";
 import { getRunnerRankingDb, insertRunnerRunDb } from "./ranking-db";
 
 export type RunnerRankingEntry = {
@@ -44,7 +45,7 @@ type Store = { scores: StoredScore[] };
 let writeQueue: Promise<unknown> = Promise.resolve();
 
 function cleanName(name: string): string {
-  return name.trim().slice(0, 40) || "Jugador";
+  return formatPlayerName(name);
 }
 
 function cleanKey(key: string): string {
@@ -84,14 +85,27 @@ async function writeStore(store: Store): Promise<void> {
 }
 
 function rankingFromStore(store: Store, playerKey: string): RunnerRanking {
-  const sorted = [...store.scores].sort(
+  // Una entrada por jugador: su mejor partida (score más alto; empate, la más vieja).
+  const bestByKey = new Map<string, StoredScore>();
+  for (const entry of store.scores) {
+    const current = bestByKey.get(entry.key);
+    if (
+      !current ||
+      entry.score > current.score ||
+      (entry.score === current.score &&
+        (entry.createdAt ?? entry.date) < (current.createdAt ?? current.date))
+    ) {
+      bestByKey.set(entry.key, entry);
+    }
+  }
+  const sorted = [...bestByKey.values()].sort(
     (a, b) =>
       b.score - a.score ||
       (a.createdAt ?? a.date).localeCompare(b.createdAt ?? b.date),
   );
   const top = sorted.slice(0, RUNNER_RANKING_LIMIT).map((entry, index) => ({
     rank: index + 1,
-    player: entry.player,
+    player: formatPlayerName(entry.player),
     score: entry.score,
     date: entry.date,
   }));
@@ -101,7 +115,7 @@ function rankingFromStore(store: Store, playerKey: string): RunnerRanking {
     bestIndex >= 0
       ? {
           rank: bestIndex + 1,
-          player: sorted[bestIndex].player,
+          player: formatPlayerName(sorted[bestIndex].player),
           score: sorted[bestIndex].score,
           date: sorted[bestIndex].date,
         }

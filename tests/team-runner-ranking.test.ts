@@ -37,16 +37,29 @@ describe("team runner global ranking of runs", () => {
     assert.equal(ranking.total, 3)
   })
 
-  it("keeps every run, not only the best, and me is the player's best", async () => {
+  it("keeps only the player's best run in the ranking", async () => {
     await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 120, date: DATE })
     await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 80, date: DATE })
     await submitRunnerScore({ playerKey: "gonzalo", player: "Gonzalo", score: 180, date: DATE })
 
     const ranking = await getRunnerRanking("gonzalo")
-    assert.equal(ranking.total, 3)
-    assert.equal(ranking.top.length, 3)
+    assert.equal(ranking.total, 1)
+    assert.equal(ranking.top.length, 1)
+    assert.equal(ranking.top[0].score, 180)
     assert.equal(ranking.me?.score, 180)
     assert.equal(ranking.me?.rank, 1)
+  })
+
+  it("formats an email-style player name in the ranking", async () => {
+    await submitRunnerScore({
+      playerKey: "person:gonzalo",
+      player: "gonzalo.ramirez@grupokelsoft",
+      score: 321,
+      date: DATE,
+    })
+    const ranking = await getRunnerRanking("person:gonzalo")
+    assert.equal(ranking.top[0].player, "Gonzalo Ramirez")
+    assert.equal(ranking.me?.player, "Gonzalo Ramirez")
   })
 
   it("returns the top 20 and preserves the current player below the cutoff", async () => {

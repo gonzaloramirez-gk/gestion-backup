@@ -16,6 +16,7 @@ import { ArrowLeftIcon, TrophyIcon, Volume2Icon, VolumeXIcon } from "lucide-reac
 import { Button } from "@/components/ui/button";
 import { submitRunnerScoreAction } from "@/lib/actions/team-runner";
 import { RUNNER_RANKING_LIMIT } from "@/lib/team-runner/limits";
+import { formatPlayerName } from "@/lib/team-runner/format";
 import type { RunnerRanking } from "@/lib/team-runner/ranking";
 import { Game, type GameState } from "./game/Game";
 import { DEFAULT_CONFIG, type GameConfig } from "./game/config";
@@ -221,7 +222,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   return (
     <div
       className={cn(
-        "team-runner-app relative left-1/2 w-screen -translate-x-1/2 bg-[radial-gradient(circle_at_50%_0%,oklch(0.8882_0.1981_125.5383_/_0.16),transparent_55%)] text-foreground",
+        "team-runner-app relative left-1/2 w-screen -translate-x-1/2 bg-background bg-[radial-gradient(circle_at_50%_0%,oklch(0.8882_0.1981_125.5383_/_0.16),transparent_55%)] text-foreground",
         offsetMain && "-my-8",
       )}
     >
@@ -379,7 +380,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
 }
 
 const RankingPanel = memo(function RankingPanel({ ranking, playerName }: { ranking: RunnerRanking; playerName: string }) {
-  const normalized = playerName.trim().toLowerCase();
+  const normalized = formatPlayerName(playerName).toLowerCase();
   const inTop = ranking.top.some((entry) => entry.player.trim().toLowerCase() === normalized);
 
   return (
@@ -387,14 +388,14 @@ const RankingPanel = memo(function RankingPanel({ ranking, playerName }: { ranki
       <div className="flex items-center justify-between gap-2">
         <h2 className="inline-flex items-center gap-1.5 text-sm font-semibold">
           <TrophyIcon className="size-4 text-amber-400" aria-hidden />
-          Ranking de partidas
+          Ranking
         </h2>
-        <span className="text-[11px] tabular-nums text-muted-foreground">{ranking.total} partidas</span>
+        <span className="text-[11px] tabular-nums text-muted-foreground">{ranking.total} jugadores</span>
       </div>
 
       {ranking.top.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">
-          Todavía no hay partidas. Jugá y entrá al top.
+          Todavía no hay jugadores. Jugá y entrá al top.
         </p>
       ) : (
         <ol className="mt-3 space-y-1">

@@ -93,7 +93,7 @@ const CAPTCHA_ITEM = {
 /** Team Runner: ícono al lado de Wordle, sin agrandar el rail. */
 const RUNNER_ITEM = {
   href: "/kelrun",
-  label: "Runner",
+  label: "KelRun",
   icon: Gamepad2Icon,
 } as const
 

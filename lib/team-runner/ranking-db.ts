@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { mutate, query, queryOne } from "@/lib/db/query-switch";
 import { RUNNER_RANKING_LIMIT } from "./limits";
+import { formatPlayerName } from "./format";
 import type { RunnerRanking, RunnerRankingEntry } from "./ranking";
 
 type RunRow = {
@@ -35,9 +36,19 @@ export async function insertRunnerRunDb(input: {
 }
 
 export async function getRunnerRankingDb(playerKey: string): Promise<RunnerRanking> {
+  // Una entrada por jugador (su mejor partida). ROW_NUMBER() funciona en
+  // SQLite/libsql y Postgres sin variantes de dialecto.
   const topRows = await query<RunRow>(
-    `SELECT player_name AS player, score, played_date AS date, created_at
-       FROM team_runner_runs
+    `SELECT player, score, date, created_at
+       FROM (
+         SELECT player_name AS player, score, played_date AS date, created_at,
+                ROW_NUMBER() OVER (
+                  PARTITION BY player_key
+                  ORDER BY score DESC, created_at ASC
+                ) AS rn
+           FROM team_runner_runs
+       ) ranked
+      WHERE rn = 1
       ORDER BY score DESC, created_at ASC
       LIMIT ${RUNNER_RANKING_LIMIT}`,
   );
@@ -50,12 +61,12 @@ export async function getRunnerRankingDb(playerKey: string): Promise<RunnerRanki
     [playerKey],
   );
   const totalRow = await queryOne<{ total: number }>(
-    `SELECT CAST(COUNT(*) AS INTEGER) AS total FROM team_runner_runs`,
+    `SELECT CAST(COUNT(DISTINCT player_key) AS INTEGER) AS total FROM team_runner_runs`,
   );
 
   const top: RunnerRankingEntry[] = topRows.map((row, index) => ({
     rank: index + 1,
-    player: row.player,
+    player: formatPlayerName(row.player),
     score: Number(row.score),
     date: row.date,
   }));
@@ -64,13 +75,20 @@ export async function getRunnerRankingDb(playerKey: string): Promise<RunnerRanki
   if (best) {
     const rankRow = await queryOne<{ rank: number }>(
       `SELECT CAST(COUNT(*) AS INTEGER) + 1 AS rank
-         FROM team_runner_runs
-        WHERE score > ? OR (score = ? AND created_at < ?)`,
+         FROM (
+           SELECT player_key, score, created_at,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY player_key
+                    ORDER BY score DESC, created_at ASC
+                  ) AS rn
+             FROM team_runner_runs
+         ) best
+        WHERE rn = 1 AND (score > ? OR (score = ? AND created_at < ?))`,
       [best.score, best.score, best.created_at],
     );
     me = {
       rank: Number(rankRow?.rank ?? 1),
-      player: best.player,
+      player: formatPlayerName(best.player),
       score: Number(best.score),
       date: best.date,
     };

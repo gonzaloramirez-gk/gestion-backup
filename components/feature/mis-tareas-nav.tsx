@@ -24,7 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/mis-tareas/carga-manual", label: "Carga manual", icon: ClipboardListIcon },
   { href: "/mis-tareas/captchas", label: "Captchas", icon: ShieldCheckIcon },
   { href: "/mis-tareas/wordle", label: "Wordle", icon: PuzzleIcon },
-  { href: "/mis-tareas/kelrun", label: "Runner", icon: CalendarDaysIcon },
+  { href: "/mis-tareas/kelrun", label: "KelRun", icon: CalendarDaysIcon },
   { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
   { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
 ]

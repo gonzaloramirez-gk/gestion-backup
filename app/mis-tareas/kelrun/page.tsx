@@ -6,7 +6,7 @@ import { runnerPlayDate, nextRunnerResetISO } from "@/lib/domain/date";
 import { getRunnerRanking } from "@/lib/team-runner/ranking";
 
 export const metadata = {
-  title: "Team Runner",
+  title: "KelRun",
 };
 
 export const dynamic = "force-dynamic";
@@ -16,6 +16,8 @@ export const runtime = "nodejs";
 export default async function MisTareasRunnerPage() {
   const viewer = await getRunnerViewer();
   if (!viewer) redirect("/mis-tareas/login");
+
+  const backHref = viewer.kind === "person" ? "/mis-tareas" : "/";
 
   const playDate = runnerPlayDate();
   const resetAt = nextRunnerResetISO();
@@ -27,7 +29,7 @@ export default async function MisTareasRunnerPage() {
       playerName={viewer.playerName}
       playDate={playDate}
       resetAt={resetAt}
-      backHref="/mis-tareas"
+      backHref={backHref}
       initialRanking={ranking}
       offsetMain={false}
     />

@@ -24,7 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/mis-tareas/carga-manual", label: "Carga manual", icon: ClipboardListIcon },
   { href: "/mis-tareas/captchas", label: "Captchas", icon: ShieldCheckIcon },
   { href: "/mis-tareas/wordle", label: "Wordle", icon: PuzzleIcon },
-  { href: "/mis-tareas/runner", label: "Runner", icon: CalendarDaysIcon },
+  { href: "/mis-tareas/kelrun", label: "Runner", icon: CalendarDaysIcon },
   { href: "/mis-tareas/vacaciones", label: "Vacaciones", icon: LuggageIcon },
   { href: "#", label: "Ausencias", icon: SunIcon, soon: true },
 ]
@@ -83,7 +83,7 @@ export function MisTareasNav({
                   : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
             )}
           >
-            {item.href === "/mis-tareas/runner" ? (
+            {item.href === "/mis-tareas/kelrun" ? (
             <img src="/robot_navbar_white.ico" alt="" className="size-4 object-contain" aria-hidden />
           ) : (
             <item.icon className="size-4" aria-hidden />

@@ -20,7 +20,7 @@ export function MisTareasChrome({
 }) {
   const pathname = usePathname()
   const isWordle = pathname === "/mis-tareas/wordle" || pathname.startsWith("/mis-tareas/wordle/")
-  const isRunner = pathname === "/mis-tareas/runner"
+  const isRunner = pathname === "/mis-tareas/kelrun"
 
   if (isWordle || isRunner) {
     // Vista única: sin header/sidebar/footer de mis-tareas, juego a pantalla completa.

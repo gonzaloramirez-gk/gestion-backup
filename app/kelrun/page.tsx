@@ -3,7 +3,7 @@ import { runnerPlayDate, nextRunnerResetISO } from "@/lib/domain/date";
 import { getRunnerRanking } from "@/lib/team-runner/ranking";
 
 export const metadata = {
-  title: "Team Runner",
+  title: "KelRun",
 };
 
 export const dynamic = "force-dynamic";

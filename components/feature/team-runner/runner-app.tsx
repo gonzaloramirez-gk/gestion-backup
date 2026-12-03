@@ -236,7 +236,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
               Volver
             </Link>
             <div className="min-w-0">
-              <h1 className="truncate text-lg font-semibold tracking-tight">Team Runner</h1>
+              <h1 className="truncate text-lg font-semibold tracking-tight">KelRun</h1>
               <p className="truncate text-xs text-muted-foreground">{playerName}</p>
             </div>
           </div>
@@ -283,7 +283,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                 <div className="max-w-xl space-y-1.5">
                   <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">¿Cuánto aguantás?</h2>
                   <p className="text-sm text-muted-foreground">
-                    Esquivá rivales, activá poderes y sumá puntos. Dos intentos por día; el ranking se actualiza al terminar.
+                    Esquiva obstáculo, vence rivales y llega lo más lejos posible. Dos intentos por día; el ranking se actualiza al terminar.
                   </p>
                 </div>
                 {notice ? <p className="text-sm text-destructive">{notice}</p> : null}

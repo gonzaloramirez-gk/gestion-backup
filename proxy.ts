@@ -108,6 +108,9 @@ export function proxy(request: NextRequest) {
   const isWordleApi = pathname.startsWith("/api/wordle/")
   const isMisTareasLogin = pathname === "/mis-tareas/login"
   const isMisTareas = pathname.startsWith("/mis-tareas")
+  // KelRun: accesible tanto con person_session (empleado) como con session
+  // interna (supervisor/PM), igual que Wordle.
+  const isKelrun = pathname === "/mis-tareas/kelrun"
   // Person area: login page public; the rest needs a person session.
   if (isMisTareasLogin) {
     return NextResponse.next()
@@ -115,6 +118,10 @@ export function proxy(request: NextRequest) {
   if (isWordleApi) {
     if (personSession || session) return NextResponse.next()
     return NextResponse.redirect(new URL("/login", getAppUrl() ?? request.url))
+  }
+  if (isKelrun) {
+    if (personSession || session) return NextResponse.next()
+    return NextResponse.redirect(new URL("/mis-tareas/login", getAppUrl() ?? request.url))
   }
   if (isMisTareas || isPersonApi) {
     // Con person_session válida la ruta de persona pasa directo; sin ella,

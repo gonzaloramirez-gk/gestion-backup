@@ -63,12 +63,6 @@ export function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
-  // Temporal para desarrollo local de Team Runner: la BD local no está
-  // levantada y /runner no tiene guard de página. Se habilita solo en dev.
-  if (pathname === "/runner" && process.env.NODE_ENV !== "production") {
-    return NextResponse.next()
-  }
-
   // Página del bloqueo: pública y exenta del propio bloqueo (sin loop).
   if (pathname === "/dispositivo-no-soportado") {
     return NextResponse.next()

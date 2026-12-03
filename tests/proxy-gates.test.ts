@@ -57,9 +57,6 @@ describe("proxy — APIs con token pasan sin cookie (regresión 2026-10-14)", ()
     assert.equal(redirectTarget(call("/")), "/login")
   })
 
-  it("/runner pasa sin cookie en desarrollo local (guard temporal)", () => {
-    assert.equal(isPassThrough(call("/runner?player=gonzalo")), true)
-  })
 })
 
 /**

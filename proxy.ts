@@ -164,5 +164,5 @@ export const config = {
   // Estáticos fuera del proxy (cada vista = 2 invocations si pasan por acá):
   // png/svg/ico/webmanifest + android-chrome-*/apple-touch-icon*. Las API
   // (sync-status, notifications, etc.) SIGUEN pasando por el proxy (auth).
-  matcher: ["/((?!_next|favicon|sw.js|.*\\.png$|.*\\.svg$|.*\\.ico$|.*\\.webmanifest$|android-chrome-|apple-touch-icon).*)"],
+  matcher: ["/((?!_next|favicon|sw.js|christmas/site-tree/.*\\.js$|.*\\.png$|.*\\.svg$|.*\\.ico$|.*\\.webmanifest$|android-chrome-|apple-touch-icon).*)"],
 }

@@ -1,0 +1,72 @@
+.string {
+  display: flex;
+  width: max-content;
+  height: 24px;
+  align-items: flex-start;
+  /* The wire inherits this color; a soft foreground tone works in both themes. */
+  color: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.unit {
+  position: relative;
+  flex: 0 0 46px;
+  height: 24px;
+}
+
+.wire {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.bulb {
+  position: absolute;
+  left: 50%;
+  top: 13px;
+  width: 8px;
+  height: 12px;
+  transform: translateX(-50%);
+  border-radius: 50% 50% 45% 45%;
+  background: var(--bulb);
+  box-shadow:
+    0 0 7px 2px color-mix(in oklab, var(--bulb) 65%, transparent),
+    0 0 14px 4px color-mix(in oklab, var(--bulb) 28%, transparent);
+  animation: christmas-twinkle 2.4s ease-in-out infinite;
+  will-change: opacity, filter;
+}
+
+/* Tiny socket above the bulb. */
+.bulb::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 4px;
+  height: 3px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--foreground) 45%, transparent);
+}
+
+@keyframes christmas-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+    filter: brightness(1.22);
+  }
+  45% {
+    opacity: 0.42;
+    filter: brightness(0.72);
+  }
+  72% {
+    opacity: 0.92;
+    filter: brightness(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bulb {
+    animation: none;
+  }
+}

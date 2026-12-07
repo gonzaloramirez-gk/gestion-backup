@@ -2,6 +2,9 @@
 
 import { usePathname } from "next/navigation"
 import { MisTareasNav } from "@/components/feature/mis-tareas-nav"
+import { ChristmasLights } from "@/components/feature/christmas/christmas-lights"
+import { ChristmasTreeWidget } from "@/components/feature/christmas/christmas-tree-widget"
+import { SantaHat } from "@/components/feature/christmas/santa-hat"
 
 export function MisTareasChrome({
   displayName,
@@ -28,28 +31,39 @@ export function MisTareasChrome({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background">
-      <header className="sticky top-0 z-40 border-b border-foreground/5 bg-background/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
+    <div className="relative isolate flex min-h-screen flex-col bg-background">
+      <ChristmasTreeWidget />
+      <header className="sticky top-0 z-40 bg-background">
+        <div className="mx-auto flex h-[72px] w-full max-w-6xl items-center justify-between px-4 sm:px-6">
           <h1 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">
             {greeting()}
             <span className="text-muted-foreground">, {displayName.split(" ").slice(0, 2).join(" ")}</span>
           </h1>
           <div className="flex items-center gap-2">
-            {avatar}
+            <div className="relative">
+              {avatar}
+              <SantaHat className="absolute -top-4 left-1/5 h-7 w-auto -translate-x-1/2 drop-shadow-[0_2px_3px_rgba(0,0,0,0.45)]" />
+            </div>
             {signOut}
           </div>
         </div>
       </header>
 
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 py-8 sm:px-6 md:flex-row">
+      {/* Garland strip in normal flow: hangs under the navbar and scrolls away
+          with the page. Only the horizontal overflow is clipped; the bulb glow
+          must fade naturally instead of being cut by the strip edge. */}
+      <div className="relative -mt-px h-10 overflow-x-clip">
+        <ChristmasLights className="absolute inset-x-0 top-0 h-9" />
+      </div>
+
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-10 px-4 pt-4 pb-8 sm:px-6 md:flex-row">
         <aside className="shrink-0 md:w-52">
           <MisTareasNav showWordle={showWordle} showManualLoad={showManualLoad} />
         </aside>
         <main className="min-w-0 flex-1 md:pl-4">{children}</main>
       </div>
 
-      <footer className="border-t border-foreground/5 py-4">
+      <footer className="py-4">
         <p className="text-center text-xs text-muted-foreground">Grupo Kelsoft · Proyecto Matcheador</p>
       </footer>
     </div>

@@ -34,24 +34,27 @@ export const RUNNER_TUNING = {
   obstacleClearBonus: 1,
   bossEvery: 800,
   difficultyScore: 2200,
-  startSpeed: 14,
+  startSpeed: 11,
   maxSpeed: 36,
   firstSpawnMin: 12,
   firstSpawnMax: 18,
-  startSpawnMin: 29,
-  startSpawnMax: 43,
+  startSpawnMin: 38,
+  startSpawnMax: 56,
   endSpawnMin: 16,
   endSpawnMax: 26,
-  startPairChance: 0.30,
+  startPairChance: 0.22,
   endPairChance: 0.75,
   bossScoreScale: 0.35,
 } as const;
 
 export function difficultyAt(score: number) {
   const t = Math.min(1, Math.max(0, score / RUNNER_TUNING.difficultyScore));
-  const easeOut = 1 - Math.pow(1 - t, 2);
+  // Curva ease-in: arranca más suave y acelera recién en la segunda mitad.
+  // Antes era ease-out, que subía la velocidad muy rápido al principio (los
+  // primeros jefes se sentían demasiado rápidos).
+  const ramp = Math.pow(t, 1.4);
   return {
-    speed: RUNNER_TUNING.startSpeed + (RUNNER_TUNING.maxSpeed - RUNNER_TUNING.startSpeed) * easeOut,
+    speed: RUNNER_TUNING.startSpeed + (RUNNER_TUNING.maxSpeed - RUNNER_TUNING.startSpeed) * ramp,
     spawnMin: Math.round(
       RUNNER_TUNING.startSpawnMin + (RUNNER_TUNING.endSpawnMin - RUNNER_TUNING.startSpawnMin) * t,
     ),
@@ -71,7 +74,7 @@ export const BOSS_LEVELS = [
     level: 1,
     label: "Jefe I",
     style: "Embestida",
-    windup: 54,
+    windup: 68,
     attacks: ["package", "charge", "cart"],
     bonus: 200,
   },
@@ -79,7 +82,7 @@ export const BOSS_LEVELS = [
     level: 2,
     label: "Jefe II",
     style: "Bloqueo de paso",
-    windup: 48,
+    windup: 60,
     attacks: ["banned", "arm", "charge", "banned"],
     bonus: 300,
   },

@@ -17,14 +17,15 @@ function strandX(t: number, controlX: number): number {
 }
 
 /**
- * Warm vertical light strands down the left and right edges of the supervisor
- * panel (`/`). Fixed to the viewport edges so they frame the whole page while
+ * Warm vertical light strands down the left and right edges of every staff
+ * view. Fixed to the viewport edges so they frame the whole page while
  * scrolling, and never sit on the navbar. Hidden below xl, where the panel
- * column leaves no side gutter.
+ * column leaves no side gutter. KelRun stays clean: it is immersive and
+ * renders no nav chrome either.
  */
 export function SupervisorSideLights() {
   const pathname = usePathname()
-  if (pathname !== "/") return null
+  if (pathname === "/kelrun" || pathname.startsWith("/kelrun/")) return null
 
   const strands: { side: StrandSide; controlX: number }[] = [
     { side: "left", controlX: 20 },

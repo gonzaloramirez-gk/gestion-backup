@@ -1,0 +1,91 @@
+.strand {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  z-index: 10;
+  pointer-events: none;
+  transform-origin: 50% 0%;
+  animation: side-strand-sway 10s ease-in-out infinite;
+  will-change: transform;
+}
+
+.strandLeft {
+  left: 8px;
+}
+
+.strandRight {
+  right: 8px;
+  animation-delay: -4s;
+}
+
+.wire {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Same soft wire tone as the garland in /mis-tareas. */
+  color: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.bulb {
+  position: absolute;
+  width: 8px;
+  height: 12px;
+  border-radius: 50% 50% 45% 45%;
+  background: var(--bulb);
+  box-shadow:
+    0 0 7px 2px color-mix(in oklab, var(--bulb) 65%, transparent),
+    0 0 14px 4px color-mix(in oklab, var(--bulb) 28%, transparent);
+  animation: side-bulb-twinkle 3s ease-in-out infinite;
+  will-change: opacity, transform, filter;
+}
+
+/* Tiny socket above the bulb. */
+.bulb::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 4px;
+  height: 3px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--foreground) 45%, transparent);
+}
+
+@keyframes side-strand-sway {
+  0%,
+  100% {
+    transform: rotate(-1.2deg);
+  }
+  50% {
+    transform: rotate(1.2deg);
+  }
+}
+
+@keyframes side-bulb-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1.22);
+  }
+  45% {
+    opacity: 0.42;
+    transform: translate(-50%, -50%) scale(0.82);
+    filter: brightness(0.72);
+  }
+  72% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(1.06);
+    filter: brightness(1.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strand,
+  .bulb {
+    animation: none;
+  }
+}

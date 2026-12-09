@@ -6,6 +6,7 @@ import "./globals.css";
 import "@smastrom/react-rating/style.css";
 import "@excalidraw/excalidraw/index.css";
 import { AppNav } from "@/components/layout/app-nav";
+import { SupervisorSideLights } from "@/components/feature/christmas/supervisor-side-lights";
 import { Toaster } from "@/components/ui/sonner";
 import { CommandPaletteProvider } from "@/components/feature/command-palette-provider";
 import { getCurrentUser } from "@/lib/auth-guard";
@@ -87,6 +88,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                     Saltar al contenido principal
                   </a>
                   <AppNav username={username} role={role} celulas={pmCelulas} />
+                  <SupervisorSideLights />
                   <CommandPaletteProvider />
                 </>
               ) : null}

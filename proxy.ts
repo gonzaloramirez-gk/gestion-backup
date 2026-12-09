@@ -67,6 +67,7 @@ export function proxy(request: NextRequest) {
   if (pathname === "/dispositivo-no-soportado") {
     return NextResponse.next()
   }
+
   // Solo /mis-tareas sigue bloqueado en teléfono/tablet (Mis tareas es
   // desktop-only). El resto (login, OAuth, dashboards de supervisor y PM)
   // pasa el gate de dispositivos y sigue con el gate de sesión normal.

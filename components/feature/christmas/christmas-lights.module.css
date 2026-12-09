@@ -9,7 +9,7 @@
 
 .unit {
   position: relative;
-  flex: 0 0 46px;
+  flex: 0 0 var(--bulb-unit, 46px);
   height: 24px;
 }
 

@@ -6,6 +6,7 @@ import {
 } from "lucide-react"
 
 import { AppleCard, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { FloatingSupervisorAssets, SupervisorCornerTree } from "@/components/feature/christmas/floating-supervisor-assets"
 import { CelulaLive, CelulaLiveSkeleton } from "@/components/feature/celula-live"
 import { MemberTrendRow } from "@/components/feature/member-trend-row"
 import { MetricCard } from "@/components/feature/metric-card"
@@ -124,6 +125,8 @@ export default async function DashboardPage({
 
   return (
     <div className="space-y-8">
+      <FloatingSupervisorAssets />
+      <SupervisorCornerTree />
       <SyncWatcher initialDataVersion={dataVersion} />
       <PageHeader
         eyebrow="Seguimiento"

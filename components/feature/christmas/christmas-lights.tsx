@@ -19,10 +19,23 @@ const BULB_COLORS = ["#ff5a5f", "#3ddc84", "#ffc53d", "#5aa9ff", "#ff86c8"] as c
  * The twinkle is staggered per bulb and disabled under
  * `prefers-reduced-motion`.
  */
-export function ChristmasLights({ className }: { className?: string }) {
+export function ChristmasLights({
+  className,
+  colors = BULB_COLORS,
+  unitWidth,
+}: {
+  className?: string
+  /** Bulb palette, cycled along the string. */
+  colors?: readonly string[]
+  /** Width of one scallop in px. Defaults to the compact 46px. */
+  unitWidth?: number
+}) {
   return (
     <div aria-hidden className={cn("pointer-events-none overflow-x-clip", className)}>
-      <div className={styles.string}>
+      <div
+        className={styles.string}
+        style={unitWidth ? ({ "--bulb-unit": `${unitWidth}px` } as React.CSSProperties) : undefined}
+      >
         {Array.from({ length: 48 }, (_, i) => (
           <span key={i} className={styles.unit}>
             <svg viewBox="0 0 60 26" preserveAspectRatio="none" className={styles.wire}>
@@ -38,7 +51,7 @@ export function ChristmasLights({ className }: { className?: string }) {
               className={styles.bulb}
               style={
                 {
-                  "--bulb": BULB_COLORS[i % BULB_COLORS.length],
+                  "--bulb": colors[i % colors.length],
                   animationDelay: `${(i % 9) * 0.19}s`,
                   animationDuration: `${2.2 + (i % 5) * 0.32}s`,
                 } as React.CSSProperties

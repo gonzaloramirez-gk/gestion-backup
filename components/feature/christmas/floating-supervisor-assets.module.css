@@ -1,0 +1,146 @@
+.item {
+  position: fixed;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.item:active {
+  cursor: grabbing;
+}
+
+.image {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  filter:
+    drop-shadow(0 16px 22px rgba(0, 0, 0, 0.55))
+    drop-shadow(0 4px 6px rgba(0, 0, 0, 0.4));
+  animation: supervisor-float 7s ease-in-out infinite;
+  will-change: transform;
+}
+
+.corner {
+  position: fixed;
+  bottom: 0;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  filter:
+    drop-shadow(0 14px 20px rgba(0, 0, 0, 0.5))
+    drop-shadow(0 4px 6px rgba(0, 0, 0, 0.35));
+}
+
+.cornerLeft {
+  left: 0;
+}
+
+@keyframes supervisor-float {
+  0%,
+  100% {
+    transform: translateY(-5px) rotate(-1.5deg);
+  }
+  50% {
+    transform: translateY(5px) rotate(1.5deg);
+  }
+}
+
+.pop {
+  display: block;
+  animation: gift-pop 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bubble {
+  position: fixed;
+  z-index: 60;
+  transform: translate(-50%, -100%);
+  max-width: 240px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: #fff;
+  color: #17382b;
+  font: 600 13px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: center;
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.35),
+    0 0 0 1.5px rgba(23, 56, 43, 0.08);
+  animation: bubble-in 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  pointer-events: none;
+}
+
+.bubbleBelow {
+  transform: translate(-50%, 0);
+  animation-name: bubble-in-below;
+}
+
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  background: #fff;
+  transform: rotate(45deg);
+  border-radius: 2px;
+}
+
+.bubbleBelow::after {
+  bottom: auto;
+  top: -6px;
+}
+
+@keyframes gift-pop {
+  0% {
+    transform: scale(1) rotate(0deg);
+  }
+  30% {
+    transform: scale(1.24) rotate(-5deg);
+  }
+  55% {
+    transform: scale(0.93) rotate(3deg);
+  }
+  75% {
+    transform: scale(1.06) rotate(-1deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes bubble-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 10px)) scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+
+@keyframes bubble-in-below {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image,
+  .pop,
+  .bubble {
+    animation: none;
+  }
+}

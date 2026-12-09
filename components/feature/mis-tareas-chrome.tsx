@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation"
 import { MisTareasNav } from "@/components/feature/mis-tareas-nav"
 import { ChristmasLights } from "@/components/feature/christmas/christmas-lights"
 import { ChristmasTreeWidget } from "@/components/feature/christmas/christmas-tree-widget"
+import { PersonTreeGifts } from "@/components/feature/christmas/person-tree-gifts"
 import { SantaHat } from "@/components/feature/christmas/santa-hat"
 
 export function MisTareasChrome({
@@ -33,6 +34,7 @@ export function MisTareasChrome({
   return (
     <div className="relative isolate flex min-h-screen flex-col bg-background">
       <ChristmasTreeWidget />
+      <PersonTreeGifts />
       <header className="sticky top-0 z-40 bg-background">
         <div className="mx-auto flex h-[72px] w-full max-w-6xl items-center justify-between px-4 sm:px-6">
           <h1 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">

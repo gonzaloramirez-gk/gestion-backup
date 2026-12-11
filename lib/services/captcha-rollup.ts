@@ -27,6 +27,7 @@ import {
   type CaptchaUserDayRollup,
 } from "@/lib/domain/captcha";
 import { addDays, eachDateInRange, startOfWeekISO, toArgDate, todayISO } from "@/lib/domain/date";
+import { withReadCache } from "@/lib/db/read-cache";
 import {
   listCaptchaDayStatsByRange,
   listCaptchaRollupDays,
@@ -157,7 +158,25 @@ function contiguousRuns(dates: readonly string[]): Array<{ from: string; to: str
  * Los promedios solo existen para emails cuyos días del rango salieron todos de
  * crudo: el roll-up no persiste espera/resuelve.
  */
+/**
+ * Fase 2 CPU Vercel (2026-12): misma lectura a través de withReadCache
+ * (version-keyed + TTL). La semana en curso se fold-ea desde el crudo en
+ * cada request; con 850 visitas/12h a /mis-tareas/captchas ese fold era el
+ * trabajo repetido. La clave incluye el "hoy" efectivo (corte semanal ART).
+ */
 export async function readCaptchaRangeSummaries(
+  desde: string,
+  hasta: string,
+  options: { emails?: readonly string[]; today?: string } = {},
+): Promise<CaptchaRangeSummary[]> {
+  return withReadCache(
+    "readCaptchaRangeSummaries",
+    [desde, hasta, options.emails ?? null, options.today ?? todayISO()],
+    () => readCaptchaRangeSummariesUncached(desde, hasta, options),
+  );
+}
+
+async function readCaptchaRangeSummariesUncached(
   desde: string,
   hasta: string,
   options: { emails?: readonly string[]; today?: string } = {},

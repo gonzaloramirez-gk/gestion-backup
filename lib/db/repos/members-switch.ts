@@ -7,6 +7,7 @@
  */
 import * as live from "./members";
 import { getDbDriver } from "../driver";
+import { withReadCache } from "../read-cache";
 
 function useSupabase(): boolean {
   return getDbDriver() === "supabase";
@@ -59,11 +60,15 @@ export async function searchMembers(...args: Parameters<typeof live.searchMember
 }
 
 export async function listMembersGlobalWithPerson(...args: Parameters<typeof live.listMembersGlobalWithPerson>): ReturnType<typeof live.listMembersGlobalWithPerson> {
-  if (useSupabase()) {
-    const mod = await import("./members-drizzle");
-    return mod.listMembersGlobalWithPersonDrizzle(...args);
-  }
-  return live.listMembersGlobalWithPerson(...args);
+  // Fase 2 CPU Vercel (2026-12): roster global de solo-lectura, reutilizado
+  // con withReadCache (version-keyed: una escritura invalida la entrada).
+  return withReadCache("listMembersGlobalWithPerson", [...args], async () => {
+    if (useSupabase()) {
+      const mod = await import("./members-drizzle");
+      return mod.listMembersGlobalWithPersonDrizzle(...args);
+    }
+    return live.listMembersGlobalWithPerson(...args);
+  });
 }
 
 export async function getMemberByPersonInCelula(...args: Parameters<typeof live.getMemberByPersonInCelula>): ReturnType<typeof live.getMemberByPersonInCelula> {

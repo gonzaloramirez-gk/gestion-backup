@@ -8,6 +8,7 @@
  */
 import * as live from "./initiatives";
 import { getDbDriver } from "../driver";
+import { withReadCache } from "../read-cache";
 
 function useSupabase(): boolean {
   return getDbDriver() === "supabase";
@@ -158,11 +159,16 @@ export async function getInitiative(...args: Parameters<typeof live.getInitiativ
 }
 
 export async function listInitiatives(...args: Parameters<typeof live.listInitiatives>): ReturnType<typeof live.listInitiatives> {
-  if (useSupabase()) {
-    const mod = await import("./initiatives-drizzle");
-    return (await mod.listInitiativesDrizzle(...args)).map(fromInitiative);
-  }
-  return live.listInitiatives(...args);
+  // Fase 2 CPU Vercel (2026-12): catálogo de iniciativas de solo-lectura,
+  // reutilizado con withReadCache (version-keyed: una escritura invalida).
+  // OJO: NO aplicar a listDeliveriesByRange (contrato de frescura pinneado).
+  return withReadCache("listInitiatives", [...args], async () => {
+    if (useSupabase()) {
+      const mod = await import("./initiatives-drizzle");
+      return (await mod.listInitiativesDrizzle(...args)).map(fromInitiative);
+    }
+    return live.listInitiatives(...args);
+  });
 }
 
 export async function deleteInitiative(...args: Parameters<typeof live.deleteInitiative>): ReturnType<typeof live.deleteInitiative> {

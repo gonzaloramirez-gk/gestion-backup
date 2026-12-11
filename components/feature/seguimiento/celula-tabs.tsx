@@ -6,8 +6,9 @@
  *
  * Client con useTransition + router.push: el click da feedback instantáneo
  * (spinner en la pill + "Cargando célula…" con aria-busy/role=status en la
- * zona) mientras el server re-renderiza, sin bloquear las pills. Prefetch en
- * hover/focus para que el destino suela estar listo. Las URLs vienen del
+ * zona) mientras el server re-renderiza, sin bloquear las pills. Sin
+ * prefetch en hover/focus (Fase 1 CPU Vercel 2026-12): cada prefetch de una
+ * ruta force-dynamic dispara un SSR completo aunque no haya click. Las URLs vienen del
  * server (buildSeguimientoCelulaHref: preservan rango + ?schema=); acá solo
  * se navega. <a> con href real = mejora progresiva (abrir en pestaña sigue
  * funcionando).
@@ -87,8 +88,6 @@ function CelulaTabsInner({
                 event.preventDefault()
                 go(href, cell)
               }}
-              onMouseEnter={() => router.prefetch(href)}
-              onFocus={() => router.prefetch(href)}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm transition-colors",
                 selected

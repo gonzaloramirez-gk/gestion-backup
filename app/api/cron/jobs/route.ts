@@ -45,7 +45,7 @@ const TICK_EXCLUDED = TICK_EXCLUDED_JOBS
 const MIN_INTERVAL_MS: Record<string, number> = {
   ingest: 60_000,
   meetings: 20 * 60_000,
-  "supa-gaps": 30 * 60_000,
+  "supa-gaps": 15 * 60_000,
   "bache-acc": 15 * 60_000,
   "meetings-now": 5 * 60_000,
   captcha: 10 * 60_000,

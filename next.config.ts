@@ -13,13 +13,14 @@ const nextConfig: NextConfig = {
     : [],
   experimental: {
     // Next 16 arranca el Client Cache de rutas dinámicas en 0: volver atrás o
-    // reabrir la misma página vuelve a pedir el RSC al servidor. 120 s reutiliza
+    // reabrir la misma página vuelve a pedir el RSC al servidor. 300 s reutiliza
     // el payload en navegaciones repetidas sin volver las páginas estáticas
-    // (Fase 1 CPU Vercel 2026-12: cada RSC fresco es un SSR force-dynamic).
+    // (Fase 1 CPU Vercel 2026-12: cada RSC fresco es un SSR force-dynamic; el
+    // ir-y-viene entre pantallas dentro de 5 min queda sin costo de servidor).
     // La frescura no depende de este valor: SyncWatcher fuerza router.refresh()
     // cuando cambia la versión de datos (gap mínimo 10 min entre refreshes).
     staleTimes: {
-      dynamic: 120,
+      dynamic: 300,
       static: 300,
     },
     serverActions: {

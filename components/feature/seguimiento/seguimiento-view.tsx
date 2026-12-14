@@ -72,6 +72,11 @@ export type SeguimientoFiltersProps = {
   schema: string
   /** Célula seleccionada (null = sin filtro explícito). */
   celula: string | null
+  /**
+   * Grupo de tareas activo (?grupo=, excluyente con celula): viaja como
+   * hidden para preservar el scope al cambiar el rango. Ausente en PM.
+   */
+  grupo?: string | null
   /** Base path del form GET (default /seguimiento; PM usa /pm/seguimiento). */
   basePath?: string
   /** PM read-only: oculta el botón Actualizar (sync solo supervisor). */
@@ -366,6 +371,7 @@ export function SeguimientoFilters({
   hasta,
   schema,
   celula,
+  grupo,
   basePath = "/seguimiento",
   readOnly = false,
 }: SeguimientoFiltersProps) {
@@ -388,6 +394,7 @@ export function SeguimientoFilters({
       </div>
       {schemaValue ? <input type="hidden" name="schema" value={schemaValue} /> : null}
       {celula ? <input type="hidden" name="celula" value={celula} /> : null}
+      {grupo ? <input type="hidden" name="grupo" value={grupo} /> : null}
       <Button type="submit" size="sm">
         Actualizar
       </Button>

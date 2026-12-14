@@ -43,15 +43,17 @@ import { computeInitiativeDayHeader, computeSheetInitiativeDayHeader, headersFro
 import { getDataVersion } from "@/lib/db/repos/tasks-switch"
 import { withReadOnlyRequest, captureReadOnlyRequest, type ReadOnlyRequestContext } from "@/lib/db/read-request"
 import { resolveDateRange } from "@/lib/domain/date"
-import { buildSeguimientoCelulaHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
+import { buildSeguimientoCelulaHref, buildSeguimientoGrupoHref, dedupeDeliveries, mergeInitiativeNames, normalizeInitiativeName } from "@/lib/domain/seguimiento"
 import type { Task, User } from "@/lib/domain"
 import {
   getCelulaRangeReport,
+  getGrupoRangeReport,
   getSupervisorRangeReport,
   preloadRpcMatches,
   type CelulaReportPreload,
   type RpcMatch,
 } from "@/lib/services/seguimiento"
+import { listGroups } from "@/lib/services/task-groups"
 
 export const metadata: Metadata = {
   title: "Seguimiento",
@@ -61,7 +63,7 @@ export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 type Props = {
-  searchParams: Promise<{ desde?: string; hasta?: string; fecha?: string; schema?: string; celula?: string }>
+  searchParams: Promise<{ desde?: string; hasta?: string; fecha?: string; schema?: string; celula?: string; grupo?: string }>
 }
 
 /** Option shape the task form consumes (id + name only). */
@@ -214,6 +216,7 @@ function createScopedDataPromise(
  */
 async function ReportSection({
   celula,
+  grupoPersonIds,
   desde,
   hasta,
   reportSchema,
@@ -228,6 +231,8 @@ async function ReportSection({
   readRequest,
 }: {
   celula: string | null
+  /** Personas del grupo activo (?grupo=): manda sobre celula/supervisor. */
+  grupoPersonIds?: ReadonlySet<string> | null
   desde: string
   hasta: string
   /** schema_id de la iniciativa seleccionada (scope Supabase del reporte). */
@@ -263,9 +268,11 @@ async function ReportSection({
     rangeDeliveries: scoped.rangeDeliveries,
     ...(supabaseToleranceSeconds !== undefined ? { supabaseToleranceSeconds } : null),
   }
-  const range = celula
-    ? await getCelulaRangeReport(celula, desde, hasta, reportSchema, preload)
-    : await getSupervisorRangeReport(userId, desde, hasta, reportSchema, preload)
+  const range = grupoPersonIds
+    ? await getGrupoRangeReport(grupoPersonIds, desde, hasta, reportSchema, preload)
+    : celula
+      ? await getCelulaRangeReport(celula, desde, hasta, reportSchema, preload)
+      : await getSupervisorRangeReport(userId, desde, hasta, reportSchema, preload)
   // Encabezado del día (decisión 2026-09): promedio DEL DÍA EN VISTA con
   // TODOS los usuarios del día (sin filtro de célula), derivado de las
   // entregas scoped YA cargadas (0 agregación histórica, 0 queries nuevas).
@@ -406,6 +413,8 @@ async function DependentCelulasSection({
   hasta,
   schemaParam,
   activeFallback,
+  taskGroups,
+  grupoActivoId,
 }: {
   basePath: string
   celulas: string[]
@@ -421,6 +430,10 @@ async function DependentCelulasSection({
   hasta: string
   schemaParam: string
   activeFallback: string
+  /** Grupos de tareas para el desplegable final de la fila de células. */
+  taskGroups: Awaited<ReturnType<typeof listGroups>>
+  /** Grupo activo (?grupo=) o null; excluyente con `celula`. */
+  grupoActivoId: string | null
 }) {
   let dependentCelulas: string[] = []
   if (sheetsPure) {
@@ -462,6 +475,12 @@ async function DependentCelulasSection({
       }))}
       active={celula}
       ownCelula={ownCelula}
+      groups={taskGroups.map((g) => ({
+        id: g.id,
+        label: g.name,
+        href: buildSeguimientoGrupoHref(basePath, { desde, hasta, schemaParam, activeFallback, grupoId: g.id }),
+      }))}
+      activeGroupId={grupoActivoId}
     />
   )
 }
@@ -610,7 +629,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
   // anterior); ?fecha= legacy vale como alias desde=hasta=fecha.
   const { desde, hasta } = resolveDateRange(params)
 
-  const [registered, known, tasks, archivedTasks, globalMembers, pmUsers, dataVersion] = await Promise.all([
+  const [registered, known, tasks, archivedTasks, globalMembers, pmUsers, dataVersion, taskGroups] = await Promise.all([
     listInitiatives(),
     listCelulas(),
     getAllTasks(),
@@ -618,6 +637,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
     listMembersGlobalWithPerson(),
     listUsersByRole("pm"),
     getDataVersion(),
+    listGroups(),
   ])
   // Gestión de plataforma (085): las ARCHIVADAS salen de las pills pero
   // conservan el historial — se listan en su sección propia (reversible) y
@@ -633,6 +653,14 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
   const celulas = ownCelula ? [ownCelula, ...known.filter((c) => c !== ownCelula)] : known
   const fallback = ownCelula ?? celulas[0] ?? null
   const celula = params.celula && celulas.includes(params.celula) ? params.celula : fallback
+  // Grupo de tareas (?grupo=): scope EXCLUYENTE con la célula (decisión del
+  // usuario 2026-12-14). Grupo inválido/inexistente → se ignora (fallback a
+  // la célula como hoy). Con grupo válido manda el grupo: las píldoras de
+  // célula quedan sin ninguna activa y el reporte Plataforma filtra por las
+  // personas del grupo (cross-célula); en planillas puras no filtra (sin
+  // filtro de célula, vía effectiveCelula=null más abajo).
+  const grupoActivo = params.grupo ? taskGroups.find((g) => g.id === params.grupo) : undefined
+  const grupoPersonIds = grupoActivo ? new Set(grupoActivo.members.map((m) => m.personId)) : null
 
   // Misma fuente que app/tasks/page.tsx (no duplicar lógica — mismos
   // servicios, mismos componentes/actions; lib/actions/tasks revalida
@@ -659,7 +687,8 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
   function pillHref(filterValue: string): string {
     const detailParams = new URLSearchParams({ desde, hasta })
     detailParams.set("schema", filterValue)
-    if (celula) detailParams.set("celula", celula)
+    if (grupoActivo) detailParams.set("grupo", grupoActivo.id)
+    else if (celula) detailParams.set("celula", celula)
     return `/seguimiento?${detailParams.toString()}`
   }
 
@@ -870,8 +899,10 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
   // Shipping (título "Shipping"): vista unificada sin células — se ignora
   // ?celula= (sin redirigir, solo no se aplica) y no se renderizan
   // DependentCelulasSection/CelulaTabs/filtro de célula.
+  // Grupo activo: excluyente — effectiveCelula null (sin filtro de célula en
+  // planillas) y el reporte Plataforma va por getGrupoRangeReport.
   const isShipping = active !== undefined && active.kind === "sheets" && isShippingTask(active.task)
-  const effectiveCelula = isShipping ? null : celula
+  const effectiveCelula = isShipping || grupoActivo ? null : celula
 
   // Links + scoped de la ÚNICA iniciativa que la vista consume: se crean como
   // PROMESAS sin await (el fetch arranca ya, pero el parent NO bloquea el
@@ -946,7 +977,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
           células dependientes. */}
       <AppleCard>
         <div className="space-y-4">
-          <SeguimientoFilters desde={desde} hasta={hasta} schema={activeFallbackFilter} celula={effectiveCelula} />
+          <SeguimientoFilters desde={desde} hasta={hasta} schema={activeFallbackFilter} celula={effectiveCelula} grupo={grupoActivo && !isShipping ? grupoActivo.id : null} />
           {showEmpty ? (
             <Empty>
               <EmptyHeader>
@@ -989,7 +1020,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
               basePath="/seguimiento"
               celulas={celulas}
               ownCelula={ownCelula}
-              celula={celula}
+              celula={grupoActivo ? null : celula}
               globalMembers={globalMembers}
               sheetsPure={sheetsPure}
               sheetLinks={sheetLinksPromise}
@@ -998,6 +1029,8 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
               hasta={hasta}
               schemaParam={schemaParam}
               activeFallback={activeFallbackFilter}
+              taskGroups={taskGroups}
+              grupoActivoId={grupoActivo && !isShipping ? grupoActivo.id : null}
             />
           </Suspense>
           )}
@@ -1067,6 +1100,7 @@ async function SeguimientoPageContent({ searchParams, userId, user }: {
           <ReportSection
             suppressEmpty={mergedTask !== null}
             celula={effectiveCelula}
+            grupoPersonIds={isShipping ? null : grupoPersonIds}
             desde={desde}
             hasta={hasta}
             reportSchema={reportSchema}

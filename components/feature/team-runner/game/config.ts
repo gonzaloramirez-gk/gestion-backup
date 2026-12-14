@@ -38,12 +38,12 @@ export const RUNNER_TUNING = {
   maxSpeed: 36,
   firstSpawnMin: 12,
   firstSpawnMax: 18,
-  startSpawnMin: 38,
-  startSpawnMax: 56,
-  endSpawnMin: 16,
-  endSpawnMax: 26,
-  startPairChance: 0.22,
-  endPairChance: 0.75,
+  startSpawnMin: 41,
+  startSpawnMax: 60,
+  endSpawnMin: 18,
+  endSpawnMax: 29,
+  startPairChance: 0.18,
+  endPairChance: 0.68,
   bossScoreScale: 0.35,
 } as const;
 
@@ -61,8 +61,7 @@ export function difficultyAt(score: number) {
     spawnMax: Math.round(
       RUNNER_TUNING.startSpawnMax + (RUNNER_TUNING.endSpawnMax - RUNNER_TUNING.startSpawnMax) * t,
     ),
-    pairChance: RUNNER_TUNING.startPairChance
-      + (RUNNER_TUNING.endPairChance - RUNNER_TUNING.startPairChance) * t,
+    pairChance: RUNNER_TUNING.startPairChance * (1 - t) + RUNNER_TUNING.endPairChance * t,
   };
 }
 

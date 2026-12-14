@@ -4,6 +4,7 @@ import { HAZARDS, type ObstacleKind } from "./hazards";
 import { HazardLane, hasPassedRunner, SPAWN_MARGIN, type Dodge, type TrackStep } from "./lane";
 import type { Obstacle } from "./obstacles/Obstacle";
 import { pick, randomInt, type Rng } from "./rng";
+import { sharedImage } from "./sprites";
 import type { Viewport } from "./viewport";
 
 type Wave = readonly [ObstacleKind, ...ObstacleKind[]];
@@ -30,6 +31,12 @@ export class ObstacleManager {
   private spawnInterval: number = RUNNER_TUNING.firstSpawnMin;
   private lastDodge: Dodge | null = null;
   private queuedWave: Wave | null = null;
+  // La rotación visual no consume el RNG de la partida ni cambia los ataques de jefes.
+  private readonly skins = {
+    cart: ["reindeer", "presents", "feast"].map((name) => sharedImage(`/team-runner/obstacles/${name}.webp`)),
+    stack: ["santa", "tree", "gift"].map((name) => sharedImage(`/team-runner/obstacles/${name}.webp`)),
+  };
+  private readonly skinIndex = { cart: 0, stack: 0 };
 
   constructor(
     private readonly viewport: Viewport,
@@ -98,7 +105,10 @@ export class ObstacleManager {
 
     let x = spawnX;
     for (const kind of wave) {
-      const obstacle = HAZARDS[kind].create(x, this.viewport.height - 40);
+      const groundY = this.viewport.height - 40;
+      const obstacle = (kind === "cart" || kind === "stack") && this.configRef.current!.obstacleTheme === "runner"
+        ? HAZARDS[kind].create(x, groundY, this.skins[kind][this.skinIndex[kind]++ % this.skins[kind].length])
+        : HAZARDS[kind].create(x, groundY);
       this.obstacles.push(obstacle);
       x += obstacle.w + PAIR_GAP;
     }
@@ -128,6 +138,7 @@ export class ObstacleManager {
     this.obstacles = [];
     this.lane.reset();
     this.lastDodge = null;
+    this.skinIndex.cart = this.skinIndex.stack = 0;
     this.queuedWave = null;
     this.resetSpawnTimer(score, score === 0);
   }

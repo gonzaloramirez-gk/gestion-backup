@@ -16,7 +16,7 @@ export class InputHandler {
   private handleKeyDown(e: KeyboardEvent): void {
     if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
       e.preventDefault();
-      this.onAction();
+      if (!e.repeat) this.onAction();
       return;
     }
     if (e.code === "ArrowDown" || e.code === "KeyS") {

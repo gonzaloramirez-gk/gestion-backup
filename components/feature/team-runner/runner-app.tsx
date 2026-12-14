@@ -79,6 +79,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   const [resetCountdown, setResetCountdown] = useState<string>("");
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const scoreHudRef = useRef<HTMLDivElement>(null);
   const gameRef = useRef<Game | null>(null);
   const configRef = useRef<GameConfig>(DEFAULT_CONFIG);
   const runKeyRef = useRef<string>("");
@@ -117,7 +118,17 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || screen !== "game") return;
-    const game = new Game(canvas, configRef, (value) => setScore(value), (state) => setGameState(state), {
+    // El HUD cambia unas 21 veces por segundo. No reconciliar toda la pantalla
+    // y el ranking por cada punto; React sólo necesita el resultado final.
+    const scoreHud = scoreHudRef.current;
+    const showScore = (value: number) => {
+      if (scoreHud) scoreHud.textContent = String(value);
+    };
+    showScore(0);
+    const game = new Game(canvas, configRef, showScore, (state) => {
+      if (state === "gameover") setScore(Math.floor(game.score));
+      setGameState(state);
+    }, {
       seed: seed ?? playDate,
       reducedMotion: prefersReducedMotion ?? false,
       muted,
@@ -180,8 +191,9 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
   }, [countdown]);
 
   // Countdown to the next 9am reset when attempts are exhausted.
+  const showResetCountdown = remaining === 0 && (screen === "lobby" || gameState === "gameover");
   useEffect(() => {
-    if (!resetAt) return;
+    if (!resetAt || !showResetCountdown) return;
     const target = new Date(resetAt).getTime();
     const tick = () => {
       const diff = Math.max(0, target - Date.now());
@@ -195,7 +207,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [resetAt]);
+  }, [resetAt, showResetCountdown]);
 
   const play = useCallback(async () => {
     if (startingRef.current) return;
@@ -338,9 +350,7 @@ export function RunnerApp({ playerKey, playerName, playDate, backHref, initialRa
                       </span>
                     </div>
                   ) : null}
-                  <div className="pointer-events-none absolute top-3 right-3 rounded-full bg-background/70 px-3 py-1 text-sm font-semibold tabular-nums">
-                    {score}
-                  </div>
+                  <div ref={scoreHudRef} className="pointer-events-none absolute top-3 right-3 rounded-full bg-background/70 px-3 py-1 text-sm font-semibold tabular-nums" />
                   {gameState === "gameover" ? (
                     <div className="absolute inset-x-0 bottom-3 flex justify-center px-3">
                       <div className="flex w-full max-w-md flex-col gap-3 rounded-2xl border border-white/10 bg-background/85 p-4 backdrop-blur">

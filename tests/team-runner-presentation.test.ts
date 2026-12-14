@@ -5,9 +5,19 @@ import { DayNightCycle } from "@/components/feature/team-runner/game/DayNightCyc
 import { Dino } from "@/components/feature/team-runner/game/Dino"
 import { Ground } from "@/components/feature/team-runner/game/Ground"
 import { ParticleSystem } from "@/components/feature/team-runner/game/ParticleSystem"
+import { canvasPixelScale } from "@/components/feature/team-runner/game/viewport"
 import { DEFAULT_CONFIG, RUNNER_TUNING } from "@/components/feature/team-runner/game/config"
 
 describe("team runner presentation", () => {
+  it("caps HiDPI raster work on wide tracks without undersampling or changing small screens", () => {
+    assert.equal(canvasPixelScale(800, 256, 3), 2)
+    assert.equal(canvasPixelScale(800, 256, 1.25), 1.25)
+    assert.equal(canvasPixelScale(4096, 520, 2), 1)
+    const scale = canvasPixelScale(1920, 520, 2)
+    const pixels = Math.round(1920 * scale) * Math.round(520 * scale)
+    assert.ok(scale > 1 && pixels < 2_080_000)
+  })
+
   it("keeps the track marks moving with the lane across a wrap and fractional paint", () => {
     const ground = new Ground({ width: 800, height: 256 } as HTMLCanvasElement)
     const context = {
@@ -88,6 +98,20 @@ describe("team runner presentation", () => {
     sky.resize()
     sky.drawBackground(ctx)
     assert.equal(gradients, 3)
+  })
+
+  it("keeps younger particles when a preceding burst expires and skips empty paints", () => {
+    const particles = new ParticleSystem()
+    particles.dustPuff(0, 0)
+    for (let i = 0; i < 12; i++) particles.update()
+    particles.scoreSparkle(1, 1)
+    for (let i = 0; i < 13; i++) particles.update()
+    assert.equal(particles.count, 16)
+    for (let i = 0; i < 27; i++) particles.update()
+    assert.equal(particles.count, 0)
+    const ctx = { globalAlpha: 0.5 } as CanvasRenderingContext2D
+    particles.draw(ctx)
+    assert.equal(ctx.globalAlpha, 0.5)
   })
 
   it("does not accumulate invisible particles in reduced-motion mode", () => {

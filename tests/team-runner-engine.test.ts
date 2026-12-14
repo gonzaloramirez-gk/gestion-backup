@@ -83,6 +83,44 @@ describe("team runner engine transitions", () => {
     })
   })
 
+  it("accepts one jump within six steps of landing, never a midair double jump", () => {
+    withGame((_game, engine) => {
+      engine.checkCollisions = () => {}
+      const press = () => document.dispatchEvent(Object.assign(new Event("keydown"), { code: "Space" }))
+      press()
+      for (let i = 0; i < 31; i++) engine.update()
+      press()
+      assert.ok(engine.dino.vy > 0)
+      for (let i = 0; i < 6; i++) engine.update()
+      assert.equal(engine.dino.grounded, false)
+      assert.ok(engine.dino.vy < 0)
+      for (let i = 0; i < 37; i++) engine.update()
+      assert.equal(engine.dino.grounded, true)
+    })
+  })
+
+  it("discards expired, repeated, paused or crouch-cancelled jump requests", () => {
+    for (const reason of ["expired", "repeat", "pause", "crouch"]) {
+      withGame((game, engine) => {
+        const key = (code: string, repeat = false) =>
+          document.dispatchEvent(Object.assign(new Event("keydown"), { code, repeat }))
+        key("Space")
+        const elapsed = reason === "expired" ? 30 : 34
+        for (let i = 0; i < elapsed; i++) engine.update()
+        key("ArrowUp", reason === "repeat")
+        if (reason === "pause") {
+          game.pause()
+          game.resume()
+        } else if (reason === "crouch") {
+          key("ArrowDown")
+          document.dispatchEvent(Object.assign(new Event("keyup"), { code: "ArrowDown" }))
+        }
+        for (let i = elapsed; i < 38; i++) engine.update()
+        assert.equal(engine.dino.grounded, true, reason)
+      })
+    }
+  })
+
   it("kills the player on the first collision (no shield)", () => {
     withGame((game, engine) => {
       const groundY = engine.dino.y + engine.dino.h

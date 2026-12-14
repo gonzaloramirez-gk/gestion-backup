@@ -11,7 +11,7 @@ interface Particle {
 }
 
 export class ParticleSystem {
-  private particles: Particle[] = [];
+  private readonly particles: Particle[] = [];
 
   constructor(private readonly enabled = true) {}
 
@@ -106,25 +106,32 @@ export class ParticleSystem {
   }
 
   update(): void {
-    this.particles.forEach((p) => {
+    const particles = this.particles;
+    if (!particles.length) return;
+    // Compactar en orden evita un array por paso y conserva la superposición.
+    let live = 0;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
       p.x += p.vx;
       p.y += p.vy;
       p.vy += p.gravity;
       p.vx *= 0.96;
       p.life--;
-    });
-    this.particles = this.particles.filter((p) => p.life > 0);
+      if (p.life > 0) particles[live++] = p;
+    }
+    particles.length = live;
   }
 
   draw(ctx: CanvasRenderingContext2D): void {
-    this.particles.forEach((p) => {
+    if (!this.particles.length) return;
+    for (const p of this.particles) {
       const alpha = p.life / p.maxLife;
       ctx.globalAlpha = alpha;
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
       ctx.fill();
-    });
+    }
     ctx.globalAlpha = 1;
   }
 

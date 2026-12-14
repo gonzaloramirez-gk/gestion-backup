@@ -25,9 +25,7 @@ export class SmallCactus extends Obstacle {
 
 /** Pila de paquetes: obstáculo de piso alto (saltar). */
 export class LargeCactus extends Obstacle {
-  private image = sharedImage("/team-runner/obstacles/stack.png");
-
-  constructor(x: number, groundY: number) {
+  constructor(x: number, groundY: number, private readonly image = sharedImage("/team-runner/obstacles/stack.png")) {
     super(x, groundY - 72, 52, 72);
   }
 

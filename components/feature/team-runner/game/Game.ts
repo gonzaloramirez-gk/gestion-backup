@@ -14,13 +14,14 @@ import { SoundManager } from './SoundManager';
 import { DayNightCycle } from './DayNightCycle';
 import { hitsRunner, MIN_TRACK_WIDTH, trackSpeed, type TrackStep } from './lane';
 import { PALETTE } from './theme';
-import type { Viewport } from './viewport';
+import { canvasPixelScale, type Viewport } from './viewport';
 
 export type GameState = 'idle' | 'running' | 'gameover' | 'paused' | 'boss';
 
 const STEP_MS = 1000 / 60;
 const CLOCK_EPSILON_MS = 1e-8;
 const BOSS_INTERMISSION = 180;
+const JUMP_BUFFER_STEPS = 6; // 100 ms de simulación, sin depender del refresco de pantalla.
 
 export class Game {
   private canvas: HTMLCanvasElement;
@@ -37,6 +38,7 @@ export class Game {
   highScore = 0;
   private lastScoreSent = 0;
   private crouching = false;
+  private bufferedJump = 0;
   private flashFrames = 0;
   private hitFlash = 0;
   private lastMilestone = 0;
@@ -80,7 +82,8 @@ export class Game {
     },
   ) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d')!;
+    // El cielo ya cubre el canvas con un gradiente opaco en cada cuadro.
+    this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.configRef = configRef;
     this.onScoreChange = onScoreChange;
     this.onStateChange = onStateChange;
@@ -109,6 +112,7 @@ export class Game {
 
     this.input = new InputHandler(this.handleAction.bind(this), (down) => {
       this.crouching = down;
+      if (down) this.bufferedJump = 0;
       this.dino.setCrouching(down);
     });
     this.tick = this.tick.bind(this);
@@ -121,10 +125,11 @@ export class Game {
 
   private resizeCanvas(): boolean {
     // `clientWidth` = área de contenido (sin borde); el backing store se
-    // agranda por devicePixelRatio (cap 2) para que no se vea borroso.
+    // agranda por devicePixelRatio, sin sobrerenderizar en pantallas grandes.
     const cssWidth = Math.max(MIN_TRACK_WIDTH, this.canvas.clientWidth || 800);
     const cssHeight = Math.min(520, Math.max(180, Math.floor(cssWidth * 0.32)));
-    const dpr = Math.min(2, Math.max(1, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+    const deviceScale = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const dpr = canvasPixelScale(cssWidth, cssHeight, deviceScale);
     const pxWidth = Math.round(cssWidth * dpr);
     const pxHeight = Math.round(cssHeight * dpr);
     if (
@@ -142,7 +147,7 @@ export class Game {
     // Cambiar el tamaño del canvas resetea el contexto: reaplicamos la escala
     // (todo el dibujo sigue en px CSS) y la calidad de suavizado.
     const ctx = this.ctx;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(pxWidth / cssWidth, 0, 0, pxHeight / cssHeight, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     return true;
@@ -203,11 +208,17 @@ export class Game {
   private handleAction(): void {
     if (this.state === 'idle') {
       this.startGame();
-    } else if ((this.state === 'running' || this.state === 'boss') && this.dino.jump()) {
-      this.sound.jump();
-      this.particles.dustPuff(this.dino.x + 10, this.dino.y + this.dino.h);
+    } else if (this.state === 'running' || this.state === 'boss') {
+      if (this.dino.grounded) this.tryJump();
+      else if (!this.crouching) this.bufferedJump = JUMP_BUFFER_STEPS;
     }
     // gameover: lo decide el shell (Reintentar/Volver y límite de intentos).
+  }
+
+  private tryJump(): void {
+    if (!this.dino.jump()) return;
+    this.sound.jump();
+    this.particles.dustPuff(this.dino.x + 10, this.dino.y + this.dino.h);
   }
 
   private startGame(): void {
@@ -216,6 +227,7 @@ export class Game {
     this.speedLimitWidth = this.viewport.width;
     this.stepBudget = 0;
     this.crouching = false;
+    this.bufferedJump = 0;
     this.flashFrames = 0;
     this.lastMilestone = 0;
     this.nextBoss = 0;
@@ -247,6 +259,7 @@ export class Game {
   pause(): void {
     if (this.state === 'running' || this.state === 'boss') {
       this.state = 'paused';
+      this.bufferedJump = 0;
       this.onStateChange(this.state);
     }
   }
@@ -315,9 +328,14 @@ export class Game {
     this.dino.setCrouching(this.crouching);
     this.dino.update(step.timeScale, step.speed);
 
-    if (!prevGrounded && this.dino.grounded) {
+    if (!prevGrounded && this.dino.grounded && this.bufferedJump > 0) {
+      this.bufferedJump = 0;
+      this.tryJump();
+    } else if (!prevGrounded && this.dino.grounded) {
       this.sound.land();
       if (!this.reducedMotion) this.particles.landThud(this.dino.x + 10, this.dino.y + this.dino.h);
+    } else if (this.bufferedJump > 0) {
+      this.bufferedJump--;
     }
 
     const nextLevel = BOSS_LEVELS[this.nextBoss];
@@ -353,11 +371,11 @@ export class Game {
   }
 
   private checkCollisions(): void {
-    const dinoBounds = this.dino.getBounds();
-
     const hazards = this.bossManager.isActive
       ? this.bossManager.activeHazards
       : this.obstacleManager.obstacles;
+    if (!hazards.length) return;
+    const dinoBounds = this.dino.getBounds();
     for (const hazard of hazards) {
       if (!hitsRunner(dinoBounds, hazard.getBounds())) continue;
       this.triggerGameOver();
@@ -384,7 +402,7 @@ export class Game {
     const { width, height } = this.viewport;
     // El remanente del reloj sólo mueve la presentación: no modifica
     // posiciones de simulación, hitboxes ni el puntaje.
-    const ahead = substep * trackSpeed(this.score, this.speedLimitWidth);
+    const ahead = substep > 0 ? substep * trackSpeed(this.score, this.speedLimitWidth) : 0;
 
     // Background
     this.dayNight.drawBackground(ctx);

@@ -12,8 +12,8 @@ interface HazardDefinition {
 
 export const HAZARDS = {
   package: { dodge: "jump", create: (x, y) => new SmallCactus(x, y) },
-  stack: { dodge: "jump", create: (x, y) => new LargeCactus(x, y) },
-  cart: { dodge: "jump", create: (x, y) => new CarObstacle(x, y) },
+  stack: { dodge: "jump", create: (x, y, image?: HTMLImageElement) => new LargeCactus(x, y, image) },
+  cart: { dodge: "jump", create: (x, y, image?: HTMLImageElement) => new CarObstacle(x, y, image) },
   "ground-sign": { dodge: "jump", create: (x, y) => new RoadSignObstacle(x, y) },
   "drone-low": { dodge: "jump", create: (x, y) => new BirdObstacle(x, y, "low") },
   "drone-high": { dodge: "duck", create: (x, y) => new BirdObstacle(x, y, "high") },

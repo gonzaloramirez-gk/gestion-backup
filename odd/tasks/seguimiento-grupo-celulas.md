@@ -1,0 +1,23 @@
+# Seguimiento: desplegable de grupo de tareas junto a las células
+
+Objetivo: en `/seguimiento`, al final de la fila de píldoras de célula, un desplegable con los grupos de tareas (los de Tareas Diarias, `listGroups()`) para ver de una vez a todos los usuarios del grupo sin ir célula por célula (caso: supervisor de shipping elige el grupo Shipping). Rama `kelsoft-main` (producción `kelsoft/main`). Commits locales; push solo con OK del usuario. Test runner: `npm test`.
+
+## Specs
+
+- S1 — UI: desplegable al final de la fila CÉLULAS en `/seguimiento` (screenshot del pedido: píldoras "Mi célula (Celula 5)", "Celula 1"...). Opciones = grupos de Tareas Diarias. Pedido verbatim: "Un desplegable al final de la celula, para que se pueda elegir el grupo de tareas, de los que se usan en tareas diarias. entonces el supervisor de shipping puede seleccionar shipping y ver todos los usuarios de ese grupo. asi no tiene que ir celula por celula".
+- S2 — Alcance (decisión del usuario 2026-12-14): solo reporte Plataforma/mergeadas (Supabase). En planillas puras el grupo NO filtra: con grupo activo se ignora la célula (`effectiveCelula=null`, vista sin filtro de célula, como el modo Shipping de Sheets). La tarea Sheets "Shipping" (isShippingTask) mantiene su vista unificada y sin píldoras, igual que hoy.
+- S3 — Interacción (decisión del usuario): grupo y célula EXCLUYENTES. La URL lleva uno solo: `?grupo=<groupId>` o `?celula=<nombre>`. Elegir grupo limpia la célula; click en una píldora de célula sale del grupo. Cambiar de iniciativa (pillHref) y de rango (form de filtros) preserva el scope activo.
+- S4 — Solo `/seguimiento` en esta entrega (decisión del usuario). `/pm/seguimiento` queda como hoy (`CelulaTabs` recibe prop opcional; sin grupos en PM).
+
+## Tasks
+
+- [x] T1 — Dominio + servicio: `buildSeguimientoGrupoHref` (puro, espejo de `buildSeguimientoCelulaHref`, fija `?grupo=` y nunca `?celula=`) y `getGrupoRangeReport(personIds, …)` en `lib/services/seguimiento.ts` (espejo de `getCelulaRangeReport` filtrando el roster global por `personId ∈ grupo`). Tests RED→GREEN. S1/S2, inline, commit 1 (local, sin push).
+- [x] T2 — Página: parseo de `?grupo=` contra `listGroups()` (inválido → fallback a célula como hoy), rama de grupo en `ReportSection`, preserved en `pillHref` y en el form de filtros; `DependentCelulasSection` pasa grupos + hrefs a `CelulaTabs`. S1/S2/S3, inline, commit 2 (local, sin push).
+- [x] T3 — UI: `<select>` de grupos al final de la fila en `CelulaTabs` (prop opcional `groups` + `activeGroupId`; navegación con `router.push` en transición, sin prefetch). PM sin cambios (no pasa la prop). S1/S4, inline, commit 2 (local, junto a T2, sin push).
+- [x] T4 — Cierre: tests focalizados 51/51 + lint (0 errores; 1 warning preexistente ajeno) + `tsc --noEmit` limpio, logbook actualizado. Push pendiente: solo con OK del usuario.
+
+## Log
+
+- L1 (2026-12-14, pedido verbatim): "Tengo una feature para las iniciativas [captura: fila CÉLULAS con píldoras de célula en /seguimiento]. Un desplegable al final de la celula, para que se pueda elegir el grupo de tareas, de los que se usan en tareas diarias. entonces el supervisor de shipping puede seleccionar shipping y ver todos los usuarios de ese grupo. asi no tiene que ir celula por celula".
+- L2 (2026-12-14): decisiones del usuario (defaults recomendados aceptados): alcance solo Plataforma/mergeadas · grupo↔célula excluyentes · solo /seguimiento. Exploración previa: el scope por célula vive en `getCelulaRangeReport` (filtra `listMembersGlobalWithPerson()` por `m.celula`); los grupos son `GroupWithMembers` de `listGroups()` (`@/lib/services/task-groups`, miembros = personas vía `CelulaPerson.personId`); la vista Sheets "Shipping" (`isShippingTask`, título exacto) ya es unificada global y oculta las píldoras — no reutilizable tal cual porque es por título de planilla, no por grupo de usuarios.
+- L3 (2026-12-14): implementado T1–T3. RED→GREEN: `tests/seguimiento-grupo.test.ts` (3, nuevo) + describe de `buildSeguimientoGrupoHref` en `tests/seguimiento-vista-rapida.test.ts` (2) fallaron antes (funciones inexistentes) y pasan después. Focalizados (`seguimiento-grupo`, `seguimiento-vista-rapida`, `seguimiento-range`, `seguimiento-scope-fecha`): 51/51. ESLint de lo tocado: 0 errores (1 warning preexistente: import `getRpcPersonLinksMap` sin uso en `lib/services/seguimiento.ts`, ajeno a este cambio). `tsc --noEmit`: limpio. Suite completa: no corrida (queda para el OK de push). Commits locales en `kelsoft-main`: T1 feat(seguimiento) dominio+servicio+tests · T2 feat(seguimiento) página+UI · T3 docs(odd). SIN PUSH (patrón vigente con el usuario: pushear solo con OK explícito, a `kelsoft/main` y `backup/main`).

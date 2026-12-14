@@ -1583,6 +1583,46 @@ export async function getCelulaRangeReport(
   )
 }
 
+/**
+ * Reporte de rango de un GRUPO de tareas (cross-célula): roster global
+ * filtrado por pertenencia al grupo (personId ∈ grupo) + entregas del rango
+ * (una query) + feriados. Espejo de getCelulaRangeReport cambiando el criterio
+ * de scope: el grupo cruza células por diseño (task-groups: "Members are
+ * global people — groups are cross-celula by design"). Grupo y célula son
+ * excluyentes en la URL (?grupo= xor ?celula=, decisión del usuario
+ * 2026-12-14): este reporte es el camino cuando hay ?grupo= válido.
+ */
+export async function getGrupoRangeReport(
+  personIds: ReadonlySet<string>,
+  desde: string,
+  hasta: string,
+  schemaId: string | null = null,
+  preloaded?: CelulaReportPreload,
+): Promise<SupervisorRangeReport> {
+  const [rosterGlobal, deliveries, holidays, toleranceSeconds] = await Promise.all([
+    preloaded?.roster ?? listMembersGlobalWithPerson(),
+    preloaded?.deliveries ??
+      (schemaId ? listDeliveriesByRangeAndSchema(desde, hasta, schemaId) : listDeliveriesByRange(desde, hasta)),
+    getHolidaysByRange(desde, hasta),
+    resolveReportTolerance(preloaded, schemaId),
+  ])
+  const roster = rosterGlobal.filter((m) => m.personId !== null && personIds.has(m.personId))
+  return buildRangeReport(
+    roster,
+    deliveries,
+    holidays,
+    desde,
+    hasta,
+    schemaId,
+    preloaded?.matches,
+    preloaded?.rangeDeliveries,
+    toleranceSeconds,
+    // Roster GLOBAL para el gráfico por franja (mismo criterio que el de
+    // célula): el scope visto sigue acotado a `roster`.
+    rosterGlobal,
+  )
+}
+
 /** Iniciativas activas del día: DISTINCT schema_id con art_date = fecha (global). */
 export async function getActiveInitiatives(artDate: string): Promise<InitiativeRow[]> {
   return listActiveInitiativeSchemas(artDate)

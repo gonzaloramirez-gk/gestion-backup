@@ -19,6 +19,7 @@ import { describe, it } from "node:test"
 
 import {
   buildSeguimientoCelulaHref,
+  buildSeguimientoGrupoHref,
   hiddenInitiativeCount,
   resolveVisibleKeys,
   toggleVisibleKey,
@@ -112,6 +113,35 @@ describe("buildSeguimientoCelulaHref — preserva el ?schema= único", () => {
       celula: "M6",
     })
     assert.match(href, /schema=id-a/)
+  })
+})
+
+describe("buildSeguimientoGrupoHref — scope por grupo, sin célula", () => {
+  it("fija ?grupo=, preserva rango y el ?schema= crudo, y NUNCA lleva ?celula=", () => {
+    const href = buildSeguimientoGrupoHref("/seguimiento", {
+      desde: "2026-12-14",
+      hasta: "2026-12-15",
+      schemaParam: "id-a",
+      activeFallback: "id-a",
+      grupoId: "g-shipping",
+    })
+    assert.match(href, /grupo=g-shipping/)
+    assert.match(href, /schema=id-a/)
+    assert.match(href, /desde=2026-12-14/)
+    assert.match(href, /hasta=2026-12-15/)
+    assert.doesNotMatch(href, /celula=/)
+  })
+
+  it("sin ?schema= usa el fallback (valor único de la activa)", () => {
+    const href = buildSeguimientoGrupoHref("/seguimiento", {
+      desde: "2026-12-14",
+      hasta: "2026-12-14",
+      schemaParam: "",
+      activeFallback: "id-a",
+      grupoId: "g-shipping",
+    })
+    assert.match(href, /schema=id-a/)
+    assert.match(href, /grupo=g-shipping/)
   })
 })
 

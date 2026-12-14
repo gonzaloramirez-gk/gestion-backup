@@ -3326,6 +3326,33 @@ export function buildSeguimientoCelulaHref(
 }
 
 /**
+ * Href de pill de GRUPO de tareas (/seguimiento): espejo del de célula pero
+ * fija ?grupo=<groupId> y NUNCA ?celula= — grupo y célula son scopes
+ * excluyentes (decisión del usuario 2026-12-14): elegir grupo limpia la
+ * célula y viceversa (el href de célula no lleva grupo). Preserva rango +
+ * ?schema= crudo igual que el de célula. Puro y client-safe; los tests lo fijan.
+ */
+export function buildSeguimientoGrupoHref(
+  basePath: string,
+  args: {
+    desde: string
+    hasta: string
+    /** ?schema= crudo de la URL ("" = ausente: se usa el fallback activo). */
+    schemaParam: string
+    /** Filtro concreto de la iniciativa activa (schema_id o task id). */
+    activeFallback: string
+    /** id del grupo de tareas (task_groups.id). */
+    grupoId: string
+  },
+): string {
+  const detailParams = new URLSearchParams({ desde: args.desde, hasta: args.hasta })
+  if (args.schemaParam) detailParams.set("schema", args.schemaParam)
+  else if (args.activeFallback) detailParams.set("schema", args.activeFallback)
+  detailParams.set("grupo", args.grupoId)
+  return `${basePath}?${detailParams.toString()}`
+}
+
+/**
  * Vista rápida de iniciativas (quick-view favorites, 2026-09-23): el popover
  * "+ N más" administra QUÉ pills se muestran en la fila (favoritos
  * per-user, en el orden del usuario); el filtrado sigue siendo single-select

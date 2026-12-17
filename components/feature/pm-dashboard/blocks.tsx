@@ -21,6 +21,7 @@ import { MonoRoundedAreaChart } from "@/components/ui/mono-rounded-area"
 import { MonoRoundedStackedBarChart } from "@/components/ui/mono-rounded-stacked-bar"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { AccessDayDialog } from "./detail-dialogs"
+import { IpProvidersLine } from "@/components/feature/ip-providers"
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import { PersonAvatar } from "@/components/feature/person-avatar"
 import { PmChart, PM_SEMANTIC } from "./mono-charts"
@@ -270,6 +271,14 @@ type FirstAccessRow = {
   /** Intel de IP del login (migración 108). */
   ipRisk: IpRisk | null
   ipIsProxy: boolean | null
+  /** Ambos proveedores de geolocalización (IPinfo + ipwho.is). */
+  ipCountry: string | null
+  ipAsn: string | null
+  ipOrg: string | null
+  ipwhoCountry: string | null
+  ipwhoAsn: string | null
+  ipwhoOrg: string | null
+  ipwhoLocation: string | null
 }
 
 function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
@@ -297,6 +306,13 @@ function buildFirstAccessRows(accessLogs: PmDashboardData["accessLogs"]): {
           picture: entry.picture,
           ipRisk: entry.ipRisk,
           ipIsProxy: entry.ipIsProxy,
+          ipCountry: entry.ipCountry,
+          ipAsn: entry.ipAsn,
+          ipOrg: entry.ipOrg,
+          ipwhoCountry: entry.ipwhoCountry,
+          ipwhoAsn: entry.ipwhoAsn,
+          ipwhoOrg: entry.ipwhoOrg,
+          ipwhoLocation: entry.ipwhoLocation,
         })
       }
     }
@@ -345,9 +361,17 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
   const queryLower = query.trim().toLowerCase()
   const filtered = queryLower
     ? current.rows.filter((row) =>
-        [row.person, row.email, row.ip ?? "", row.location ?? ""].some((field) =>
-          field.toLowerCase().includes(queryLower),
-        ),
+        [
+          row.person,
+          row.email,
+          row.ip ?? "",
+          row.location ?? "",
+          row.ipCountry ?? "",
+          row.ipOrg ?? "",
+          row.ipwhoLocation ?? "",
+          row.ipwhoCountry ?? "",
+          row.ipwhoOrg ?? "",
+        ].some((field) => field.toLowerCase().includes(queryLower)),
       )
     : current.rows
 
@@ -452,6 +476,7 @@ export function LogsBlock({ accessLogs }: { accessLogs: PmDashboardData["accessL
                       <span className="mx-1.5 text-foreground/20">·</span>
                       {row.location ?? "—"}
                     </span>
+                    <IpProvidersLine log={row} className="mt-0.5" />
                   </span>
                   <IpRiskBadge risk={row.ipRisk} isProxy={row.ipIsProxy} />
                   <span className="shrink-0 text-sm font-semibold tabular-nums text-foreground">

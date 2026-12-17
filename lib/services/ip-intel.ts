@@ -1,12 +1,13 @@
 /**
  * Inteligencia de IP para el login (S1–S8) — capa de I/O.
  *
- * Junta dos proveedores y los combina:
+ * Junta tres proveedores y los combina:
  *   * IPinfo (`ipinfo.io`) → país, ASN, organización y la location que ya
  *     consumía `geolocate`. No-op sin `IPINFO_TOKEN` (mismo contrato previo).
- *     Si IPinfo no devuelve dato (caído, timeout, non-ok), se consulta
- *     `ipwho.is` como fallback público sin key (2026-12-17) y se mapea al
- *     mismo shape `IpinfoData` — secuencial, nunca los dos en una consulta sana.
+ *   * ipwho.is (`ipwho.is/<ip>`) → SEGUNDO proveedor de geolocalización
+ *     (2026-12-17): endpoint público sin key, se mapea al mismo shape
+ *     `IpinfoData`. Se consulta SIEMPRE EN PARALELO con IPinfo (no es
+ *     fallback): si uno cae, el otro igual dio su dato.
  *   * IPLogs (`https://iplogs.com/v1/check`) → veredicto de VPN/proxy. Es un
  *     endpoint público: NO lleva credenciales ni API key, así que no hay nada
  *     que exponer (S7).
@@ -51,12 +52,13 @@ const MAX_CACHE_ENTRIES = 5000
 const IPLOGS_TIMEOUT_MS = 15000
 /** IPinfo responde en milisegundos; 5s es margen de sobra y corre en paralelo. */
 const IPINFO_TIMEOUT_MS = 5000
-/** Fallback ipwho.is: mismo margen que IPinfo; solo corre si IPinfo falló. */
+/** ipwho.is (segundo proveedor, en paralelo con IPinfo): mismo margen. */
 const IPWHOIS_TIMEOUT_MS = 5000
 
 type CacheEntry<T> = { value: T | null; at: number }
 
 const ipinfoCache = new Map<string, CacheEntry<IpinfoData>>()
+const ipwhoisCache = new Map<string, CacheEntry<IpinfoData>>()
 const iplogsCache = new Map<string, CacheEntry<IpLogsData>>()
 
 type CacheLookup<T> = { hit: true; value: T | null } | { hit: false }
@@ -105,7 +107,8 @@ async function fetchIpinfo(ip: string): Promise<IpinfoData | null> {
 }
 
 /**
- * Aplana la respuesta de ipwho.is al shape `IpinfoData` (fallback de IPinfo).
+ * Aplana la respuesta de ipwho.is al shape `IpinfoData` (segundo proveedor
+ * de geolocalización, en paralelo con IPinfo).
  * Defensivo: payload de tercero. `country` usa `country_code` (2 letras, igual
  * que IPinfo) con fallback al nombre; `asn` se normaliza a "AS<n>"; `org` sale
  * de `connection.org` (o `isp`); `location` de city/region. Sin ningún campo
@@ -210,10 +213,22 @@ export async function ipinfoFor(ip: string | null): Promise<IpinfoData | null> {
   if (!ip || !process.env.IPINFO_TOKEN || isPrivateIp(ip)) return null
   const cached = cacheGet(ipinfoCache, ip)
   if (cached.hit) return cached.value
-  // Fallback secuencial (2026-12-17): IPinfo primero; solo si no devuelve dato
-  // (caído, timeout, non-ok) se consulta ipwho.is. El cache guarda el ganador.
-  const value = (await fetchIpinfo(ip)) ?? (await fetchIpwhois(ip))
+  const value = await fetchIpinfo(ip)
   cacheSet(ipinfoCache, ip, value)
+  return value
+}
+
+/**
+ * Datos de ipwho.is cacheados por IP (segundo proveedor de geolocalización,
+ * 2026-12-17). Se consulta en paralelo con IPinfo, no como fallback. Endpoint
+ * público sin credenciales: no depende de `IPINFO_TOKEN`.
+ */
+async function ipwhoisFor(ip: string | null): Promise<IpinfoData | null> {
+  if (!ip || isPrivateIp(ip)) return null
+  const cached = cacheGet(ipwhoisCache, ip)
+  if (cached.hit) return cached.value
+  const value = await fetchIpwhois(ip)
+  cacheSet(ipwhoisCache, ip, value)
   return value
 }
 
@@ -229,13 +244,18 @@ export async function iplogsFor(ip: string | null, userAgent: string | null): Pr
 
 /**
  * Intel combinada de un login. `null` cuando no hay nada que registrar (IP
- * ausente, privada, o ambos proveedores sin dato). Consulta los dos
- * proveedores en paralelo; cada uno tiene su propio cache y su propio fallo.
+ * ausente, privada, o los tres proveedores sin dato). Consulta IPinfo,
+ * ipwho.is e IPLogs EN PARALELO; cada uno tiene su propio cache y su propio
+ * fallo. Si uno cae, los otros igual entregan su dato.
  */
 export async function lookupIpIntel(ip: string | null, userAgent: string | null): Promise<IpIntel | null> {
   if (!ip || isPrivateIp(ip)) return null
-  const [ipinfo, iplogs] = await Promise.all([ipinfoFor(ip), iplogsFor(ip, userAgent)])
-  if (!ipinfo && !iplogs) return null
+  const [ipinfo, ipwhois, iplogs] = await Promise.all([
+    ipinfoFor(ip),
+    ipwhoisFor(ip),
+    iplogsFor(ip, userAgent),
+  ])
+  if (!ipinfo && !ipwhois && !iplogs) return null
   const risk = iplogs
     ? classifyIpRisk({
         isVpn: iplogs.isVpn,
@@ -244,11 +264,12 @@ export async function lookupIpIntel(ip: string | null, userAgent: string | null)
         signals: iplogs.signals,
       })
     : "none"
-  return { ipinfo, iplogs, risk }
+  return { ipinfo, ipwhois, iplogs, risk }
 }
 
 /** Solo tests: limpia los caches en memoria. */
 export function resetIpIntelCache(): void {
   ipinfoCache.clear()
+  ipwhoisCache.clear()
   iplogsCache.clear()
 }

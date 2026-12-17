@@ -22,6 +22,7 @@ import { Slider, minutesSliderProps } from "@/components/ui/slider"
 import { Textarea } from "@/components/ui/textarea"
 import type { AccessLogEntry } from "@/lib/db/repos/login-logs-switch"
 import { PersonAvatar } from "@/components/feature/person-avatar"
+import { IpProvidersLine } from "@/components/feature/ip-providers"
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import {
   auditPiecesByBucket,
@@ -130,6 +131,7 @@ export function AccessDayDialog({ open, onOpenChange, title, subtitle, entries }
                     <span className="mx-1.5 text-foreground/20">·</span>
                     {entry.location ?? "—"}
                   </p>
+                  <IpProvidersLine log={entry} className="mt-0.5" />
                 </div>
                 <IpRiskBadge risk={entry.ipRisk} isProxy={entry.ipIsProxy} />
               </li>

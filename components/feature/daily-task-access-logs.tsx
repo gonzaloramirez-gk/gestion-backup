@@ -12,6 +12,7 @@ import { useState } from "react"
 import { CalendarDaysIcon, ChevronRightIcon, GlobeIcon, MonitorIcon, ShieldCheckIcon, UserRoundIcon } from "lucide-react"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { IpProvidersLine } from "@/components/feature/ip-providers"
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -201,6 +202,7 @@ export function AccessLogsSection({
                     <GlobeIcon className="size-3" aria-hidden />
                     {group.first.location ? `${group.first.location} · IP ${group.first.ip ?? "—"}` : group.first.ip ?? "sin IP"}
                   </span>
+                  <IpProvidersLine log={group.first} className="basis-full" />
                 </p>
               </div>
 
@@ -250,6 +252,7 @@ export function AccessLogsSection({
                     {entry.location ? `${entry.location} · IP ${entry.ip ?? "—"}` : entry.ip ?? "sin IP"}
                   </span>
                   <IpRiskBadge risk={entry.ipRisk} isProxy={entry.ipIsProxy} />
+                  <IpProvidersLine log={entry} className="basis-full" />
                 </li>
               ))}
             </ul>

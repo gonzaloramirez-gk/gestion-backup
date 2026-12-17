@@ -34,7 +34,7 @@ export function IpRiskBadge({
           : "border-sky-500/40 text-sky-600 dark:text-sky-400",
         className,
       )}
-      title="Verificación de IP del login (IPinfo + IPLogs)"
+      title="Verificación de IP del login (IPinfo + ipwho.is + IPLogs)"
     >
       <ShieldAlertIcon className="size-3" aria-hidden />
       {label}

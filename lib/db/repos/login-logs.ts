@@ -40,6 +40,11 @@ export type LoginLog = {
   ipCountry: string | null
   ipAsn: string | null
   ipOrg: string | null
+  /** ipwho.is (migración 126): segundo proveedor de geolocalización, en paralelo. */
+  ipwhoCountry: string | null
+  ipwhoAsn: string | null
+  ipwhoOrg: string | null
+  ipwhoLocation: string | null
   /** IPLogs: veredicto de VPN/proxy + traza de la consulta. */
   ipIsVpn: boolean | null
   ipIsProxy: boolean | null
@@ -87,6 +92,10 @@ function toLoginLog(row: LoginLogRow): LoginLog {
     ipCountry: row.ip_country,
     ipAsn: row.ip_asn,
     ipOrg: row.ip_org,
+    ipwhoCountry: row.ipwho_country,
+    ipwhoAsn: row.ipwho_asn,
+    ipwhoOrg: row.ipwho_org,
+    ipwhoLocation: row.ipwho_location,
     ipIsVpn: toNullableBool(row.ip_is_vpn),
     ipIsProxy: toNullableBool(row.ip_is_proxy),
     ipVerdict: row.ip_verdict,
@@ -141,6 +150,7 @@ export async function updateIpIntel(id: string, intel: IpIntel): Promise<void> {
   await mutate(
     `UPDATE login_logs SET
        ip_country = ?, ip_asn = ?, ip_org = ?,
+       ipwho_country = ?, ipwho_asn = ?, ipwho_org = ?, ipwho_location = ?,
        ip_is_vpn = ?, ip_is_proxy = ?, ip_verdict = ?, ip_score = ?, ip_confidence = ?,
        ip_signals = ?, ip_request_id = ?, ip_risk = ?
      WHERE id = ?`,
@@ -148,6 +158,10 @@ export async function updateIpIntel(id: string, intel: IpIntel): Promise<void> {
       intel.ipinfo?.country ?? null,
       intel.ipinfo?.asn ?? null,
       intel.ipinfo?.org ?? null,
+      intel.ipwhois?.country ?? null,
+      intel.ipwhois?.asn ?? null,
+      intel.ipwhois?.org ?? null,
+      intel.ipwhois?.location ?? null,
       intel.iplogs ? (intel.iplogs.isVpn ? 1 : 0) : null,
       intel.iplogs ? (intel.iplogs.isProxy ? 1 : 0) : null,
       intel.iplogs?.verdict ?? null,

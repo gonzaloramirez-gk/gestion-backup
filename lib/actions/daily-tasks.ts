@@ -318,9 +318,16 @@ export async function getPmUserDayAction(
       location: string | null
       ip: string | null
       matched: boolean
-      /** Intel de IP del login (migración 108). */
+      /** Intel de IP del login (migración 108) + ambos proveedores geo (126). */
       ipRisk: IpRisk | null
       ipIsProxy: boolean | null
+      ipCountry: string | null
+      ipAsn: string | null
+      ipOrg: string | null
+      ipwhoCountry: string | null
+      ipwhoAsn: string | null
+      ipwhoOrg: string | null
+      ipwhoLocation: string | null
     }>
   }>
 > {
@@ -350,10 +357,19 @@ export async function getPmUserDayAction(
       matched: number
       ip_risk: string | null
       ip_is_proxy: number | null
+      ip_country: string | null
+      ip_asn: string | null
+      ip_org: string | null
+      ipwho_country: string | null
+      ipwho_asn: string | null
+      ipwho_org: string | null
+      ipwho_location: string | null
     }>(
-      `SELECT logged_in_at, location, ip, matched, ip_risk, ip_is_proxy FROM login_logs
-       WHERE person_id = ? AND logged_in_at >= ? AND logged_in_at < ?
-       ORDER BY logged_in_at ASC`,
+      `SELECT logged_in_at, location, ip, matched, ip_risk, ip_is_proxy,
+              ip_country, ip_asn, ip_org, ipwho_country, ipwho_asn, ipwho_org, ipwho_location
+         FROM login_logs
+        WHERE person_id = ? AND logged_in_at >= ? AND logged_in_at < ?
+        ORDER BY logged_in_at ASC`,
       [personId, `${date}T11:00:00.000Z`, `${nextDay}T11:00:00.000Z`],
     )
     const memberNameById = new Map(members.map((m) => [m.id, m.name]))
@@ -371,6 +387,13 @@ export async function getPmUserDayAction(
         matched: l.matched === 1,
         ipRisk: l.ip_risk === "vpn" || l.ip_risk === "suspicious" ? l.ip_risk : null,
         ipIsProxy: l.ip_is_proxy === null ? null : l.ip_is_proxy === 1,
+        ipCountry: l.ip_country,
+        ipAsn: l.ip_asn,
+        ipOrg: l.ip_org,
+        ipwhoCountry: l.ipwho_country,
+        ipwhoAsn: l.ipwho_asn,
+        ipwhoOrg: l.ipwho_org,
+        ipwhoLocation: l.ipwho_location,
       })),
     }
   })

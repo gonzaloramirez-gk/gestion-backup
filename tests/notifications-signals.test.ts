@@ -238,6 +238,7 @@ describe("detectIpIntel — señal VPN/proxy (migración 108)", () => {
   function intel(risk: IpIntel["risk"]): IpIntel {
     return {
       ipinfo: { country: "AR", asn: "AS7303", org: "Telecom Argentina", location: "Rosario, Santa Fe" },
+      ipwhois: null,
       iplogs: {
         isVpn: risk === "vpn",
         isProxy: false,

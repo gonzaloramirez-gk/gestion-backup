@@ -182,11 +182,17 @@ describe("lookupIpIntel — servicio (S1/S6/S7/S8)", () => {
   it("cachea por IP: dos logins de la misma IP consultan una vez cada proveedor", async () => {
     process.env.IPINFO_TOKEN = "tok"
     let ipinfoCalls = 0
+    let ipwhoCalls = 0
     let iplogsCalls = 0
     globalThis.fetch = (async (url: unknown) => {
-      if (String(url).includes("ipinfo.io")) {
+      const target = String(url)
+      if (target.includes("ipinfo.io")) {
         ipinfoCalls++
         return json({ city: "X", region: "Y", country: "AR", org: "AS1 Org" })
+      }
+      if (target.includes("ipwho.is")) {
+        ipwhoCalls++
+        return json({ success: true, country_code: "AR", city: "X", region: "Y", connection: { asn: 1, org: "Org" } })
       }
       iplogsCalls++
       return json({ verdict: "clean", is_vpn: false, ip_info: { is_proxy: false }, signals: [] })
@@ -195,6 +201,7 @@ describe("lookupIpIntel — servicio (S1/S6/S7/S8)", () => {
     await lookupIpIntel("8.8.8.8", "UA/1")
     await lookupIpIntel("8.8.8.8", "UA/1")
     assert.equal(ipinfoCalls, 1)
+    assert.equal(ipwhoCalls, 1)
     assert.equal(iplogsCalls, 1)
   })
 
@@ -221,8 +228,13 @@ describe("lookupIpIntel — servicio (S1/S6/S7/S8)", () => {
     // timeout demasiado corto aborta de verdad y el login queda sin clasificar.
     const ipLatencyMs = 5000
     globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-      if (String(url).includes("ipinfo.io")) {
+      const target = String(url)
+      if (target.includes("ipinfo.io")) {
         return json({ country: "BR", org: "AS40676 Psychz Networks" })
+      }
+      // ipwho.is corre en paralelo y responde rápido: el lento es solo IPLogs.
+      if (target.includes("ipwho.is")) {
+        return json({ success: true, country_code: "BR", connection: { asn: 40676, org: "Psychz Networks" } })
       }
       return new Promise<Response>((resolve, reject) => {
         const timer = setTimeout(

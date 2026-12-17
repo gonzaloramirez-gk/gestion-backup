@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner"
 
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card"
+import { IpProvidersLine } from "@/components/feature/ip-providers"
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -51,6 +52,14 @@ type PmUserDayData = {
     matched: boolean
     ipRisk: IpRisk | null
     ipIsProxy: boolean | null
+    /** Ambos proveedores de geolocalización (IPinfo + ipwho.is). */
+    ipCountry: string | null
+    ipAsn: string | null
+    ipOrg: string | null
+    ipwhoCountry: string | null
+    ipwhoAsn: string | null
+    ipwhoOrg: string | null
+    ipwhoLocation: string | null
   }>
 }
 
@@ -331,6 +340,7 @@ export function DailyTaskPmView({
                           {l.location ? `${l.location} · IP ${l.ip ?? "—"}` : l.ip ?? "sin IP"}
                         </span>
                         <IpRiskBadge risk={l.ipRisk} isProxy={l.ipIsProxy} />
+                        <IpProvidersLine log={l} className="basis-full" />
                       </li>
                     ))}
                   </ul>

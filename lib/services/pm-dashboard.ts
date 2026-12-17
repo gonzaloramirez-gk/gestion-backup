@@ -389,6 +389,10 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     ip_country: string | null
     ip_asn: string | null
     ip_org: string | null
+    ipwho_country: string | null
+    ipwho_asn: string | null
+    ipwho_org: string | null
+    ipwho_location: string | null
     ip_is_vpn: number | null
     ip_is_proxy: number | null
     ip_verdict: string | null
@@ -400,7 +404,8 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
   }>(
     {
       libsql: `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
-            l.ip_country, l.ip_asn, l.ip_org, l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
+            l.ip_country, l.ip_asn, l.ip_org, l.ipwho_country, l.ipwho_asn, l.ipwho_org, l.ipwho_location,
+            l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
             l.ip_confidence, l.ip_signals, l.ip_request_id, l.ip_risk,
             p.display_name AS person_name, p.picture AS person_picture
      FROM login_logs l
@@ -409,7 +414,8 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
      ORDER BY l.logged_in_at ASC
      LIMIT ${ACCESS_ROWS_LIMIT}`,
       supabase: `SELECT l.id, l.person_id, l.email, l.logged_in_at, l.ip, l.location, l.user_agent, l.matched,
-            l.ip_country, l.ip_asn, l.ip_org, l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
+            l.ip_country, l.ip_asn, l.ip_org, l.ipwho_country, l.ipwho_asn, l.ipwho_org, l.ipwho_location,
+            l.ip_is_vpn, l.ip_is_proxy, l.ip_verdict, l.ip_score,
             l.ip_confidence, l.ip_signals, l.ip_request_id, l.ip_risk,
             coalesce(pf.full_name, p.display_name) AS person_name,
             coalesce(pf.avatar_url, p.picture) AS person_picture
@@ -436,6 +442,10 @@ async function queryAccessRows(bounds: [string, string]): Promise<AccessLogEntry
     ipCountry: r.ip_country,
     ipAsn: r.ip_asn,
     ipOrg: r.ip_org,
+    ipwhoCountry: r.ipwho_country,
+    ipwhoAsn: r.ipwho_asn,
+    ipwhoOrg: r.ipwho_org,
+    ipwhoLocation: r.ipwho_location,
     ipIsVpn: r.ip_is_vpn === null ? null : r.ip_is_vpn === 1,
     ipIsProxy: r.ip_is_proxy === null ? null : r.ip_is_proxy === 1,
     ipVerdict: r.ip_verdict,

@@ -67,12 +67,18 @@ describe("ip-intel service — credenciales y cache (S6/S7)", () => {
     process.env.IPINFO_TOKEN = "tok"
     const calls: Array<{ url: string; init?: RequestInit }> = []
     let ipinfoCalls = 0
+    let ipwhoCalls = 0
     let iplogsCalls = 0
     globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
       calls.push({ url: String(url), init })
-      if (String(url).includes("iplogs.com")) {
+      const target = String(url)
+      if (target.includes("iplogs.com")) {
         iplogsCalls++
         return json({ verdict: "clean", ip_info: { is_proxy: false } })
+      }
+      if (target.includes("ipwho.is")) {
+        ipwhoCalls++
+        return json({ success: true, country_code: "AR", city: "C", region: "R", connection: { asn: 1, org: "O" } })
       }
       ipinfoCalls++
       return json({ city: "C", region: "R", country: "AR", org: "AS1 O" })
@@ -87,6 +93,7 @@ describe("ip-intel service — credenciales y cache (S6/S7)", () => {
     assert.deepEqual(Object.keys(JSON.parse(String(iplogs.init?.body))).sort(), ["ip", "user_agent"])
     // El cache es por IP: el segundo login del mismo IP no repite al proveedor.
     assert.equal(ipinfoCalls, 1)
+    assert.equal(ipwhoCalls, 1)
     assert.equal(iplogsCalls, 1)
   })
 })
@@ -152,6 +159,7 @@ describe("migración 108 y persistencia (S4/S5)", () => {
     })
     await updateIpIntel(log.id, {
       ipinfo: { country: "AR", asn: "AS7303", org: "Telecom", location: "R, SF" },
+      ipwhois: null,
       iplogs: {
         isVpn: false,
         isProxy: false,

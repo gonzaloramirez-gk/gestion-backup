@@ -1624,6 +1624,12 @@ export const loginLogs = tracker.table(
     ipCountry: text("ip_country"),
     ipAsn: text("ip_asn"),
     ipOrg: text("ip_org"),
+    // ipwho.is (migración 126): segundo proveedor de geolocalización, en
+    // paralelo con IPinfo. Nullable como las de 108.
+    ipwhoCountry: text("ipwho_country"),
+    ipwhoAsn: text("ipwho_asn"),
+    ipwhoOrg: text("ipwho_org"),
+    ipwhoLocation: text("ipwho_location"),
     ipIsVpn: integer("ip_is_vpn"),
     ipIsProxy: integer("ip_is_proxy"),
     ipVerdict: text("ip_verdict"),

@@ -3,23 +3,28 @@
  * como exige el barrel `lib/domain` — REQ-CC-001: seguro de importar desde un
  * componente cliente).
  *
- * Combina lo que aporta IPinfo (país, ASN, organización) con el veredicto de
- * VPN/proxy de IPLogs y deriva la clasificación final `IpRisk`. Todo lo que se
- * decide acá es determinístico y testeable sin red; el fetch y el cache por IP
- * viven en `lib/services/ip-intel.ts`, y la detección de IPs privadas (que sí
- * necesita `node:net`) en `lib/ip.ts`.
+ * Combina lo que aportan dos proveedores de geolocalización (IPinfo e
+ * ipwho.is, consultados EN PARALELO) con el veredicto de VPN/proxy de IPLogs
+ * y deriva la clasificación final `IpRisk`. Todo lo que se decide acá es
+ * determinístico y testeable sin red; el fetch y el cache por IP viven en
+ * `lib/services/ip-intel.ts`, y la detección de IPs privadas (que sí necesita
+ * `node:net`) en `lib/ip.ts`.
  */
 
 /** Niveles de riesgo, de menor a mayor. Solo `none` NO genera badge. */
 export const IP_RISK_LEVELS = ["none", "suspicious", "vpn"] as const
 export type IpRisk = (typeof IP_RISK_LEVELS)[number]
 
-/** Lo que aporta IPinfo: país, ASN y organización/proveedor de la IP. */
+/**
+ * Lo que aporta un proveedor de geolocalización de IP (IPinfo o ipwho.is):
+ * país, ASN, organización/proveedor y `City, Region`. Los dos proveedores se
+ * mapean a este mismo shape.
+ */
 export type IpinfoData = {
   country: string | null
   asn: string | null
   org: string | null
-  /** Derivado de IPinfo (`city, region`) — alimenta `geolocate`. */
+  /** Derivado de (`city, region`) - alimenta `geolocate`. */
   location: string | null
 }
 
@@ -35,9 +40,14 @@ export type IpLogsData = {
   requestId: string | null
 }
 
-/** Resultado combinado de un login. `null` en un proveedor = no hubo dato. */
+/**
+ * Resultado combinado de un login. `null` en un proveedor = no hubo dato.
+ * `ipinfo` e `ipwhois` son los DOS proveedores de geolocalización: se piden
+ * siempre en paralelo (no es fallback; cada uno guarda su resultado).
+ */
 export type IpIntel = {
   ipinfo: IpinfoData | null
+  ipwhois: IpinfoData | null
   iplogs: IpLogsData | null
   risk: IpRisk
 }

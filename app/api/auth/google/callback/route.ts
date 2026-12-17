@@ -97,10 +97,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   const session = await createPersonSession(result.personId, result.loginAt)
 
   // Best-effort AFTER the response: una sola pasada de inteligencia de IP
-  // (S1–S8). IPinfo (país/ASN/org + location) e IPLogs (VPN/proxy) comparten
-  // el cache por IP de `ip-intel`, así que pedir la intel y después
-  // `geolocate` NO duplica la llamada al proveedor. Un fallo de cualquiera de
-  // los dos jamás bloquea ni rompe el login (design D7).
+  // (S1–S8). IPinfo (país/ASN/org + location), ipwho.is (segundo proveedor de
+  // geolocalización, EN PARALELO) e IPLogs (VPN/proxy) comparten el cache por
+  // IP de `ip-intel`, así que pedir la intel y después `geolocate` NO duplica
+  // la llamada a ningún proveedor. Un fallo de cualquiera de los tres jamás
+  // bloquea ni rompe el login (design D7).
   const logId = result.logId
   // Independent employee policy: third qualifying first login of the week only.
   after(() => processEmployeeLogin(logId))

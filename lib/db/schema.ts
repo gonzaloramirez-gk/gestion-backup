@@ -195,6 +195,11 @@ export type LoginLogRow = {
   ip_country: string | null
   ip_asn: string | null
   ip_org: string | null
+  /** ipwho.is (migración 126): segundo proveedor de geolocalización, en paralelo. */
+  ipwho_country: string | null
+  ipwho_asn: string | null
+  ipwho_org: string | null
+  ipwho_location: string | null
   /** IPLogs: veredicto de VPN/proxy + traza de la consulta. */
   ip_is_vpn: number | null
   ip_is_proxy: number | null

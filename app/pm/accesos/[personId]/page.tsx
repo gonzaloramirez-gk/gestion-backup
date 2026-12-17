@@ -4,6 +4,7 @@ import { ArrowLeftIcon, GlobeIcon, MonitorIcon } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { AppleCard, AppleCardDescription, AppleCardHeader, AppleCardTitle } from "@/components/feature/card";
+import { IpProvidersLine } from "@/components/feature/ip-providers";
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -152,6 +153,7 @@ export default async function PmPersonAccessPage({ params, searchParams }: Perso
                     {log.location ? `${log.location} · IP ${log.ip ?? "—"}` : log.ip ?? "sin IP"}
                   </span>
                   <IpRiskBadge risk={log.ipRisk} isProxy={log.ipIsProxy} />
+                  <IpProvidersLine log={log} className="basis-full" />
                 </li>
               ))}
             </ul>

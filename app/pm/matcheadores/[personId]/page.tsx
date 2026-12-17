@@ -9,6 +9,7 @@ import {
   type DayPreview,
 } from "@/components/feature/matcheador-period-charts";
 import { PersonAvatar } from "@/components/feature/person-avatar";
+import { IpProvidersLine } from "@/components/feature/ip-providers";
 import { IpRiskBadge } from "@/components/feature/ip-risk-badge";
 import { ReprimandForm } from "@/components/feature/reprimand-form";
 import { ReprimandList } from "@/components/feature/reprimand-list";
@@ -705,6 +706,7 @@ export default async function PmMatcheadorProfilePage({ params, searchParams }: 
                       </span>
                     </span>
                     <IpRiskBadge risk={log.ipRisk} isProxy={log.ipIsProxy} />
+                    <IpProvidersLine log={log} className="basis-full" />
                   </li>
                 ))}
               </ul>

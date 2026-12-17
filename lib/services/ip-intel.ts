@@ -4,6 +4,9 @@
  * Junta dos proveedores y los combina:
  *   * IPinfo (`ipinfo.io`) → país, ASN, organización y la location que ya
  *     consumía `geolocate`. No-op sin `IPINFO_TOKEN` (mismo contrato previo).
+ *     Si IPinfo no devuelve dato (caído, timeout, non-ok), se consulta
+ *     `ipwho.is` como fallback público sin key (2026-12-17) y se mapea al
+ *     mismo shape `IpinfoData` — secuencial, nunca los dos en una consulta sana.
  *   * IPLogs (`https://iplogs.com/v1/check`) → veredicto de VPN/proxy. Es un
  *     endpoint público: NO lleva credenciales ni API key, así que no hay nada
  *     que exponer (S7).
@@ -48,6 +51,8 @@ const MAX_CACHE_ENTRIES = 5000
 const IPLOGS_TIMEOUT_MS = 15000
 /** IPinfo responde en milisegundos; 5s es margen de sobra y corre en paralelo. */
 const IPINFO_TIMEOUT_MS = 5000
+/** Fallback ipwho.is: mismo margen que IPinfo; solo corre si IPinfo falló. */
+const IPWHOIS_TIMEOUT_MS = 5000
 
 type CacheEntry<T> = { value: T | null; at: number }
 
@@ -94,6 +99,62 @@ async function fetchIpinfo(ip: string): Promise<IpinfoData | null> {
       org,
       location: formatLocation(data.city, data.region),
     }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Aplana la respuesta de ipwho.is al shape `IpinfoData` (fallback de IPinfo).
+ * Defensivo: payload de tercero. `country` usa `country_code` (2 letras, igual
+ * que IPinfo) con fallback al nombre; `asn` se normaliza a "AS<n>"; `org` sale
+ * de `connection.org` (o `isp`); `location` de city/region. Sin ningún campo
+ * útil (o `success: false`) → null, para no cachear una respuesta vacía 24h.
+ */
+export function toIpwhoisData(raw: unknown): IpinfoData | null {
+  if (typeof raw !== "object" || raw === null) return null
+  const body = raw as Record<string, unknown>
+  if (body.success === false) return null
+  const country =
+    typeof body.country_code === "string" && body.country_code.trim() !== ""
+      ? body.country_code.trim().toUpperCase()
+      : typeof body.country === "string" && body.country.trim() !== ""
+        ? body.country.trim()
+        : null
+  const city = typeof body.city === "string" && body.city.trim() !== "" ? body.city.trim() : undefined
+  const region = typeof body.region === "string" && body.region.trim() !== "" ? body.region.trim() : undefined
+  const location = formatLocation(city, region)
+  const connection =
+    typeof body.connection === "object" && body.connection !== null
+      ? (body.connection as Record<string, unknown>)
+      : {}
+  const asnRaw = connection.asn
+  let asn: string | null = null
+  if (typeof asnRaw === "number" && Number.isFinite(asnRaw)) asn = `AS${Math.trunc(asnRaw)}`
+  else if (typeof asnRaw === "string") {
+    const value = asnRaw.trim()
+    if (/^\d+$/.test(value)) asn = `AS${value}`
+    else if (/^AS\d+$/i.test(value)) asn = value.toUpperCase()
+  }
+  const org =
+    typeof connection.org === "string" && connection.org.trim() !== ""
+      ? connection.org.trim()
+      : typeof connection.isp === "string" && connection.isp.trim() !== ""
+        ? connection.isp.trim()
+        : null
+  if (country === null && location === null && asn === null && org === null) return null
+  return { country, asn, org, location }
+}
+
+/** GET a ipwho.is (público, sin credenciales). `null` ante cualquier fallo. */
+async function fetchIpwhois(ip: string): Promise<IpinfoData | null> {
+  try {
+    const response = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}`, {
+      signal: AbortSignal.timeout(IPWHOIS_TIMEOUT_MS),
+      headers: { accept: "application/json" },
+    })
+    if (!response.ok) return null
+    return toIpwhoisData(await response.json())
   } catch {
     return null
   }
@@ -149,7 +210,9 @@ export async function ipinfoFor(ip: string | null): Promise<IpinfoData | null> {
   if (!ip || !process.env.IPINFO_TOKEN || isPrivateIp(ip)) return null
   const cached = cacheGet(ipinfoCache, ip)
   if (cached.hit) return cached.value
-  const value = await fetchIpinfo(ip)
+  // Fallback secuencial (2026-12-17): IPinfo primero; solo si no devuelve dato
+  // (caído, timeout, non-ok) se consulta ipwho.is. El cache guarda el ganador.
+  const value = (await fetchIpinfo(ip)) ?? (await fetchIpwhois(ip))
   cacheSet(ipinfoCache, ip, value)
   return value
 }

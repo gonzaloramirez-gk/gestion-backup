@@ -19,6 +19,9 @@ import { canvasPixelScale, type Viewport } from './viewport';
 export type GameState = 'idle' | 'running' | 'gameover' | 'paused' | 'boss';
 
 const STEP_MS = 1000 / 60;
+// Una presentación por refresco hasta 144 Hz. El margen absorbe jitter del
+// reloj; en 240 Hz pintamos uno de cada dos, no una secuencia irregular.
+const MIN_PAINT_INTERVAL_MS = 1000 / 160;
 const CLOCK_EPSILON_MS = 1e-8;
 const BOSS_INTERMISSION = 180;
 const JUMP_BUFFER_STEPS = 6; // 100 ms de simulación, sin depender del refresco de pantalla.
@@ -99,18 +102,13 @@ export class Game {
     this.resizeCanvas();
     this.initEntities();
 
-    this.resizeObserver = new ResizeObserver(() => {
-      const previousGround = this.groundY;
-      if (this.resizeCanvas()) {
-        this.onResize(this.groundY - previousGround);
-        // Cambiar el backing store limpia el canvas: fuera de running/boss
-        // el loop está detenido, así que repintamos el frame estático.
-        if (this.state !== 'running' && this.state !== 'boss') this.draw(0);
-      }
-    });
+    this.resizeObserver = new ResizeObserver(this.refreshViewport);
     this.resizeObserver.observe(canvas);
+    // Cambiar de monitor/zoom puede modificar el DPR sin alterar el ancho CSS.
+    if (typeof window !== 'undefined') window.addEventListener('resize', this.refreshViewport);
 
     this.input = new InputHandler(this.handleAction.bind(this), (down) => {
+      if (this.state === 'gameover') return;
       this.crouching = down;
       if (down) this.bufferedJump = 0;
       this.dino.setCrouching(down);
@@ -122,6 +120,13 @@ export class Game {
   private get groundY(): number {
     return this.viewport.height - 40;
   }
+
+  private readonly refreshViewport = () => {
+    const previousGround = this.groundY;
+    if (!this.resizeCanvas()) return;
+    this.onResize(this.groundY - previousGround);
+    if (this.state !== 'running' && this.state !== 'boss') this.draw(0);
+  };
 
   private resizeCanvas(): boolean {
     // `clientWidth` = área de contenido (sin borde); el backing store se
@@ -144,6 +149,7 @@ export class Game {
     this.canvas.height = pxHeight;
     this.viewport.width = cssWidth;
     this.viewport.height = cssHeight;
+    this.viewport.scaleY = pxHeight / cssHeight;
     // Cambiar el tamaño del canvas resetea el contexto: reaplicamos la escala
     // (todo el dibujo sigue en px CSS) y la calidad de suavizado.
     const ctx = this.ctx;
@@ -283,17 +289,19 @@ export class Game {
         this.stepBudget -= STEP_MS;
         this.update();
       }
-    } else {
+    } else if (this.state !== 'running' && this.state !== 'boss') {
       this.stepBudget = 0;
     }
 
-    // Un cuadro por ventana de 60 FPS como máximo. En monitores lentos
-    // descartamos cuadros perdidos, no los pasos de simulación de ese rAF.
+    // El remanente se conserva tras una pausa del navegador: no retrocede
+    // la imagen ni recuperamos de golpe el tiempo que la pestaña estuvo oculta.
+    const playing = this.state === 'running' || this.state === 'boss';
     if (this.nextPaintTs === null || dt < 0 || dt > 100) this.nextPaintTs = timestamp;
     const paintOverdue = timestamp - this.nextPaintTs + CLOCK_EPSILON_MS;
-    if (paintOverdue >= 0) {
-      this.nextPaintTs += (Math.floor(paintOverdue / STEP_MS) + 1) * STEP_MS;
-      const playing = this.state === 'running' || this.state === 'boss';
+    if (!playing || paintOverdue >= 0) {
+      this.nextPaintTs = this.reducedMotion
+        ? this.nextPaintTs + (Math.floor(paintOverdue / STEP_MS) + 1) * STEP_MS
+        : timestamp + MIN_PAINT_INTERVAL_MS;
       const substep = playing ? Math.max(0, Math.min(1, this.stepBudget / STEP_MS)) : 0;
       this.draw(substep);
     }
@@ -325,6 +333,7 @@ export class Game {
     this.ground.update(distance);
 
     const prevGrounded = this.dino.grounded;
+    const wasCrouching = this.dino.state === "crouching";
     this.dino.setCrouching(this.crouching);
     this.dino.update(step.timeScale, step.speed);
 
@@ -367,25 +376,27 @@ export class Game {
       this.lastScoreSent = scoreInt;
       this.onScoreChange(scoreInt);
     }
-    this.checkCollisions();
+    const levelStride = prevGrounded && this.dino.grounded && wasCrouching === this.crouching;
+    this.checkCollisions(levelStride ? distance : 0);
   }
 
-  private checkCollisions(): void {
+  private checkCollisions(groundTravel = 0): void {
     const hazards = this.bossManager.isActive
       ? this.bossManager.activeHazards
       : this.obstacleManager.obstacles;
     if (!hazards.length) return;
     const dinoBounds = this.dino.getBounds();
     for (const hazard of hazards) {
-      if (!hitsRunner(dinoBounds, hazard.getBounds())) continue;
+      const hit = this.bossManager.isActive
+        ? hitsRunner(dinoBounds, hazard.getBounds())
+        : hazard.hits(dinoBounds, groundTravel);
+      if (!hit) continue;
       this.triggerGameOver();
       return;
     }
   }
 
   private triggerGameOver(): void {
-    this.crouching = false;
-    this.dino.setCrouching(false);
     this.dino.state = "hit";
     this.state = 'gameover';
     this.hitFlash = 12;
@@ -516,6 +527,7 @@ export class Game {
       this.rafId = null;
     }
     this.resizeObserver.disconnect();
+    if (typeof window !== 'undefined') window.removeEventListener('resize', this.refreshViewport);
     this.input.destroy();
     this.sound.destroy();
   }

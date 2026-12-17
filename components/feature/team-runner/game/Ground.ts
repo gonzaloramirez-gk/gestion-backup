@@ -35,12 +35,18 @@ export class Ground {
     ctx.stroke();
 
     ctx.strokeStyle = PALETTE.groundDash;
-    ctx.lineWidth = 1;
+    // Alineá los bordes a píxeles físicos para evitar una línea de 1px
+    // repartida en dos filas borrosas, incluso con zoom fraccional.
+    const scale = this.viewport.scaleY ?? 1;
+    const thickness = Math.max(1, Math.round(scale));
+    const markY = (Math.round((gy + 8) * scale) + thickness / 2) / scale;
+    ctx.lineWidth = thickness / scale;
     ctx.setLineDash(TRACK_MARKS);
-    ctx.lineDashOffset = -((this.offset + ahead) % TRACK_MARKS_PERIOD);
+    // Canvas adelanta el patrón hacia la izquierda con un offset positivo.
+    ctx.lineDashOffset = (this.offset + ahead) % TRACK_MARKS_PERIOD;
     ctx.beginPath();
-    ctx.moveTo(0, gy + 8);
-    ctx.lineTo(width, gy + 8);
+    ctx.moveTo(0, markY);
+    ctx.lineTo(width, markY);
     ctx.stroke();
     ctx.setLineDash([]);
   }

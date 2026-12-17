@@ -32,7 +32,23 @@ describe("team runner presentation", () => {
     for (let i = 1; i <= 60; i++) {
       ground.update(RUNNER_TUNING.maxSpeed)
       ground.draw(ctx, RUNNER_TUNING.maxSpeed / 2)
-      assert.equal(context.lineDashOffset || 0, -(((i + 0.5) * RUNNER_TUNING.maxSpeed) % period) || 0)
+      assert.equal(context.lineDashOffset, ((i + 0.5) * RUNNER_TUNING.maxSpeed) % period)
+    }
+  })
+
+  it("aligns the track mark edges with physical pixel rows across zoom levels", () => {
+    for (const scaleY of [1, 1.25, 1.5, 2]) {
+      const ground = new Ground({ width: 850, height: 273, scaleY })
+      let center = 0
+      const ctx = {
+        lineWidth: 0,
+        moveTo(_x: number, y: number) { center = y },
+        fillRect() {}, beginPath() {}, lineTo() {}, stroke() {}, setLineDash() {},
+      }
+      ground.draw(ctx as unknown as CanvasRenderingContext2D)
+      for (const edge of [center - ctx.lineWidth / 2, center + ctx.lineWidth / 2]) {
+        assert.ok(Math.abs(edge * scaleY - Math.round(edge * scaleY)) < 1e-8)
+      }
     }
   })
 

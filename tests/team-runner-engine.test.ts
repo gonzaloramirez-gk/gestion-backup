@@ -17,6 +17,7 @@ function withGame(
     checkCollisions(): void
   }, frame: FrameRequestCallback) => void,
   onBossLevel?: (level: BossLevel | null) => void,
+  reducedMotion = true,
 ) {
   let tick: FrameRequestCallback = () => {}
   const overrides = {
@@ -40,7 +41,7 @@ function withGame(
       { current: DEFAULT_CONFIG },
       () => {},
       () => {},
-      { muted: true, reducedMotion: true, onBossLevel },
+      { muted: true, reducedMotion, onBossLevel },
     )
     try {
       game.start()
@@ -58,7 +59,58 @@ function withGame(
 }
 
 describe("team runner engine transitions", () => {
-  it("simulates at 60 Hz and renders no more than 60 FPS across refresh rates", () => {
+  it("presents each refresh through 144 Hz while keeping simulation at 60 Hz", () => {
+    for (const hz of [60, 75, 90, 120, 144, 165, 180, 240]) {
+      withGame((game, engine, frame) => {
+        const positions: number[] = []
+        // El score en este test funciona como reloj: no sumar bonus al pasar obstáculos.
+        engine.obstacleManager.onClear = undefined
+        engine.draw = (fraction = 0) => positions.push(game.score / RUNNER_TUNING.scorePerFrame + fraction)
+        engine.checkCollisions = () => {}
+        for (let i = 0; i <= 2 * hz; i++) frame(i * 1000 / hz)
+        const paints = hz > 144 ? hz : 2 * hz
+        assert.equal(positions.length, paints + 1)
+        for (let i = 0; i <= paints; i++) {
+          assert.ok(Math.abs(positions[i] - i * 120 / paints) < 1e-8, `${hz} Hz: paint ${i}`)
+        }
+        assert.ok(Math.abs(game.score - 120 * RUNNER_TUNING.scorePerFrame) < 1e-9)
+      }, undefined, false)
+    }
+  })
+
+  it("moves the same obstacle continuously across fractional render steps", () => {
+    for (const hz of [60, 75, 90, 120, 144, 165, 180, 240]) {
+      withGame((_game, engine, frame) => {
+        const obstacle = new SmallCactus(750, engine.dino.y + engine.dino.h)
+        const samples: number[] = []
+        obstacle.draw = (_ctx, ahead = 0) => { samples.push(obstacle.x - ahead) }
+        engine.obstacleManager.obstacles.push(obstacle)
+        for (let i = 0; i <= hz / 2; i++) frame(1000 * i / hz)
+        const expected = RUNNER_TUNING.startSpeed * 60 / hz * (hz > 144 ? 2 : 1)
+        assert.ok(samples.length > 15)
+        for (let i = 1; i < samples.length; i++) {
+          const distance = samples[i - 1] - samples[i]
+          assert.ok(Math.abs(distance - expected) < 0.1, `${hz} Hz: ${distance} px`)
+        }
+      }, undefined, false)
+    }
+  })
+
+  it("does not rewind the scene or fast-forward gameplay after a browser stall", () => {
+    withGame((game, engine, frame) => {
+      const poses: number[] = []
+      engine.draw = (fraction = 0) => poses.push(fraction)
+      frame(0)
+      frame(1000 / 120)
+      frame(2000)
+      assert.equal(game.score, 0)
+      assert.deepEqual(poses, [0, 0.5, 0.5])
+      frame(2000 + 1000 / 120)
+      assert.equal(game.score, RUNNER_TUNING.scorePerFrame)
+    }, undefined, false)
+  })
+
+  it("simulates at 60 Hz and renders no more than 60 FPS with reduced motion", () => {
     for (const hz of [24, 30, 60, 90, 120, 144, 240]) {
       withGame((game, engine, frame) => {
         let paints = 0

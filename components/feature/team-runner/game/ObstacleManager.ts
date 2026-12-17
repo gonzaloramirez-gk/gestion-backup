@@ -33,9 +33,9 @@ export class ObstacleManager {
   private queuedWave: Wave | null = null;
   // La rotación visual no consume el RNG de la partida ni cambia los ataques de jefes.
   private readonly skins = {
-    cart: ["reindeer", "presents", "feast"].map((name) => sharedImage(`/team-runner/obstacles/${name}.webp`)),
-    stack: ["santa", "tree", "gift"].map((name) => sharedImage(`/team-runner/obstacles/${name}.webp`)),
-  };
+    cart: ["reindeer.webp", "presents.webp", "feast.webp"],
+    stack: ["santa.webp", "tree.webp", "gift.webp"],
+  } as const;
   private readonly skinIndex = { cart: 0, stack: 0 };
 
   constructor(
@@ -43,6 +43,9 @@ export class ObstacleManager {
     private readonly configRef: RefObject<GameConfig>,
     private readonly rng: Rng,
   ) {
+    if (configRef.current!.obstacleTheme === "runner") {
+      for (const name of [...this.skins.cart, ...this.skins.stack]) sharedImage(`/team-runner/obstacles/${name}`);
+    }
     this.resetSpawnTimer(0, true);
   }
 
@@ -124,14 +127,9 @@ export class ObstacleManager {
   }
 
   draw(ctx: CanvasRenderingContext2D, ahead = 0): void {
-    if (ahead > 0) {
-      ctx.save();
-      ctx.translate(-ahead, 0);
-    }
     for (const obstacle of this.obstacles) {
-      if (obstacle.x - ahead < this.viewport.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx);
+      if (obstacle.x - ahead < this.viewport.width && obstacle.x + obstacle.w - ahead > 0) obstacle.draw(ctx, ahead);
     }
-    if (ahead > 0) ctx.restore();
   }
 
   reset(score = 0): void {

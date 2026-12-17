@@ -1,24 +1,17 @@
-import { Obstacle } from "./Obstacle";
+import { SpriteObstacle } from "./SpriteObstacle";
 import { drawRoundRect } from "../utils";
-import { isReady, sharedImage } from "../sprites";
 import { PALETTE } from "../theme";
 
 /** Brazo clasificador: obstáculo de agacharse (colgante). */
-export class HangingBarrierObstacle extends Obstacle {
-  private image = sharedImage("/team-runner/obstacles/arm.png");
-
+export class HangingBarrierObstacle extends SpriteObstacle {
   constructor(x: number, groundY: number) {
     const h = Math.min(110, groundY - 62 - 8);
     const w = Math.round(118 * h / 110);
-    super(x, groundY - 62 - h, w, h);
+    super(x, groundY - 62 - h, w, h, "arm.png");
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
-    if (isReady(this.image)) {
-      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
-      return;
-    }
-    const { x, y, w, h } = this;
+  protected drawFallback(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const { w, h } = this;
     ctx.fillStyle = PALETTE.rival;
     drawRoundRect(ctx, x, y, w, h, 6);
     ctx.fill();
@@ -29,21 +22,15 @@ export class HangingBarrierObstacle extends Obstacle {
 }
 
 /** Cartel BANNED: obstáculo de agacharse (colgante). */
-export class LaserGateObstacle extends Obstacle {
-  private image = sharedImage("/team-runner/obstacles/banned.png");
-
+export class LaserGateObstacle extends SpriteObstacle {
   constructor(x: number, groundY: number) {
     const h = Math.min(110, groundY - 62 - 8);
     const w = Math.round(77 * h / 110);
-    super(x, groundY - 62 - h, w, h);
+    super(x, groundY - 62 - h, w, h, "banned.png");
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
-    if (isReady(this.image)) {
-      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
-      return;
-    }
-    const { x, y, w, h } = this;
+  protected drawFallback(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const { w, h } = this;
     ctx.fillStyle = "rgba(248,113,113,0.25)";
     drawRoundRect(ctx, x - 4, y, w + 8, h, 6);
     ctx.fill();

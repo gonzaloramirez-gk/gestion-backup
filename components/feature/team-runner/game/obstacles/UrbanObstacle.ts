@@ -1,20 +1,15 @@
-import { Obstacle } from "./Obstacle";
+import { SpriteObstacle, type ObstacleSprite } from "./SpriteObstacle";
 import { drawRoundRect } from "../utils";
-import { isReady, sharedImage } from "../sprites";
 import { PALETTE } from "../theme";
 
 /** Carrito volcado: obstáculo de piso (saltar). */
-export class CarObstacle extends Obstacle {
-  constructor(x: number, groundY: number, private readonly image = sharedImage("/team-runner/obstacles/cart.png")) {
-    super(x, groundY - 44, 76, 44);
+export class CarObstacle extends SpriteObstacle {
+  constructor(x: number, groundY: number, sprite: ObstacleSprite = "cart.png") {
+    super(x, groundY - 44, 76, 44, sprite);
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
-    if (isReady(this.image)) {
-      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
-      return;
-    }
-    const { x, y, w, h } = this;
+  protected drawFallback(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const { w, h } = this;
     ctx.fillStyle = PALETTE.rival;
     drawRoundRect(ctx, x, y, w, h, 6);
     ctx.fill();
@@ -22,21 +17,15 @@ export class CarObstacle extends Obstacle {
 }
 
 /** Cartel de rival: obstáculo de piso (saltar). */
-export class RoadSignObstacle extends Obstacle {
-  private image = sharedImage("/team-runner/obstacles/banned.png");
-
+export class RoadSignObstacle extends SpriteObstacle {
   constructor(x: number, groundY: number) {
-    super(x, groundY - 70, 49, 70);
+    super(x, groundY - 70, 49, 70, "banned.png");
   }
 
-  draw(ctx: CanvasRenderingContext2D): void {
-    if (isReady(this.image)) {
-      ctx.drawImage(this.image, Math.round(this.x), Math.round(this.y), this.w, this.h);
-      return;
-    }
-    const { x, y, w } = this;
+  protected drawFallback(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    const { w, h } = this;
     ctx.fillStyle = PALETTE.rivalAlt;
-    drawRoundRect(ctx, x + 2, y, w - 4, 40, 6);
+    drawRoundRect(ctx, x + 2, y, w - 4, h, 6);
     ctx.fill();
   }
 }

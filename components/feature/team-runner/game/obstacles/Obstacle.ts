@@ -1,3 +1,4 @@
+import { hitsRunner } from "../lane";
 import type { Bounds } from "../utils";
 
 export abstract class Obstacle {
@@ -23,5 +24,9 @@ export abstract class Obstacle {
     if (this.x + this.w < -50) this.active = false;
   }
 
-  abstract draw(ctx: CanvasRenderingContext2D): void;
+  hits(player: Bounds, groundTravel = 0): boolean {
+    return hitsRunner(player, groundTravel ? { ...this.getBounds(), w: this.w + groundTravel } : this);
+  }
+
+  abstract draw(ctx: CanvasRenderingContext2D, ahead?: number): void;
 }

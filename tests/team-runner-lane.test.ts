@@ -101,6 +101,35 @@ function assertPlayable(
 }
 
 describe("team runner hazard lane", () => {
+  it("keeps the impact pose and freezes interpolation when a jump or crouch hits", () => {
+    for (const pose of ["jump", "crouch"] as const) {
+      const dino = new Dino(260, { current: DEFAULT_CONFIG })
+      const sprite = { complete: true, naturalWidth: 300, naturalHeight: 425 }
+      Object.assign(dino, { sprites: { [pose]: sprite } })
+      if (pose === "jump") dino.jump()
+      else dino.setCrouching(true)
+      dino.update()
+      const draws: unknown[][] = []
+      const ctx = { drawImage: (...args: unknown[]) => draws.push(args) } as unknown as CanvasRenderingContext2D
+      dino.draw(ctx)
+      dino.state = "hit"
+      dino.draw(ctx, 0.9)
+      assert.equal(draws[0][0], sprite)
+      assert.deepEqual(draws[1], draws[0])
+    }
+  })
+
+  it("ducks the fallback drawing to the same grounded height before sprites load", () => {
+    const dino = new Dino(260, { current: DEFAULT_CONFIG })
+    dino.setCrouching(true)
+    const scales: number[] = []
+    const ctx = new Proxy({ scale: (_x: number, y: number) => scales.push(y) }, {
+      get: (target, key) => Reflect.get(target, key) ?? (() => undefined),
+    }) as unknown as CanvasRenderingContext2D
+    dino.draw(ctx)
+    assert.deepEqual(scales, [dino.getBounds().h / dino.h])
+  })
+
   it("checks the actual small overhead overlap without compromising duck clearance", () => {
     for (const groundY of [140, 260]) {
       const dino = new Dino(groundY, { current: DEFAULT_CONFIG })

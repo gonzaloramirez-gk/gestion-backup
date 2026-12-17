@@ -111,15 +111,16 @@ export class Dino {
   }
 
   draw(ctx: CanvasRenderingContext2D, substep = 0): void {
-    const airborne = !this.grounded && this.state !== "hit";
-    const y = airborne
+    // Al chocar, congelá la pose que produjo el contacto, no una carrera en el aire.
+    const airborne = !this.grounded;
+    const y = airborne && this.state !== "hit"
       ? Math.min(this.groundY - this.h, this.y + this.jumpDelta(substep))
       : this.y;
     const runPose = Math.floor(this.runPhase + (this.state === "hit" ? 0 : this.poseRate * substep));
     const key =
       airborne
         ? "jump"
-        : this.crouching && this.state !== "hit"
+        : this.crouching
           ? "crouch"
           : RUN_FRAME_KEYS[runPose % RUN_FRAME_KEYS.length];
     const image = this.sprites[key];
@@ -136,7 +137,16 @@ export class Dino {
       return;
     }
 
-    if (y !== this.y) {
+    if (key === "crouch") {
+      // El fallback también debe agacharse mientras se descarga la pose.
+      const { h } = this.getBounds();
+      ctx.save();
+      ctx.translate(0, this.groundY);
+      ctx.scale(1, h / this.h);
+      ctx.translate(0, -this.groundY);
+      this.drawVector(ctx, false);
+      ctx.restore();
+    } else if (y !== this.y) {
       ctx.save();
       ctx.translate(0, y - this.y);
       this.drawVector(ctx, runPose % 2 === 1);

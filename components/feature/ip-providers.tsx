@@ -1,15 +1,18 @@
 import { cn } from "@/lib/utils"
 
 /**
- * Línea compacta con el resultado de los DOS proveedores de geolocalización
- * del login (IPinfo + ipwho.is, consultados en paralelo desde 2026-12-17) para
- * las superficies que muestran la IP del acceso, junto a "location · IP".
+ * Filas compactas con el resultado de los DOS proveedores de geolocalización
+ * del login (IPinfo arriba, ipwho.is abajo; consultados en paralelo desde
+ * 2026-12-17) para las superficies que muestran la IP del acceso. Cada fila
+ * lleva su resumen a la izquierda y el número de IP a la derecha.
  *
- * Pinta una entrada por proveedor —aunque no haya dato ("sin dato")— mientras
+ * Pinta una fila por proveedor —aunque no haya dato ("sin dato")— mientras
  * haya al menos un campo para mostrar. Si ambos proveedores están vacíos (logs
  * viejos sin intel) no renderiza nada.
  */
 export type IpProviderLog = {
+  /** IP del login — la misma que se consultó a ambos proveedores, va a la derecha. */
+  ip?: string | null
   /** IPinfo: location (columna `location`), país, ASN y organización. */
   location?: string | null
   ipCountry?: string | null
@@ -44,6 +47,20 @@ function hasData(data: ProviderData): boolean {
   return Boolean(data.location || data.country || data.asn || data.org)
 }
 
+function ProviderRow({ name, data, ip }: { name: string; data: ProviderData; ip: string }) {
+  return (
+    <span className="flex w-full items-center justify-between gap-2">
+      <span className="min-w-0">
+        <span className="font-medium text-foreground/70">{name}:</span> {summaryOf(data)}
+      </span>
+      <span className="shrink-0 tabular-nums">
+        <span className="sr-only">IP </span>
+        {ip}
+      </span>
+    </span>
+  )
+}
+
 export function IpProvidersLine({ log, className }: { log: IpProviderLog; className?: string }) {
   const ipinfo: ProviderData = {
     location: log.location ?? null,
@@ -58,22 +75,16 @@ export function IpProvidersLine({ log, className }: { log: IpProviderLog; classN
     org: log.ipwhoOrg ?? null,
   }
   if (!hasData(ipinfo) && !hasData(ipwhois)) return null
+  const ip = log.ip?.trim() || "—"
   return (
     <span
       className={cn(
-        "inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-snug text-muted-foreground",
+        "flex w-full flex-col gap-0.5 text-[11px] leading-snug text-muted-foreground",
         className,
       )}
     >
-      <span>
-        <span className="font-medium text-foreground/70">IPinfo:</span> {summaryOf(ipinfo)}
-      </span>
-      <span aria-hidden className="text-foreground/25">
-        ·
-      </span>
-      <span>
-        <span className="font-medium text-foreground/70">ipwho.is:</span> {summaryOf(ipwhois)}
-      </span>
+      <ProviderRow name="IPinfo" data={ipinfo} ip={ip} />
+      <ProviderRow name="ipwho.is" data={ipwhois} ip={ip} />
     </span>
   )
 }
